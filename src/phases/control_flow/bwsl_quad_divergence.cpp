@@ -20,6 +20,8 @@ struct DivergenceState {
     const CFG* cfg = nullptr;
     u32 registerCount = 0;
     u32 blockCount = 0;
+    u8* reachable = nullptr;          // [blockCount] reachable from entry on live edges
+    u32* discardTarget = nullptr;     // [blockCount] merge block a discard rejoins, or NONE
     u32* masks = nullptr;             // [registerCount]
     u8* definitionCounts = nullptr;   // [registerCount], saturating
     u8* isPointer = nullptr;          // [registerCount] local pointers
@@ -27,6 +29,8 @@ struct DivergenceState {
     u32* pointerFields = nullptr;     // [registerCount] fields of it, ALL_FIELDS for all
     u32 outputMasks[32] = {};         // Fragment outputs read back with LOAD_OUTPUT
     bool unknownMemoryVarying = false;
+    u32* revOffsets = nullptr;        // [blockCount + 2] CSR offsets of reverse post-dom edges
+    u32* revEdges = nullptr;          // [totalRevEdges] reverse post-dom edges
     u32* postorder = nullptr;         // [blockCount + 1] postorder index on the reverse CFG
     u32* reverseOrder = nullptr;      // [blockCount + 1] nodes by postorder index
     u8* visited = nullptr;            // [blockCount + 1] DFS marks
@@ -34,6 +38,7 @@ struct DivergenceState {
     u32* dfsNext = nullptr;           // [blockCount + 1] next edge per stack entry
     u32* ipdom = nullptr;             // [blockCount + 1]; blockCount is the virtual exit
     u8* divergentBranch = nullptr;    // [blockCount]
+    u8* regionComputed = nullptr;     // [blockCount] divergent branches already walked
     u32* controllingBranch = nullptr; // [blockCount] instruction, NONE when not divergent
     u8* forcedPhis = nullptr;         // [phiCount] phis that choose by a divergent branch
     u32* forcingBranches = nullptr;   // [phiCount] instruction of the branch that forced it
@@ -134,6 +139,123 @@ bool IsFlatInput(const DivergenceState& state, u32 slot, u16 destination) {
     return false;
 }
 
+// For a branch or switch whose condition/selector is a constant, the single
+// block the backends jump to; otherwise NONE.
+u32 ConstantSuccessor(const DivergenceState& state, u32 block) {
+    u32 takenInst = 0;
+    if (IR::TryGetConstantTarget(state.ir, state.cfg->lastInst[block], &takenInst)) {
+        const u32 target = state.cfg->instToBlock[takenInst];
+        if (target < state.blockCount) {
+            return target;
+        }
+    }
+    return NONE;
+}
+
+u32 EffectiveSuccessorCount(const DivergenceState& state, u32 block) {
+    if (ConstantSuccessor(state, block) != NONE) {
+        return 1;
+    }
+    return state.cfg->TotalSuccessorCount(block);
+}
+
+u32 EffectiveSuccessor(const DivergenceState& state, u32 block, u32 index) {
+    const u32 folded = ConstantSuccessor(state, block);
+    if (folded != NONE) {
+        return index == 0 ? folded : NONE;
+    }
+    return state.cfg->GetAnySuccessor(block, index);
+}
+
+void ComputeReachable(DivergenceState& state) {
+    if (state.cfg->entryBlock >= state.blockCount) {
+        return;
+    }
+    u32 count = 0;
+    state.reachable[state.cfg->entryBlock] = 1;
+    state.worklist[count++] = state.cfg->entryBlock;
+    while (count != 0) {
+        const u32 block = state.worklist[--count];
+        const u32 succCount = EffectiveSuccessorCount(state, block);
+        for (u32 s = 0; s < succCount; ++s) {
+            const u32 successor = EffectiveSuccessor(state, block, s);
+            if (successor < state.blockCount && !state.reachable[successor]) {
+                state.reachable[successor] = 1;
+                state.worklist[count++] = successor;
+            }
+        }
+    }
+}
+
+bool IsReachableInstruction(const DivergenceState& state, u32 instruction) {
+    const u32 block = state.cfg->instToBlock[instruction];
+    return block < state.blockCount && state.reachable[block] != 0;
+}
+
+bool Dominates(const CFG* cfg, u32 a, u32 b) {
+    if (!cfg->dominatorsComputed || cfg->immediateDominators == nullptr) {
+        return false;
+    }
+    u32 cur = b;
+    for (u32 step = 0; step <= cfg->blockCount && cur < cfg->blockCount; ++step) {
+        if (cur == a) {
+            return true;
+        }
+        const u32 parent = cfg->immediateDominators[cur];
+        if (parent == cur) {
+            break;
+        }
+        cur = parent;
+    }
+    return false;
+}
+
+// A discarded pixel stays a helper for its quad's derivatives and rejoins at
+// the merge of its enclosing structured construct rather than entering a
+// sibling arm (such as an `else` branch).
+void ComputeDiscardTargets(DivergenceState& state) {
+    const CFG* cfg = state.cfg;
+    const IR::IRProgram* ir = state.ir;
+    for (u32 block = 0; block < state.blockCount; ++block) {
+        state.discardTarget[block] = NONE;
+        if (!state.reachable[block] || EffectiveSuccessorCount(state, block) != 0 ||
+            ir->opcodes[cfg->lastInst[block]] != IR::OP_DISCARD) {
+            continue;
+        }
+        if (!cfg->dominatorsComputed || cfg->immediateDominators == nullptr || ir->structureInfo == nullptr) {
+            continue;
+        }
+        u32 cur = block;
+        for (u32 step = 0; step < state.blockCount; ++step) {
+            const u32 dom = cfg->immediateDominators[cur];
+            if (dom >= state.blockCount || dom == cur) {
+                break;
+            }
+            cur = dom;
+            if (!state.reachable[dom] || ConstantSuccessor(state, dom) != NONE) {
+                continue;
+            }
+            const u32 structure = ir->structureInfo[cfg->lastInst[dom]];
+            const u32 kind = structure & IR::IRProgram::STRUCT_TYPE_MASK;
+            if (kind != IR::IRProgram::STRUCT_IF_HEADER &&
+                kind != IR::IRProgram::STRUCT_SWITCH_HEADER &&
+                kind != IR::IRProgram::STRUCT_LOOP_HEADER) {
+                continue;
+            }
+            const u32 mergeInst = structure & IR::IRProgram::STRUCT_TARGET_MASK;
+            if (mergeInst >= ir->instructionCount) {
+                continue;
+            }
+            const u32 mergeBlock = cfg->instToBlock[mergeInst];
+            if (mergeBlock < state.blockCount && mergeBlock != block &&
+                state.reachable[mergeBlock] && !Dominates(cfg, mergeBlock, block)) {
+                state.discardTarget[block] = mergeBlock;
+                break;
+            }
+        }
+    }
+}
+
 // Finds the local pointers and what each points into: a variable register
 // and, for a field pointer, its first-level field.
 void ResolvePointers(DivergenceState& state) {
@@ -141,6 +263,9 @@ void ResolvePointers(DivergenceState& state) {
     for (bool changed = true; changed;) {
         changed = false;
         for (u32 i = 0; i < ir->instructionCount; ++i) {
+            if (!IsReachableInstruction(state, i)) {
+                continue;
+            }
             const u16 opcode = ir->opcodes[i];
             const u16 destination = ir->destinations[i];
             if (!IsRegisterOperand(state, destination) || state.isPointer[destination]) {
@@ -157,13 +282,17 @@ void ResolvePointers(DivergenceState& state) {
             }
         }
         for (u32 phi = 0; phi < ir->phiCount; ++phi) {
+            const u32 block = ir->phiBlockIndices[phi];
             const u16 result = ir->phiResultRegs[phi];
-            if (!IsRegisterOperand(state, result) || state.isPointer[result]) {
+            if (block >= state.blockCount || !state.reachable[block] ||
+                !IsRegisterOperand(state, result) || state.isPointer[result]) {
                 continue;
             }
             for (u32 k = ir->phiOperandOffsets[phi]; k < ir->phiOperandOffsets[phi + 1]; ++k) {
+                const u32 predecessor = ir->phiOperandBlocks[k];
                 const u16 value = ir->phiOperandValues[k];
-                if (IsRegisterOperand(state, value) && state.isPointer[value]) {
+                if (predecessor < state.blockCount && state.reachable[predecessor] &&
+                    IsRegisterOperand(state, value) && state.isPointer[value]) {
                     state.isPointer[result] = 1;
                     changed = true;
                     break;
@@ -194,6 +323,9 @@ void ResolvePointers(DivergenceState& state) {
     for (bool changed = true; changed;) {
         changed = false;
         for (u32 i = 0; i < ir->instructionCount; ++i) {
+            if (!IsReachableInstruction(state, i)) {
+                continue;
+            }
             const u16 destination = ir->destinations[i];
             if (!IsRegisterOperand(state, destination) || !state.isPointer[destination]) {
                 continue;
@@ -214,18 +346,50 @@ void ResolvePointers(DivergenceState& state) {
                     const u32 fields = state.pointerFields[base];
                     changed |= assign(destination, state.pointerRoots[base], fields == ALL_FIELDS ? field : fields);
                 }
+            } else if (opcode == IR::OP_LOCAL_INDEX_PTR) {
+                if (!IsRegisterOperand(state, base)) {
+                    changed |= assign(destination, UNKNOWN_ROOT, ALL_FIELDS);
+                } else if (!state.isPointer[base]) {
+                    changed |= assign(destination, base, ALL_FIELDS);
+                } else {
+                    changed |= copy(destination, base);
+                }
             } else {
                 changed |= copy(destination, base);
             }
         }
         for (u32 phi = 0; phi < ir->phiCount; ++phi) {
+            const u32 block = ir->phiBlockIndices[phi];
             const u16 result = ir->phiResultRegs[phi];
-            if (!IsRegisterOperand(state, result) || !state.isPointer[result]) {
+            if (block >= state.blockCount || !state.reachable[block] ||
+                !IsRegisterOperand(state, result) || !state.isPointer[result]) {
                 continue;
             }
             for (u32 k = ir->phiOperandOffsets[phi]; k < ir->phiOperandOffsets[phi + 1]; ++k) {
-                changed |= copy(result, ir->phiOperandValues[k]);
+                const u32 predecessor = ir->phiOperandBlocks[k];
+                if (predecessor < state.blockCount && state.reachable[predecessor]) {
+                    changed |= copy(result, ir->phiOperandValues[k]);
+                }
             }
+        }
+    }
+}
+
+// Marks every local variable whose address was taken as varying so direct
+// reads of those variables see stores through an unresolved pointer.
+void TaintAddressTakenMemory(DivergenceState& state) {
+    const IR::IRProgram* ir = state.ir;
+    if (ir->registerStorageInfo != nullptr) {
+        for (u32 reg = 0; reg < state.registerCount; ++reg) {
+            if (ir->registerStorageInfo[reg] & IR::IRProgram::STORAGE_IS_ADDRESS_TAKEN) {
+                state.masks[reg] = ALL_FIELDS;
+            }
+        }
+    }
+    for (u32 reg = 0; reg < state.registerCount; ++reg) {
+        const u32 root = state.pointerRoots[reg];
+        if (root < state.registerCount) {
+            state.masks[root] = ALL_FIELDS;
         }
     }
 }
@@ -253,6 +417,7 @@ bool Store(DivergenceState& state, u16 pointer, u32 valueMask, bool divergentBlo
     if (root == NONE || root == UNKNOWN_ROOT) {
         if ((valueMask != 0 || varyingAddress || divergentBlock) && !state.unknownMemoryVarying) {
             state.unknownMemoryVarying = true;
+            TaintAddressTakenMemory(state);
             return true;
         }
         return false;
@@ -321,8 +486,9 @@ bool VisitInstruction(DivergenceState& state, u32 i, bool divergentBlock) {
             mask = OperandMask(state, i, 0);
             break;
         case IR::OP_SELECT:
-            mask = OperandMask(state, i, 0) != 0 ? ALL_FIELDS
-                                                 : OperandMask(state, i, 1) | OperandMask(state, i, 2);
+            // OP_SELECT operands are (falseValue, trueValue, condition).
+            mask = OperandMask(state, i, 2) != 0 ? ALL_FIELDS
+                                                 : OperandMask(state, i, 0) | OperandMask(state, i, 1);
             break;
         case IR::OP_STRUCT_CONSTRUCT:
             for (u32 slot = 0; slot < 4; ++slot) {
@@ -367,26 +533,21 @@ bool VisitPhis(DivergenceState& state) {
     const IR::IRProgram* ir = state.ir;
     bool changed = false;
     for (u32 phi = 0; phi < ir->phiCount; ++phi) {
+        const u32 block = ir->phiBlockIndices[phi];
         const u16 result = ir->phiResultRegs[phi];
-        if (!IsRegisterOperand(state, result)) {
+        if (block >= state.blockCount || !state.reachable[block] || !IsRegisterOperand(state, result)) {
             continue;
         }
         u32 mask = state.forcedPhis[phi] ? ALL_FIELDS : 0;
         for (u32 k = ir->phiOperandOffsets[phi]; k < ir->phiOperandOffsets[phi + 1]; ++k) {
-            mask |= OperandMask(state, ir->phiOperandValues[k]);
+            const u32 predecessor = ir->phiOperandBlocks[k];
+            if (predecessor < state.blockCount && state.reachable[predecessor]) {
+                mask |= OperandMask(state, ir->phiOperandValues[k]);
+            }
         }
         changed |= Grow(state.masks[result], mask);
     }
     return changed;
-}
-
-bool IsExitBlock(const DivergenceState& state, u32 block) {
-    if (state.cfg->TotalSuccessorCount(block) != 0) {
-        return false;
-    }
-    // A discarded pixel stays a helper for its quad's derivatives, so its
-    // path rejoins the others as far as divergence goes: leave it out.
-    return state.ir->opcodes[state.cfg->lastInst[block]] != IR::OP_DISCARD;
 }
 
 u32 IntersectPostDominators(const DivergenceState& state, u32 a, u32 b) {
@@ -397,43 +558,77 @@ u32 IntersectPostDominators(const DivergenceState& state, u32 a, u32 b) {
     return a;
 }
 
-// Immediate post-dominators (Cooper, Harvey and Kennedy) on the reverse CFG,
-// from a virtual exit joining the blocks that return. Blocks that can't
-// reach it (discards, endless loops) keep NONE and don't constrain others.
-void ComputePostDominators(DivergenceState& state) {
-    const CFG* cfg = state.cfg;
+// Immediate post-dominators (Cooper, Harvey and Kennedy) on the reverse
+// effective CFG, from a virtual exit joining returning blocks. A `discard`
+// block gets a synthetic edge to its enclosing construct's merge block so it
+// rejoins after an `if` without letting a sibling `else` arm post-dominate.
+bool ComputePostDominators(DivergenceState& state, BWSL_Arena* arena) {
     const u32 exit = state.blockCount;
     const u32 nodeCount = state.blockCount + 1;
+
+    // Build reverse adjacency of the live post-dominator graph.
+    for (u32 node = 0; node <= nodeCount; ++node) {
+        state.revOffsets[node] = 0;
+    }
+    const auto forEachPostDomSucc = [&](u32 block, auto&& fn) {
+        const u32 succCount = EffectiveSuccessorCount(state, block);
+        if (succCount == 0) {
+            fn(state.discardTarget[block] != NONE ? state.discardTarget[block] : exit);
+            return;
+        }
+        for (u32 s = 0; s < succCount; ++s) {
+            const u32 successor = EffectiveSuccessor(state, block, s);
+            if (successor < state.blockCount) {
+                fn(successor);
+            }
+        }
+    };
+    for (u32 block = 0; block < state.blockCount; ++block) {
+        if (!state.reachable[block]) {
+            continue;
+        }
+        forEachPostDomSucc(block, [&](u32 successor) {
+            ++state.revOffsets[successor + 1];
+        });
+    }
+    for (u32 node = 0; node < nodeCount; ++node) {
+        state.revOffsets[node + 1] += state.revOffsets[node];
+    }
+    state.revEdges = AllocateZeroed<u32>(arena, state.revOffsets[nodeCount]);
+    if (!state.revEdges) {
+        return false;
+    }
+    for (u32 node = 0; node < nodeCount; ++node) {
+        state.postorder[node] = state.revOffsets[node];
+    }
+    for (u32 block = 0; block < state.blockCount; ++block) {
+        if (!state.reachable[block]) {
+            continue;
+        }
+        forEachPostDomSucc(block, [&](u32 successor) {
+            state.revEdges[state.postorder[successor]++] = block;
+        });
+    }
+
     for (u32 node = 0; node < nodeCount; ++node) {
         state.postorder[node] = NONE;
         state.ipdom[node] = NONE;
         state.visited[node] = 0;
     }
-    // Reverse edges lead from the exit to the returning blocks and from a
-    // block to its CFG predecessors.
-    const auto reverseEdgeCount = [&](u32 node) -> u32 {
-        return node == exit ? state.blockCount : cfg->PredecessorCount(node);
-    };
-    const auto reverseEdge = [&](u32 node, u32 index) -> u32 {
-        if (node == exit) {
-            return IsExitBlock(state, index) ? index : NONE;
-        }
-        return cfg->GetPredecessor(node, index);
-    };
     u32 depth = 0;
     u32 order = 0;
     state.dfsStack[depth] = exit;
-    state.dfsNext[depth] = 0;
+    state.dfsNext[depth] = state.revOffsets[exit];
     state.visited[exit] = 1;
     ++depth;
     while (depth != 0) {
         const u32 node = state.dfsStack[depth - 1];
-        if (state.dfsNext[depth - 1] < reverseEdgeCount(node)) {
-            const u32 next = reverseEdge(node, state.dfsNext[depth - 1]++);
+        if (state.dfsNext[depth - 1] < state.revOffsets[node + 1]) {
+            const u32 next = state.revEdges[state.dfsNext[depth - 1]++];
             if (next < state.blockCount && !state.visited[next]) {
                 state.visited[next] = 1;
                 state.dfsStack[depth] = next;
-                state.dfsNext[depth] = 0;
+                state.dfsNext[depth] = state.revOffsets[next];
                 ++depth;
             }
             continue;
@@ -452,44 +647,45 @@ void ComputePostDominators(DivergenceState& state) {
             const u32 block = state.reverseOrder[index];
             u32 candidate = NONE;
             const auto consider = [&](u32 successor) {
-                if (successor == NONE || state.ipdom[successor] == NONE) {
+                if (successor == NONE) {
+                    return;
+                }
+                // A successor that cannot reach `exit` (e.g. an endless loop)
+                // never rejoins sibling arms, like an early return.
+                if (!state.visited[successor]) {
+                    successor = exit;
+                } else if (state.ipdom[successor] == NONE) {
                     return;
                 }
                 candidate = candidate == NONE ? successor : IntersectPostDominators(state, successor, candidate);
             };
-            if (IsExitBlock(state, block)) {
-                consider(exit);
-            }
-            for (u32 s = 0; s < cfg->TotalSuccessorCount(block); ++s) {
-                const u32 successor = cfg->GetAnySuccessor(block, s);
-                consider(successor < state.blockCount ? successor : NONE);
-            }
+            forEachPostDomSucc(block, consider);
             if (candidate != state.ipdom[block]) {
                 state.ipdom[block] = candidate;
                 changed = true;
             }
         }
     }
+    return true;
 }
 
-// Marks the blocks each divergent branch controls: those reachable from it
-// before its immediate post-dominator. A phi outside that region with a
+// Marks the blocks each newly divergent branch controls: those reachable from
+// it before its immediate post-dominator. A phi outside that region with a
 // predecessor inside it picks its value by which way the branch went.
 void ComputeDivergentRegions(DivergenceState& state) {
     const CFG* cfg = state.cfg;
     const IR::IRProgram* ir = state.ir;
-    for (u32 block = 0; block < state.blockCount; ++block) {
-        state.controllingBranch[block] = NONE;
-        state.regionStamp[block] = NONE;
-    }
     for (u32 branch = 0; branch < state.blockCount; ++branch) {
-        if (!state.divergentBranch[branch]) {
+        if (!state.divergentBranch[branch] || state.regionComputed[branch]) {
             continue;
         }
+        state.regionComputed[branch] = 1;
         const u32 stop = state.ipdom[branch];
+        const u32 branchInst = cfg->lastInst[branch];
         u32 count = 0;
-        for (u32 s = 0; s < cfg->TotalSuccessorCount(branch); ++s) {
-            const u32 successor = cfg->GetAnySuccessor(branch, s);
+        const u32 branchSuccs = EffectiveSuccessorCount(state, branch);
+        for (u32 s = 0; s < branchSuccs; ++s) {
+            const u32 successor = EffectiveSuccessor(state, branch, s);
             if (successor < state.blockCount && successor != stop && state.regionStamp[successor] != branch) {
                 state.regionStamp[successor] = branch;
                 state.worklist[count++] = successor;
@@ -497,11 +693,12 @@ void ComputeDivergentRegions(DivergenceState& state) {
         }
         while (count != 0) {
             const u32 block = state.worklist[--count];
-            if (state.controllingBranch[block] == NONE) {
-                state.controllingBranch[block] = cfg->lastInst[branch];
+            if (state.controllingBranch[block] == NONE || branchInst < state.controllingBranch[block]) {
+                state.controllingBranch[block] = branchInst;
             }
-            for (u32 s = 0; s < cfg->TotalSuccessorCount(block); ++s) {
-                const u32 successor = cfg->GetAnySuccessor(block, s);
+            const u32 succCount = EffectiveSuccessorCount(state, block);
+            for (u32 s = 0; s < succCount; ++s) {
+                const u32 successor = EffectiveSuccessor(state, block, s);
                 if (successor < state.blockCount && successor != stop && state.regionStamp[successor] != branch) {
                     state.regionStamp[successor] = branch;
                     state.worklist[count++] = successor;
@@ -510,16 +707,18 @@ void ComputeDivergentRegions(DivergenceState& state) {
         }
         for (u32 phi = 0; phi < ir->phiCount; ++phi) {
             const u32 block = ir->phiBlockIndices[phi];
-            if (block >= state.blockCount || state.regionStamp[block] == branch) {
+            if (block >= state.blockCount || !state.reachable[block] || state.regionStamp[block] == branch) {
                 continue;
             }
             for (u32 k = ir->phiOperandOffsets[phi]; k < ir->phiOperandOffsets[phi + 1]; ++k) {
                 const u32 predecessor = ir->phiOperandBlocks[k];
-                if (predecessor == branch ||
-                    (predecessor < state.blockCount && state.regionStamp[predecessor] == branch)) {
+                if (predecessor >= state.blockCount || !state.reachable[predecessor]) {
+                    continue;
+                }
+                if (predecessor == branch || state.regionStamp[predecessor] == branch) {
                     if (!state.forcedPhis[phi]) {
                         state.forcedPhis[phi] = 1;
-                        state.forcingBranches[phi] = cfg->lastInst[branch];
+                        state.forcingBranches[phi] = branchInst;
                     }
                     break;
                 }
@@ -531,10 +730,13 @@ void ComputeDivergentRegions(DivergenceState& state) {
 bool MarkDivergentBranches(DivergenceState& state) {
     bool changed = false;
     for (u32 block = 0; block < state.blockCount; ++block) {
+        if (!state.reachable[block] || state.divergentBranch[block]) {
+            continue;
+        }
         const u32 last = state.cfg->lastInst[block];
         const u16 opcode = state.ir->opcodes[last];
-        if (state.divergentBranch[block] || (opcode != IR::OP_BRANCH && opcode != IR::OP_SWITCH) ||
-            state.cfg->TotalSuccessorCount(block) < 2) {
+        if ((opcode != IR::OP_BRANCH && opcode != IR::OP_SWITCH) ||
+            EffectiveSuccessorCount(state, block) < 2) {
             continue;
         }
         if (OperandMask(state, last, 0) != 0) {
@@ -625,11 +827,14 @@ bool QuadDivergence::FindDivergentDerivatives(QuadDivergenceData* result, const 
     state.registerCount = ir->registerCount < IR::RegisterLimit ? ir->registerCount : IR::RegisterLimit;
     state.blockCount = cfg->blockCount;
     const u32 nodeCount = state.blockCount + 1;
+    state.reachable = AllocateZeroed<u8>(arena, state.blockCount);
+    state.discardTarget = AllocateZeroed<u32>(arena, state.blockCount);
     state.masks = AllocateZeroed<u32>(arena, state.registerCount);
     state.definitionCounts = AllocateZeroed<u8>(arena, state.registerCount);
     state.isPointer = AllocateZeroed<u8>(arena, state.registerCount);
     state.pointerRoots = AllocateZeroed<u32>(arena, state.registerCount);
     state.pointerFields = AllocateZeroed<u32>(arena, state.registerCount);
+    state.revOffsets = AllocateZeroed<u32>(arena, nodeCount + 1);
     state.postorder = AllocateZeroed<u32>(arena, nodeCount);
     state.reverseOrder = AllocateZeroed<u32>(arena, nodeCount);
     state.ipdom = AllocateZeroed<u32>(arena, nodeCount);
@@ -637,6 +842,7 @@ bool QuadDivergence::FindDivergentDerivatives(QuadDivergenceData* result, const 
     state.dfsStack = AllocateZeroed<u32>(arena, nodeCount);
     state.dfsNext = AllocateZeroed<u32>(arena, nodeCount);
     state.divergentBranch = AllocateZeroed<u8>(arena, state.blockCount);
+    state.regionComputed = AllocateZeroed<u8>(arena, state.blockCount);
     state.controllingBranch = AllocateZeroed<u32>(arena, state.blockCount);
     state.forcedPhis = AllocateZeroed<u8>(arena, ir->phiCount);
     state.forcingBranches = AllocateZeroed<u32>(arena, ir->phiCount);
@@ -644,9 +850,10 @@ bool QuadDivergence::FindDivergentDerivatives(QuadDivergenceData* result, const 
     state.phiOfRegister = AllocateZeroed<u32>(arena, state.registerCount);
     state.regionStamp = AllocateZeroed<u32>(arena, state.blockCount);
     state.worklist = AllocateZeroed<u32>(arena, nodeCount);
-    if (!state.masks || !state.definitionCounts || !state.isPointer || !state.pointerRoots ||
-        !state.pointerFields || !state.postorder || !state.reverseOrder || !state.ipdom ||
-        !state.visited || !state.dfsStack || !state.dfsNext || !state.divergentBranch ||
+    if (!state.reachable || !state.discardTarget || !state.masks || !state.definitionCounts ||
+        !state.isPointer || !state.pointerRoots || !state.pointerFields || !state.revOffsets ||
+        !state.postorder || !state.reverseOrder || !state.ipdom || !state.visited ||
+        !state.dfsStack || !state.dfsNext || !state.divergentBranch || !state.regionComputed ||
         !state.controllingBranch || !state.forcedPhis || !state.forcingBranches ||
         !state.singleDefinitions || !state.phiOfRegister || !state.regionStamp || !state.worklist) {
         return false;
@@ -658,8 +865,16 @@ bool QuadDivergence::FindDivergentDerivatives(QuadDivergenceData* result, const 
     }
     for (u32 block = 0; block < state.blockCount; ++block) {
         state.controllingBranch[block] = NONE;
+        state.regionStamp[block] = NONE;
+        state.discardTarget[block] = NONE;
     }
+    ComputeReachable(state);
+    ComputeDiscardTargets(state);
+
     for (u32 i = 0; i < ir->instructionCount; ++i) {
+        if (!IsReachableInstruction(state, i)) {
+            continue;
+        }
         const u16 destination = ir->destinations[i];
         if (!IsStoreWithoutResult(ir->opcodes[i]) && IsRegisterOperand(state, destination) &&
             state.definitionCounts[destination] < 255) {
@@ -668,7 +883,11 @@ bool QuadDivergence::FindDivergentDerivatives(QuadDivergenceData* result, const 
         }
     }
     for (u32 phi = 0; phi < ir->phiCount; ++phi) {
+        const u32 block = ir->phiBlockIndices[phi];
         const u16 phiResult = ir->phiResultRegs[phi];
+        if (block >= state.blockCount || !state.reachable[block]) {
+            continue;
+        }
         if (IsRegisterOperand(state, phiResult) && state.definitionCounts[phiResult] < 255) {
             ++state.definitionCounts[phiResult];
             state.singleDefinitions[phiResult] = NONE;
@@ -678,21 +897,23 @@ bool QuadDivergence::FindDivergentDerivatives(QuadDivergenceData* result, const 
         }
     }
     ResolvePointers(state);
-    ComputePostDominators(state);
+    if (!ComputePostDominators(state, arena)) {
+        return false;
+    }
 
     // Values and branches feed each other: a varying value makes a branch
     // divergent, which makes the values it chooses between varying.
     for (bool changed = true; changed;) {
-        changed = false;
         for (bool valuesChanged = true; valuesChanged;) {
             valuesChanged = false;
             for (u32 i = 0; i < ir->instructionCount; ++i) {
                 const u32 block = cfg->instToBlock[i];
-                const bool divergent = block < state.blockCount && state.controllingBranch[block] != NONE;
-                valuesChanged |= VisitInstruction(state, i, divergent);
+                if (block >= state.blockCount || !state.reachable[block]) {
+                    continue;
+                }
+                valuesChanged |= VisitInstruction(state, i, state.controllingBranch[block] != NONE);
             }
             valuesChanged |= VisitPhis(state);
-            changed |= valuesChanged;
         }
         if (MarkDivergentBranches(state)) {
             ComputeDivergentRegions(state);
@@ -705,7 +926,7 @@ bool QuadDivergence::FindDivergentDerivatives(QuadDivergenceData* result, const 
     u32 count = 0;
     for (u32 i = 0; i < ir->instructionCount; ++i) {
         const u32 block = cfg->instToBlock[i];
-        if (IsImplicitDerivative(ir->opcodes[i]) && block < state.blockCount &&
+        if (IsImplicitDerivative(ir->opcodes[i]) && block < state.blockCount && state.reachable[block] &&
             state.controllingBranch[block] != NONE) {
             ++count;
         }
@@ -720,7 +941,7 @@ bool QuadDivergence::FindDivergentDerivatives(QuadDivergenceData* result, const 
     }
     for (u32 i = 0; i < ir->instructionCount; ++i) {
         const u32 block = cfg->instToBlock[i];
-        if (IsImplicitDerivative(ir->opcodes[i]) && block < state.blockCount &&
+        if (IsImplicitDerivative(ir->opcodes[i]) && block < state.blockCount && state.reachable[block] &&
             state.controllingBranch[block] != NONE) {
             derivatives[result->count] = i;
             branches[result->count] = FindRootBranch(state, state.controllingBranch[block]);

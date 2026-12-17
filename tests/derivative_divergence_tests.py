@@ -48,10 +48,10 @@ def run_derivative_divergence_tests(compiler: Path) -> tuple[int, int]:
             self.addCleanup(self.temp.cleanup)
             self.folder = Path(self.temp.name)
 
-        def warnings(self, fragment, declarations="", module=None):
+        def warnings(self, fragment, declarations="", module=None, extra_args=()):
             source = self.folder / "divergence.bwsl"
             text = PIPELINE.replace("DECLARATIONS", declarations).replace("FRAGMENT", fragment)
-            arguments = [str(compiler), str(source), "-check", "-errors-json"]
+            arguments = [str(compiler), str(source), "-check", "-errors-json", *extra_args]
             if module is not None:
                 (self.folder / "modules").mkdir(exist_ok=True)
                 (self.folder / "modules" / "Shading.bwsl").write_text(module, encoding="utf-8")
@@ -74,8 +74,8 @@ def run_derivative_divergence_tests(compiler: Path) -> tuple[int, int]:
                             found[0]["message"])
             self.assertIn("(the branch at line", found[0]["message"])
 
-        def assert_quiet(self, fragment):
-            self.assertEqual(self.warnings(fragment), [])
+        def assert_quiet(self, fragment, extra_args=()):
+            self.assertEqual(self.warnings(fragment, extra_args=extra_args), [])
 
         def test_branch_on_interpolated_input(self):
             self.assert_warns('''float4 c = float4(0.0);
@@ -227,6 +227,74 @@ def run_derivative_divergence_tests(compiler: Path) -> tuple[int, int]:
             source = (self.folder / "divergence.bwsl").read_text().splitlines()
             line = next(i + 1 for i, text in enumerate(source) if "if (input.uv.x > 0.5)" in text)
             self.assertIn(f"(the branch at divergence.bwsl:{line})", found[0]["message"])
+
+        def test_else_branch_of_discard_warns(self):
+            # Discarded pixels take the `if` arm and never enter `else`.
+            self.assert_warns('''float4 c = float4(0.0);
+                if (input.uv.x > 0.5) {
+                    discard;
+                } else {
+                    c = sample(resources.tex, input.uv);
+                }
+                output.color = c;''')
+
+        def test_derivative_after_discard_if_else_is_quiet(self):
+            # After the if-else merges, discarded pixels rejoin as helpers.
+            self.assert_quiet('''float4 c = float4(0.0);
+                if (input.uv.x > 0.5) {
+                    discard;
+                } else {
+                    c = float4(1.0);
+                }
+                output.color = sample(resources.tex, input.uv) + c;''')
+
+        def test_nested_discards_still_warn_in_outer_else(self):
+            self.assert_warns('''float4 c = float4(0.0);
+                if (input.uv.x > 0.5) {
+                    if (input.uv.y > 0.5) { discard; } else { discard; }
+                } else {
+                    c = sample(resources.tex, input.uv);
+                }
+                output.color = c;''')
+
+        def test_dead_constant_branch_is_quiet(self):
+            # Constant-folded branches stay in the IR when selection removal is off;
+            # dead code must neither warn nor taint live variables.
+            fragment = '''float4 c = float4(0.0);
+                Frag f;
+                fill(^f, float2(0.5), input.tint);
+                if (false) {
+                    f.tint = input.uv.xyxy;
+                    if (input.uv.x > 0.5) { c = sample(resources.tex, input.uv); }
+                }
+                if (f.tint.a > 0.5) { c = sample(resources.tex, input.uv); }
+                output.color = c;'''
+            self.assert_quiet(fragment)
+            self.assert_quiet(fragment, extra_args=("--optimizations", "no-single-iteration-loops"))
+
+        def test_ambiguous_pointer_store_taints_direct_read(self):
+            # A store through a pointer that may target either `a` or `b`
+            # must taint direct reads of those address-taken variables.
+            self.assert_warns('''float a = 0.0;
+                float b = 0.0;
+                float^ p = ^a;
+                if (resources.params.threshold > 0.5) { p = ^b; }
+                p^ = input.uv.x;
+                float4 c = float4(0.0);
+                if (a > 0.5) { c = sample(resources.tex, input.uv); }
+                output.color = c;''')
+
+        def test_uniform_ternary_preserves_flat_struct_field(self):
+            # A uniform condition choosing between structs with a varying field
+            # keeps their flat field uniform.
+            self.assert_quiet('''Frag a;
+                Frag b;
+                fill(^a, input.uv, input.tint);
+                fill(^b, float2(0.5), input.tint);
+                Frag f = resources.params.threshold > 0.5 ? a : b;
+                float4 c = float4(0.0);
+                if (f.tint.a > 0.5) { c = sample(resources.tex, input.uv); }
+                output.color = c;''')
 
     result = unittest.TextTestRunner(verbosity=1).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(DerivativeDivergenceTests))
