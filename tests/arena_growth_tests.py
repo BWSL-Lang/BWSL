@@ -8,6 +8,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -156,8 +157,12 @@ def run_arena_growth_tests(compiler: Path, output: Path) -> tuple[int, int]:
                              "the arena unit test needs a C++ compiler")
         def test_arena_unit(self):
             binary = output / "arena-tests"
+            # On Windows clang uses the installed MSVC standard library, whose
+            # headers refuse a clang older than the one they were released
+            # with (STL1000); the runner images ship them out of step.
+            mismatch = ["-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"] if sys.platform == "win32" else []
             build = subprocess.run(
-                [*shlex.split(os.environ.get("CXX", "clang++")), "-std=c++20", "-O1", "-g",
+                [*shlex.split(os.environ.get("CXX", "clang++")), "-std=c++20", "-O1", "-g", *mismatch,
                  f"-I{ROOT / 'src'}", str(ROOT / "tests/arena_tests.cpp"), "-o", str(binary)],
                 capture_output=True, text=True, timeout=120)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
