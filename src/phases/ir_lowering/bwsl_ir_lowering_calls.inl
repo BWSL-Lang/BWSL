@@ -2770,9 +2770,9 @@ inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &cal
   // Determine return type for the specialized function
   CoreType returnType = ast->GetFunction(srcFuncRef).returnType;
   if (gfn->returnMatchesParam >= 0 &&
-      gfn->returnMatchesParam < static_cast<s8>(argCount)) {
+      static_cast<u32>(gfn->returnMatchesParam) < argCount) {
     // Return type matches a parameter's type
-    returnType = argTypes[gfn->returnMatchesParam];
+    returnType = argTypes[static_cast<u32>(gfn->returnMatchesParam)];
   } else if (gfn->returnConstraint != 0) {
     // Return type is a constraint - use the first matching substitution
     for (u32 i = 0; i < subCount; i++) {

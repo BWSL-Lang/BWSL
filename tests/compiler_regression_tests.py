@@ -116,6 +116,34 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         res = _run([compiler, src, "-gles", "-validation", "strict", "-o", out], root)
         check("generic_over_16_params", res.returncode == 0, res.stdout)
 
+        # 2c. Generic return type matching parameter index 256 avoids s8 wrap.
+        g257_params = ", ".join([*(f"int p{i}" for i in range(256)), "F tail"])
+        g257_args = ", ".join([*(str(i) for i in range(256)), "float2(0.5, 0.25)"])
+        src = _write_lf(root / "generic_return_256.bwsl", f"""pipeline GenericReturn256 {{
+    constraint F = float2;
+    attributes {{ position: float3 }}
+    pass "Main" {{
+        use attributes {{ position }}
+        outputs {{ color: float4 }}
+        pickTail :: ({g257_params}) -> F {{ return tail; }}
+        vertex {{ output.position = float4(attributes.position, 1.0); }}
+        fragment {{
+            float2 v = pickTail({g257_args});
+            output.color = float4(v.x, v.y, 0.0, 1.0);
+        }}
+    }}
+}}
+""")
+        out = root / "out_g257"
+        out.mkdir()
+        res = _run([compiler, src, "-gles", "-validation", "strict", "-o", out], root)
+        frag_text = (out / "generic_return_256.frag").read_text() if res.returncode == 0 else ""
+        check(
+            "generic_return_param_index_256",
+            res.returncode == 0 and "0.5" in frag_text and "0.25" in frag_text,
+            frag_text if res.returncode == 0 else res.stdout,
+        )
+
         # 3a. Module scalar, vector, and array constants declared below use.
         _write_lf(mods / "ConstOrder.bwsl", """module ConstOrder {
     getAll :: (int i) -> float4 {

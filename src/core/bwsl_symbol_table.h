@@ -285,7 +285,7 @@ struct GenericFunctionData {
     // Return type handling
     ArenaString returnTypeName; // Type name as written
     TypeMask returnConstraint;  // 0 if concrete, non-zero if constrained
-    s8 returnMatchesParam;      // -1 = concrete/own constraint, 0+ = matches param N's type
+    s32 returnMatchesParam;     // -1 = concrete/own constraint, 0+ = matches param N's type
 
     bool isEval;
 
