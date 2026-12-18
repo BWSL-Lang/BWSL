@@ -8,11 +8,14 @@ namespace {
 
 inline std::string IdentifierNameForDiagnostic(const IdentifierData &ident,
                                                const char *sourceBase) {
+  std::string name = ident.name.ToString();
+  if (!name.empty()) {
+    return name;
+  }
   if (!ident.name.isHashOnly() && sourceBase != nullptr) {
     return std::string(ident.name.view(sourceBase));
   }
-
-  return ReverseLookup::GetString(ident.name.nameHash);
+  return {};
 }
 
 } // namespace
@@ -880,14 +883,81 @@ inline u16 IRLowering::LowerIdentifier(NodeRef ref) {
                             inlineModuleIndex)
       : nullptr;
   if (!sym) sym = SymbolTable::LookupByHash(table, ident.name.nameHash);
+  if (sym && sym->kind == SymbolKind::EVAL_CONSTANT &&
+      sym->index < symbols->evalConstants.count) {
+    const LiteralValue &val = symbols->evalConstants[sym->index];
+    auto emitVec = [&](CoreType vecType, u8 count, const u16 *comps) -> u16 {
+      u16 reg = AllocateRegister();
+      SetRegisterType(reg, vecType);
+      builder.EmitInstruction(OP_VEC_CONSTRUCT, reg, comps[0], comps[1],
+                              count > 2 ? comps[2] : 0xFFFF,
+                              count > 3 ? comps[3] : 0xFFFF);
+      return reg;
+    };
+    switch (val.type) {
+    case LiteralValue::FLOAT:
+      return builder.EmitConstant(val.floatValue);
+    case LiteralValue::INT:
+      return EmitConstantInt(val.intValue);
+    case LiteralValue::UINT:
+      return EmitConstantUint(val.uintValue);
+    case LiteralValue::BOOL:
+      return builder.EmitConstantBool(val.boolValue);
+    case LiteralValue::FLOAT2:
+    case LiteralValue::FLOAT3:
+    case LiteralValue::FLOAT4: {
+      u8 count = val.VectorSize();
+      u16 comps[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+      for (u8 c = 0; c < count; c++) {
+        comps[c] = builder.EmitConstant(val.floatVec[c]);
+      }
+      CoreType vecType = count == 2   ? CoreType::FLOAT2
+                         : count == 3 ? CoreType::FLOAT3
+                                      : CoreType::FLOAT4;
+      return emitVec(vecType, count, comps);
+    }
+    case LiteralValue::INT2:
+    case LiteralValue::INT3:
+    case LiteralValue::INT4: {
+      u8 count = val.VectorSize();
+      u16 comps[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+      for (u8 c = 0; c < count; c++) {
+        comps[c] = EmitConstantInt(val.intVec[c]);
+      }
+      CoreType vecType = count == 2   ? CoreType::INT2
+                         : count == 3 ? CoreType::INT3
+                                      : CoreType::INT4;
+      return emitVec(vecType, count, comps);
+    }
+    case LiteralValue::UINT2:
+    case LiteralValue::UINT3:
+    case LiteralValue::UINT4: {
+      u8 count = val.VectorSize();
+      u16 comps[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+      for (u8 c = 0; c < count; c++) {
+        comps[c] = EmitConstantUint(val.uintVec[c]);
+      }
+      CoreType vecType = count == 2   ? CoreType::UINT2
+                         : count == 3 ? CoreType::UINT3
+                                      : CoreType::UINT4;
+      return emitVec(vecType, count, comps);
+    }
+    default:
+      break;
+    }
+  }
   if (sym && sym->kind == SymbolKind::VARIABLE) {
     const VariableData &varData = symbols->variables[sym->index];
     if (varData.isConst && IsArray(varData.typeInfo) && varData.constDecl.IsValid()) {
       u32 bindingHash = ident.name.nameHash;
       if (sym->namespaceKind == NamespaceKind::MODULE &&
           sym->moduleIndex < symbols->modules.count) {
+        std::string constName = ident.name.ToString();
+        if (constName.empty() && sourceBase && !ident.name.isHashOnly()) {
+          constName = ident.name.ToString(sourceBase);
+        }
         std::string qualified = symbols->modules[sym->moduleIndex].name.ToString() +
-                                "::" + ident.name.ToString(sourceBase);
+                                "::" + constName;
         bindingHash = ArenaString::MakeHashOnly(qualified).nameHash;
       }
       return LowerModuleArrayConstant(varData, bindingHash);
