@@ -192,9 +192,18 @@ u32 SPIRVBuilder::GetStructTypeId(u32 structTypeHash) {
     structTypeHashes[structIdx] = structTypeHash;
     structTypeIds[structIdx] = struct_type_id;
 
-    // Store field type IDs for later lookup
-    for (u32 i = 0; i < fieldCount && i < MAX_FIELDS_PER_STRUCT; i++) {
-      structFieldTypeIds[structIdx * MAX_FIELDS_PER_STRUCT + i] = ops[1 + i];
+    // Store all field type IDs for later lookup (no fixed field-count cap)
+    u32 *fieldIds =
+        (u32 *)arena->Allocate(fieldCount * sizeof(u32), alignof(u32));
+    if (fieldIds) {
+      for (u32 i = 0; i < fieldCount; i++) {
+        fieldIds[i] = ops[1 + i];
+      }
+      structFieldTypeIds[structIdx] = fieldIds;
+      structFieldCounts[structIdx] = fieldCount;
+    } else {
+      structFieldTypeIds[structIdx] = nullptr;
+      structFieldCounts[structIdx] = 0;
     }
 
     structTypeCount++;
@@ -207,11 +216,14 @@ u32 SPIRVBuilder::GetStructTypeId(u32 structTypeHash) {
 // OpTypeArray (with its ArrayStride), which an access chain must match.
 // Returns 0 when the struct isn't in the field-type cache.
 u32 SPIRVBuilder::GetStructMemberTypeId(u32 structTypeHash, u32 fieldIndex) {
-  if (fieldIndex >= MAX_FIELDS_PER_STRUCT || GetStructTypeId(structTypeHash) == 0)
+  if (GetStructTypeId(structTypeHash) == 0)
     return 0;
   for (u32 i = 0; i < structTypeCount; i++) {
-    if (structTypeHashes[i] == structTypeHash)
-      return structFieldTypeIds[i * MAX_FIELDS_PER_STRUCT + fieldIndex];
+    if (structTypeHashes[i] == structTypeHash) {
+      if (structFieldTypeIds[i] && fieldIndex < structFieldCounts[i])
+        return structFieldTypeIds[i][fieldIndex];
+      return 0;
+    }
   }
   return 0;
 }
