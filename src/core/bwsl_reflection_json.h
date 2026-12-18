@@ -163,12 +163,27 @@ inline void AppendCompactResourceReflectionJson(
 
 inline std::string BuildPrettyResourceBindingsJson(
     const std::string& passName,
-    const std::vector<ReflectedResourceBinding>& allBindings) {
+    const std::vector<ReflectedResourceBinding>& allBindings,
+    const std::vector<ReflectedAttributeBinding>* attributes = nullptr) {
     std::vector<ReflectedResourceBinding> bindings;
     for (const auto& binding : allBindings)
         if (!binding.hlslOnly) bindings.push_back(binding);
     std::string json = "{\n";
     json += "  \"pass\": \"" + EscapeJsonString(passName) + "\",\n";
+    if (attributes && !attributes->empty()) {
+        json += "  \"attributes\": [\n";
+        for (size_t i = 0; i < attributes->size(); i++) {
+            const ReflectedAttributeBinding& attr = (*attributes)[i];
+            json += "    {\n";
+            json += "      \"name\": \"" + EscapeJsonString(attr.name) + "\",\n";
+            json += "      \"type\": \"" + EscapeJsonString(attr.type) + "\",\n";
+            json += "      \"location\": " + std::to_string(attr.location) + "\n";
+            json += "    }";
+            if (i + 1 < attributes->size()) json += ",";
+            json += "\n";
+        }
+        json += "  ],\n";
+    }
     json += "  \"resources\": [\n";
 
     for (size_t i = 0; i < bindings.size(); i++) {

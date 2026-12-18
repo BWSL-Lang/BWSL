@@ -33,6 +33,12 @@ struct CombinedSamplerUniform {
     u8 stages = 0;
 };
 
+struct ReflectedAttributeBinding {
+    std::string name;
+    std::string type;
+    u32 location = 0;
+};
+
 struct ReflectedResourceBinding {
     std::string name;
     ::ResourceBinding::Type type = ::ResourceBinding::Buffer;
@@ -669,6 +675,42 @@ inline std::vector<ReflectedResourceBinding> BuildResolvedResourceReflection(
         bindings.push_back(std::move(dispatch));
     }
     return bindings;
+}
+
+inline std::vector<ReflectedAttributeBinding> BuildResolvedAttributeReflection(
+    const AST* ast,
+    const PipelineData* pipeline,
+    const PassData* pass,
+    const char* sourceBase) {
+    std::vector<ReflectedAttributeBinding> attributes;
+    if (!pass) return attributes;
+    attributes.reserve(pass->usedAttributes.count);
+    for (u32 i = 0; i < pass->usedAttributes.count; i++) {
+        const ArenaString& usedAttr = pass->usedAttributes[i];
+        ReflectedAttributeBinding entry;
+        entry.name = usedAttr.ToString();
+        if (entry.name.empty() && sourceBase && !usedAttr.isHashOnly()) {
+            entry.name = usedAttr.ToString(sourceBase);
+        }
+        entry.location = i;
+        if (ast && pipeline) {
+            for (u32 j = 0; j < pipeline->attributes.count; j++) {
+                const NodeRef attrRef = pipeline->attributes[j];
+                if (attrRef.Type() != ASTNodeType::ATTRIBUTE_DECL) continue;
+                const AttributeDeclData& attr = ast->GetAttributeDecl(attrRef);
+                if (attr.name.nameHash == usedAttr.nameHash) {
+                    entry.location = attr.attributeIndex;
+                    entry.type = attr.dataType.ToString();
+                    if (entry.type.empty() && sourceBase && !attr.dataType.isHashOnly()) {
+                        entry.type = attr.dataType.ToString(sourceBase);
+                    }
+                    break;
+                }
+            }
+        }
+        attributes.push_back(std::move(entry));
+    }
+    return attributes;
 }
 
 } // namespace BWSL
