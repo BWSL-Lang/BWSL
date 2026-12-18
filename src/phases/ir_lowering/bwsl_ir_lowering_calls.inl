@@ -460,13 +460,10 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
   if (TryLowerDynamicTextureArrayCall(ref, &textureArrayResult))
     return textureArrayResult;
 
-  // Collect argument registers
-  // Initialize to the unused operand sentinel. Supports up to 16 arguments
-  // for mat4 construction.
-  u16 args[16] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
-                  0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
-                  0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
-  u32 argCount = call.arguments.count < 16 ? call.arguments.count : 16;
+  // Collect argument registers. Unused slots hold the 0xFFFF sentinel; keep
+  // at least 16 entries so fixed-width callers (e.g. mat4) stay in bounds.
+  const u32 argCount = call.arguments.count;
+  std::vector<u16> args(argCount < 16 ? 16 : argCount, 0xFFFF);
   for (u32 i = 0; i < argCount; i++) {
     args[i] = LowerExpression(call.arguments[i]);
   }
@@ -678,7 +675,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
           }
 
           u16 methodResult = TryLowerStructMethodCall(
-              ref, call, receiverReg, args, argCount, dest, receiverIsConst);
+              ref, call, receiverReg, args.data(), argCount, dest, receiverIsConst);
           if (methodResult != 0xFFFF) {
             return methodResult;
           }
@@ -954,7 +951,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
   }
 
   if (call.flags & FunctionCallFlags::IS_INTRINSIC) {
-    if (ReportPointerArgumentToBuiltin(call, args, argCount)) {
+    if (ReportPointerArgumentToBuiltin(call, args.data(), argCount)) {
       SetRegisterType(dest, CoreType::INVALID);
       return dest;
     }
@@ -1427,7 +1424,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       // A user function can intentionally use a core type word as its name
       // (for example, `double :: (int x) -> int`). Prefer a matching
       // overload before falling back to constructor/conversion semantics.
-      u16 inlinedResult = TryInlineFunction(ref, call, args, argCount);
+      u16 inlinedResult = TryInlineFunction(ref, call, args.data(), argCount);
       if (inlinedResult != 0xFFFF) {
         builder.EmitInstruction(OP_STORE_REG, dest, inlinedResult);
         CoreType resultType = GetRegisterType(inlinedResult);
@@ -1445,7 +1442,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         return dest;
       }
 
-      if (ReportPointerArgumentToBuiltin(call, args, argCount)) {
+      if (ReportPointerArgumentToBuiltin(call, args.data(), argCount)) {
         SetRegisterType(dest, CoreType::INVALID);
         return dest;
       }
@@ -1778,7 +1775,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       }
 
       // Try to inline user function call
-      u16 inlinedResult = TryInlineFunction(ref, call, args, argCount);
+      u16 inlinedResult = TryInlineFunction(ref, call, args.data(), argCount);
       if (inlinedResult != 0xFFFF) {
         // Successfully inlined - copy result to dest
         builder.EmitInstruction(OP_STORE_REG, dest, inlinedResult);
@@ -1810,7 +1807,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         if (resolved == CoreType::CUSTOM && customHash != 0) {
           u32 structTypeHash = LookupOrRegisterStructType(customHash);
           if (structTypeHash != 0 &&
-              ReportPointerArgumentToBuiltin(call, args, argCount)) {
+              ReportPointerArgumentToBuiltin(call, args.data(), argCount)) {
             SetRegisterType(dest, CoreType::INVALID);
             return dest;
           }
@@ -2227,7 +2224,7 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
   // Texture and sampler handles aren't real registers, so their type comes
   // from the argument expression; a texture handle would otherwise read as
   // a uint constant and match no texture2D parameter.
-  CoreType argHandleTypes[16];
+  std::vector<CoreType> argHandleTypes(argCount, CoreType::INVALID);
   for (u32 i = 0; i < argCount; i++) {
     argHandleTypes[i] = i < call.arguments.count
                             ? GetResourceHandleType(call.arguments[i], args[i])
@@ -2616,11 +2613,9 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
 inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &call, u16 *args,
                                   u32 argCount) {
   // Get argument types for constraint checking
-  CoreType argTypes[16];
-  bool isConstrained[16];
-  bool argIsPointer[16];
-  if (argCount > 16)
-    return NodeRef::Null();
+  std::vector<CoreType> argTypes(argCount);
+  std::unique_ptr<bool[]> isConstrained(new bool[argCount]());
+  std::unique_ptr<bool[]> argIsPointer(new bool[argCount]());
 
   for (u32 i = 0; i < argCount; i++) {
     // A pointer argument specializes a `Constraint^` parameter by its
@@ -2637,7 +2632,8 @@ inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &cal
   // lookup)
   SymbolTableData *mutableSymbols = const_cast<SymbolTableData *>(symbols);
   GenericFunctionData *gfn = SymbolTable::FindMatchingGenericFunction(
-      mutableSymbols, call.name.nameHash, argTypes, argCount, argIsPointer);
+      mutableSymbols, call.name.nameHash, argTypes.data(), argCount,
+      argIsPointer.get());
 
   if (!gfn) {
     return NodeRef::Null(); // No matching generic function
@@ -2651,7 +2647,7 @@ inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &cal
   // Compute specialization hash. The matched template has the arguments'
   // pointer shape, which tells it apart from a same-named value template.
   u64 specHash = SpecializationRegistry::HashSpecialization(
-      argTypes, isConstrained, argCount, argIsPointer);
+      argTypes.data(), isConstrained.get(), argCount, argIsPointer.get());
 
   // Check if specialization already exists
   u32 existingFunc =
@@ -2669,16 +2665,15 @@ inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &cal
 
   // Need to instantiate a new specialization
   // Build type substitutions
-  ASTClone::TypeSubstitution substitutions[16];
-  u32 subCount = 0;
+  std::vector<ASTClone::TypeSubstitution> substitutions;
+  substitutions.reserve(argCount);
 
   for (u32 i = 0; i < gfn->parameters.count && i < argCount; i++) {
     if (gfn->parameters[i].isConstrained) {
       // Check if we already have this constraint in substitutions
       bool found = false;
-      for (u32 j = 0; j < subCount; j++) {
-        if (substitutions[j].constraintHash ==
-            gfn->parameters[i].typeName.nameHash) {
+      for (const auto &sub : substitutions) {
+        if (sub.constraintHash == gfn->parameters[i].typeName.nameHash) {
           found = true;
           break;
         }
@@ -2691,18 +2686,19 @@ inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &cal
         typeStr.sourceOffset = 0;
         typeStr.nameLength = 0;
 
-        substitutions[subCount].constraintHash =
-            gfn->parameters[i].typeName.nameHash;
-        substitutions[subCount].concreteType = typeStr;
-        substitutions[subCount].coreType = argTypes[i];
-        subCount++;
+        ASTClone::TypeSubstitution sub;
+        sub.constraintHash = gfn->parameters[i].typeName.nameHash;
+        sub.concreteType = typeStr;
+        sub.coreType = argTypes[i];
+        substitutions.push_back(sub);
       }
     }
   }
 
   // Build mangled name
   std::string mangledName = SymbolTable::MangleSpecializationName(
-      gfn->name, argTypes, isConstrained, argCount, argIsPointer);
+      gfn->name, argTypes.data(), isConstrained.get(), argCount,
+      argIsPointer.get());
 
   // Clone the generic function with type substitutions
   NodeRef srcFuncRef(ASTNodeType::FUNCTION, 0);
@@ -2719,7 +2715,8 @@ inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &cal
   }
 
   NodeRef specializedFunc = ASTClone::CloneFunction(
-      ast, ast->arena, srcFuncRef, substitutions, subCount, mangledName);
+      ast, ast->arena, srcFuncRef, substitutions.data(),
+      static_cast<u32>(substitutions.size()), mangledName);
 
   if (specializedFunc.IsNull()) {
     return NodeRef::Null();
@@ -2733,9 +2730,9 @@ inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &cal
     returnType = argTypes[gfn->returnMatchesParam];
   } else if (gfn->returnConstraint != 0) {
     // Return type is a constraint - use the first matching substitution
-    for (u32 i = 0; i < subCount; i++) {
-      if (substitutions[i].constraintHash == gfn->returnTypeName.nameHash) {
-        returnType = substitutions[i].coreType;
+    for (const auto &sub : substitutions) {
+      if (sub.constraintHash == gfn->returnTypeName.nameHash) {
+        returnType = sub.coreType;
         break;
       }
     }
