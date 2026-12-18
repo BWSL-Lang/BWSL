@@ -26,11 +26,13 @@ pipeline EquivReflectRefract {
             float dotI_N = dot(I, N);
             float dotR_N = dot(R, N);
 
+            // Keep weights within ~30x so all terms (including Rf) stay well
+            // above float32 ULP and match within the 1e-3 equivalence tolerance.
             float score =
-                R.x + R.y * 0.1 + R.z * 0.01 +
-                Rf.x * 0.001 + Rf.y * 0.0001 + Rf.z * 0.00001 +
-                Ff.x * 10.0 + Ff.y * 100.0 + Ff.z * 1000.0 +
-                dotI_N * 10000.0 + dotR_N * 100000.0;
+                R.x * 1.0 + R.y * 2.0 + R.z * 3.0 +
+                Rf.x * 5.0 + Rf.y * 7.0 + Rf.z * 11.0 +
+                Ff.x * 13.0 + Ff.y * 17.0 + Ff.z * 19.0 +
+                dotI_N * 23.0 + dotR_N * 29.0;
 
             resources.output[idx] = score;
         }

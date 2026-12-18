@@ -2976,30 +2976,8 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u32 result_type = GetTypeId(CoreType::FLOAT); // Default
     bool isArrayField = false; // Track if this field is an array
     if (struct_type_hash != 0) {
-      // Look up the struct in our cache to get the field type ID
-      for (u32 i = 0; i < structTypeCount; i++) {
-        if (structTypeHashes[i] == struct_type_hash) {
-          if (field_idx < MAX_FIELDS_PER_STRUCT) {
-            result_type =
-                structFieldTypeIds[i * MAX_FIELDS_PER_STRUCT + field_idx];
-          }
-          break;
-        }
-      }
-      // If not in cache, ensure the struct is created (will populate cache)
-      if (result_type == 0) {
-        GetStructTypeId(struct_type_hash);
-        // Try again
-        for (u32 i = 0; i < structTypeCount; i++) {
-          if (structTypeHashes[i] == struct_type_hash) {
-            if (field_idx < MAX_FIELDS_PER_STRUCT) {
-              result_type =
-                  structFieldTypeIds[i * MAX_FIELDS_PER_STRUCT + field_idx];
-            }
-            break;
-          }
-        }
-      }
+      // Look up the struct field type ID (creates the struct if not cached yet)
+      result_type = GetStructMemberTypeId(struct_type_hash, field_idx);
       // Check if this field is an array (from IR struct info)
       if (ir->structFieldArraySizes) {
         for (u32 i = 0; i < ir->structTypeCount; i++) {
@@ -3113,16 +3091,40 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
         Emit(spv::OpLoad, result_type, dest, ptr_id);
       }
     } else {
-      // Regular struct - use OpCompositeExtract
-      if (currentFunctionSize + 5 > currentFunctionCapacity) {
-        GrowCurrentFunction();
+      // Uniform-backed structs are immutable for the invocation. Keep nested
+      // uniform struct extracts as OpAccessChain + OpLoad in Uniform storage
+      // so dynamic array indexing on a nested struct avoids copying the entire
+      // struct into per-invocation Function memory.
+      const auto uniformSrc = uniformStructPointers.find(src_id);
+      if (uniformSrc != uniformStructPointers.end() && !isArrayField) {
+        u32 field_ptr = AllocateId();
+        Emit(spv::OpAccessChain,
+             GetPointerTypeId(result_type, spv::StorageClassUniform), field_ptr,
+             uniformSrc->second, GetIntConstantId(field_idx, true));
+        Emit(spv::OpLoad, result_type, dest, field_ptr);
+        for (u32 si = 0; si < ir->structTypeCount; si++) {
+          if (ir->structTypes[si].nameHash == struct_type_hash) {
+            u32 fieldOffset = ir->structTypes[si].fieldOffset;
+            if (field_idx < ir->structTypes[si].fieldCount &&
+                static_cast<CoreType>(ir->structFieldTypes[fieldOffset + field_idx]) ==
+                    CoreType::CUSTOM) {
+              uniformStructPointers[dest] = field_ptr;
+            }
+            break;
+          }
+        }
+      } else {
+        // Regular struct - use OpCompositeExtract
+        if (currentFunctionSize + 5 > currentFunctionCapacity) {
+          GrowCurrentFunction();
+        }
+        currentFunction[currentFunctionSize++] =
+            (5 << 16) | spv::OpCompositeExtract;
+        currentFunction[currentFunctionSize++] = result_type;
+        currentFunction[currentFunctionSize++] = dest;
+        currentFunction[currentFunctionSize++] = src_id;
+        currentFunction[currentFunctionSize++] = field_idx;
       }
-      currentFunction[currentFunctionSize++] =
-          (5 << 16) | spv::OpCompositeExtract;
-      currentFunction[currentFunctionSize++] = result_type;
-      currentFunction[currentFunctionSize++] = dest;
-      currentFunction[currentFunctionSize++] = src_id;
-      currentFunction[currentFunctionSize++] = field_idx;
     }
 
     // Mark destination register if it holds a struct field array
@@ -4218,15 +4220,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     // Look up the cached field type ID from when the struct was created
     u32 fieldTypeId = 0;
     if (structTypeHash != 0) {
-      for (u32 i = 0; i < structTypeCount; i++) {
-        if (structTypeHashes[i] == structTypeHash) {
-          if (field_idx < MAX_FIELDS_PER_STRUCT) {
-            fieldTypeId =
-                structFieldTypeIds[i * MAX_FIELDS_PER_STRUCT + field_idx];
-          }
-          break;
-        }
-      }
+      fieldTypeId = GetStructMemberTypeId(structTypeHash, field_idx);
     }
 
     // Fallback to element type if field type wasn't found

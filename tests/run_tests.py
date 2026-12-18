@@ -4075,6 +4075,11 @@ def main() -> int:
     passed += arena_passed
     failed += arena_failed
 
+    from compiler_regression_tests import run_compiler_regression_suite
+    comp_passed, comp_failed = run_compiler_regression_suite(bwslc, verbose)
+    passed += comp_passed
+    failed += comp_failed
+
     if metal_validation:
         from resource_p1_tests import run_resource_p1_suite
         resource_passed, resource_failed = run_resource_p1_suite(bwslc, output_dir, verbose)

@@ -460,13 +460,26 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
   if (TryLowerDynamicTextureArrayCall(ref, &textureArrayResult))
     return textureArrayResult;
 
-  // Collect argument registers
-  // Initialize to the unused operand sentinel. Supports up to 16 arguments
-  // for mat4 construction.
-  u16 args[16] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
-                  0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
-                  0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
-  u32 argCount = call.arguments.count < 16 ? call.arguments.count : 16;
+  // Collect argument registers. Use a 16-slot stack buffer for normal calls
+  // (including mat4 construction) and fall back to the IR pool for wider calls.
+  // Unused slots hold the 0xFFFF sentinel.
+  const u32 argCount = call.arguments.count;
+  const u32 argSlots = argCount < 16 ? 16 : argCount;
+  u16 stackArgs[16] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+                       0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+                       0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+  u16 *args = stackArgs;
+  if (argSlots > 16) {
+    args = static_cast<u16 *>(
+        pool->Allocate(argSlots * sizeof(u16), alignof(u16)));
+    if (!args) {
+      ReportErrorAt(ref, "Error: out of IR memory while lowering function call arguments\n");
+      return 0;
+    }
+    for (u32 i = 0; i < argSlots; i++) {
+      args[i] = 0xFFFF;
+    }
+  }
   for (u32 i = 0; i < argCount; i++) {
     args[i] = LowerExpression(call.arguments[i]);
   }
@@ -2227,7 +2240,15 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
   // Texture and sampler handles aren't real registers, so their type comes
   // from the argument expression; a texture handle would otherwise read as
   // a uint constant and match no texture2D parameter.
-  CoreType argHandleTypes[16];
+  CoreType stackHandleTypes[16];
+  CoreType *argHandleTypes = stackHandleTypes;
+  if (argCount > 16) {
+    argHandleTypes = static_cast<CoreType *>(
+        pool->Allocate(argCount * sizeof(CoreType), alignof(CoreType)));
+    if (!argHandleTypes) {
+      return 0xFFFF;
+    }
+  }
   for (u32 i = 0; i < argCount; i++) {
     argHandleTypes[i] = i < call.arguments.count
                             ? GetResourceHandleType(call.arguments[i], args[i])
@@ -2615,12 +2636,24 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
 
 inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &call, u16 *args,
                                   u32 argCount) {
-  // Get argument types for constraint checking
-  CoreType argTypes[16];
-  bool isConstrained[16];
-  bool argIsPointer[16];
-  if (argCount > 16)
-    return NodeRef::Null();
+  // Get argument types for constraint checking (stack fast path, IR pool for >16)
+  CoreType stackArgTypes[16];
+  bool stackIsConstrained[16];
+  bool stackArgIsPointer[16];
+  CoreType *argTypes = stackArgTypes;
+  bool *isConstrained = stackIsConstrained;
+  bool *argIsPointer = stackArgIsPointer;
+  if (argCount > 16) {
+    argTypes = static_cast<CoreType *>(
+        pool->Allocate(argCount * sizeof(CoreType), alignof(CoreType)));
+    isConstrained = static_cast<bool *>(
+        pool->Allocate(argCount * sizeof(bool), alignof(bool)));
+    argIsPointer = static_cast<bool *>(
+        pool->Allocate(argCount * sizeof(bool), alignof(bool)));
+    if (!argTypes || !isConstrained || !argIsPointer) {
+      return NodeRef::Null();
+    }
+  }
 
   for (u32 i = 0; i < argCount; i++) {
     // A pointer argument specializes a `Constraint^` parameter by its
@@ -2669,7 +2702,16 @@ inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &cal
 
   // Need to instantiate a new specialization
   // Build type substitutions
-  ASTClone::TypeSubstitution substitutions[16];
+  ASTClone::TypeSubstitution stackSubstitutions[16];
+  ASTClone::TypeSubstitution *substitutions = stackSubstitutions;
+  if (argCount > 16) {
+    substitutions = static_cast<ASTClone::TypeSubstitution *>(pool->Allocate(
+        argCount * sizeof(ASTClone::TypeSubstitution),
+        alignof(ASTClone::TypeSubstitution)));
+    if (!substitutions) {
+      return NodeRef::Null();
+    }
+  }
   u32 subCount = 0;
 
   for (u32 i = 0; i < gfn->parameters.count && i < argCount; i++) {
@@ -2728,9 +2770,9 @@ inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &cal
   // Determine return type for the specialized function
   CoreType returnType = ast->GetFunction(srcFuncRef).returnType;
   if (gfn->returnMatchesParam >= 0 &&
-      gfn->returnMatchesParam < static_cast<s8>(argCount)) {
+      static_cast<u32>(gfn->returnMatchesParam) < argCount) {
     // Return type matches a parameter's type
-    returnType = argTypes[gfn->returnMatchesParam];
+    returnType = argTypes[static_cast<u32>(gfn->returnMatchesParam)];
   } else if (gfn->returnConstraint != 0) {
     // Return type is a constraint - use the first matching substitution
     for (u32 i = 0; i < subCount; i++) {

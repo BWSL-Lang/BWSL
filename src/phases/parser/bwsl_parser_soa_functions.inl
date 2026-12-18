@@ -926,7 +926,7 @@ NodeRef Parser::ParseFunction(bool isEval) {
         ? ArenaString::MakeHashOnly("")
         : ArenaString::MakeHashOnly(customReturnTypeName);
     TypeMask returnConstraint = 0;
-    s8 returnMatchesParam = -1;
+    s32 returnMatchesParam = -1;
 
     if (!customReturnTypeName.empty()) {
         returnConstraint = SymbolTable::LookupConstraint(&symbolTable, returnTypeName);
