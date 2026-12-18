@@ -95,6 +95,27 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         res = _run([compiler, src, "-modules", mods, "-gles", "-validation", "strict", "-o", out], root)
         check("function_over_16_params", res.returncode == 0, res.stdout)
 
+        # 2b. Generic function with >16 parameters exercises TryResolveGenericFunction pool path.
+        gparams = ", ".join(f"T p{i}" for i in range(18))
+        gexpr = " + ".join(f"p{i}" for i in range(18))
+        gargs = ", ".join(f"{float(i)}" for i in range(18))
+        src = _write_lf(root / "generic_many_params.bwsl", f"""pipeline GenericManyParams {{
+    constraint T = float | int;
+    attributes {{ position: float3 }}
+    pass "Main" {{
+        use attributes {{ position }}
+        outputs {{ color: float4 }}
+        gsum :: ({gparams}) -> T {{ return {gexpr}; }}
+        vertex {{ output.position = float4(attributes.position, 1.0); }}
+        fragment {{ output.color = float4(gsum({gargs}), 0.0, 0.0, 1.0); }}
+    }}
+}}
+""")
+        out = root / "out_gparams"
+        out.mkdir()
+        res = _run([compiler, src, "-gles", "-validation", "strict", "-o", out], root)
+        check("generic_over_16_params", res.returncode == 0, res.stdout)
+
         # 3a. Module scalar, vector, and array constants declared below use.
         _write_lf(mods / "ConstOrder.bwsl", """module ConstOrder {
     getAll :: (int i) -> float4 {
