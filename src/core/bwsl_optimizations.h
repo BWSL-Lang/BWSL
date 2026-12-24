@@ -25,7 +25,7 @@ enum class OptimizationId : u8 {
     COMMON_SUBEXPRESSIONS,  // a value computed again becomes a copy
     SELECT_TERNARIES,       // a cheap, pure ternary evaluates both arms and selects
     SPECULATE_LOGICAL_OPS,  // a cheap, pure && / || operand is evaluated without a branch
-    ARRAY_FILL_STORES,      // SPIR-V: an array filled element by element in order is one store
+    ARRAY_FILL_STORES,      // SPIR-V, WGSL: an array filled element by element in order is one store
     GLES_CONST_TABLES,      // direct GLSL ES: a constant array gets its values where declared
     PHI_VARIABLES,          // SPIRV-Cross output: a variable carried through phis stays one variable
     ENFORCE_BRANCH_HINTS,   // @branch keeps its branch on drivers that ignore DontFlatten (AMD)

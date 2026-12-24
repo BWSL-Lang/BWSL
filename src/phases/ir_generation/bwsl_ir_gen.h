@@ -707,6 +707,67 @@ inline bool IsBranchOp(OpCode op) {
 }
 
 // True block terminators (end basic blocks in CFG)
+// Length of the complete, ordered fill of a local array starting at `first`
+// (stores to elements 0..n-1 of one array, in order, before `end`), or 0.
+// The stores are adjacent, so their values were all computed before the first.
+inline u32 GetArrayFillLength(const IRProgram* ir, u32 first, u32 end) {
+    if (ir->opcodes[first] != OP_ARRAY_STORE) return 0;
+    const u16 base = ir->destinations[first];
+    if (base >= ir->registerCount || !ir->registerStorageInfo ||
+        !(ir->registerStorageInfo[base] & IRProgram::STORAGE_IS_LOCAL_ARRAY)) return 0;
+    const u32 array = ir->registerStorageInfo[base] >> IRProgram::STORAGE_BINDING_SHIFT;
+    if (array >= ir->localArrayCount) return 0;
+    const u32 count = ir->localArraySizes[array];
+    if (!count || count > end - first) return 0;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 inst = first + i;
+        if (ir->opcodes[inst] != OP_ARRAY_STORE || ir->destinations[inst] != base) return 0;
+        const u16 index = ir->GetOperand(inst, 0);
+        const u16 value = ir->GetOperand(inst, 1);
+        if (!IsUintConstant(index) || ir->uintConstants[UintConstantIndex(index)] != i ||
+            value == InvalidOperand || value == UnusedOperand) return 0;
+    }
+    return count;
+}
+
+// First store + 1 of the complete fill that is the only write to a local
+// array, or 0. Any other write to the array's storage, or a pointer to it or
+// to one of its elements, gives 0.
+inline u32 FindOnlyArrayFill(const IRProgram* ir, u32 array) {
+    const u16 reg = ir->localArrayRegisters[array];
+    u32 fill = 0;
+    for (u32 i = 0; i < ir->instructionCount; ++i) {
+        switch (ir->opcodes[i]) {
+            // These leave a dummy zero (or a non-local target) in the
+            // destination slot; it isn't register 0.
+            case OP_STORE_OUTPUT: case OP_STORE_BUFFER: case OP_STORE_SHARED:
+            case OP_IMG_STORE: case OP_LOCAL_STORE: case OP_JUMP:
+            case OP_BRANCH: case OP_RET: case OP_SWITCH: case OP_NOP:
+            case OP_BARRIER: case OP_MEM_FENCE: case OP_DISCARD:
+                continue;
+            case OP_LOCAL_VAR_PTR: case OP_LOCAL_FIELD_PTR: case OP_LOCAL_INDEX_PTR:
+            case OP_STORAGE_INDEX:  // `^array[i]`
+                if (ir->GetOperand(i, 0) == reg) return 0;
+                break;
+            default:
+                break;
+        }
+        const u16 dest = ir->destinations[i];
+        if (dest != reg) {
+            if (dest >= ir->registerCount || !ir->registerStorageInfo) continue;
+            const u32 storage = ir->registerStorageInfo[dest];
+            if (!(storage & IRProgram::STORAGE_IS_LOCAL_ARRAY) ||
+                (storage >> IRProgram::STORAGE_BINDING_SHIFT) != array) continue;
+            return 0;
+        }
+        const u32 count = fill ? 0 : GetArrayFillLength(ir, i, ir->instructionCount);
+        if (!count) return 0;
+        fill = i + 1;
+        i += count - 1;
+    }
+    return fill;
+}
+
 inline bool IsTerminator(OpCode op) {
     return op == OP_JUMP || op == OP_BRANCH || op == OP_RET || op == OP_SWITCH || op == OP_DISCARD;
 }

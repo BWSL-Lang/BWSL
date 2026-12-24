@@ -611,6 +611,117 @@ bool WGSLBuilder::WriteReference(TextWriter& writer, u32 valueId) {
     return true;
 }
 
+// ============= Array fills =============
+
+// Stores of the fill starting at `first` that are written as one array
+// value, or 0 to keep one store per element.
+u32 WGSLBuilder::ArrayFillLength(u32 first, u32 end) const {
+    // The most elements WGSL guarantees for a constant array constructor.
+    constexpr u32 MaxConstructorElements = 2047;
+    if (!Optimizations::IsEnabled(optimizations, OptimizationId::ARRAY_FILL_STORES)) {
+        return 0;
+    }
+    const u32 count = IR::GetArrayFillLength(ir, first, end);
+    if (count == 0 || count > MaxConstructorElements) {
+        return 0;
+    }
+    const u16 base = ir->destinations[first];
+    const u32 array = ir->registerStorageInfo[base] >> IR::IRProgram::STORAGE_BINDING_SHIFT;
+    return ir->localArrayRegisters[array] == base ? count : 0;
+}
+
+// True if the operand is written as constants only, so it can move to the
+// top of the function.
+bool WGSLBuilder::IsConstantExpression(u16 operand) const {
+    if (IR::IsConstant(operand)) {
+        return true;
+    }
+    operand = values.aliasOperands[registerToValue[operand]];
+    if (IR::IsConstant(operand)) {
+        return true;
+    }
+    const u32 value = registerToValue[operand];
+    const u32 producer = values.producerInstructions[value];
+    if (producer == InvalidId || values.inlineDepths[value] == 0 ||
+        ir->opcodes[producer] != IR::OP_VEC_CONSTRUCT) {
+        return false;
+    }
+    const u32 mask = OperandMask(producer);
+    for (u32 argument = 0; argument < 4; ++argument) {
+        if ((mask & (1u << argument)) != 0 && !IsConstantExpression(ir->GetOperand(producer, argument))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A local array written only by one complete fill with constants gets the
+// values in its declaration: on NVIDIA, a store per element at every
+// invocation cost a third of a pass using the 72-entry HSLuv table (#260).
+// Assigning the whole array instead was no faster there on Vulkan.
+// Reads can stay where they are, also in loops, as the values never change.
+bool WGSLBuilder::PrepareConstantFills() {
+    if (ir->localArrayCount == 0) {
+        return true;
+    }
+    constantFills = static_cast<u32*>(Allocate(ir->localArrayCount, sizeof(u32)));
+    if (constantFills == nullptr) {
+        return false;
+    }
+    for (u32 array = 0; array < ir->localArrayCount; ++array) {
+        constantFills[array] = 0;
+        const u32 fill = IR::FindOnlyArrayFill(ir, array);
+        if (fill == 0 || (structured && !control.reachable[cfg->instToBlock[fill - 1]])) {
+            continue;
+        }
+        const u32 count = ArrayFillLength(fill - 1, ir->instructionCount);
+        bool constant = count != 0;
+        for (u32 store = 0; store < count && constant; ++store) {
+            constant = IsConstantExpression(ir->GetOperand(fill - 1 + store, 1));
+        }
+        if (constant) {
+            constantFills[array] = fill;
+        }
+    }
+    return true;
+}
+
+bool WGSLBuilder::WriteArrayFillValue(TextWriter& writer, u32 first, u32 count) {
+    if (!WriteValueType(writer, registerToValue[ir->destinations[first]])) {
+        return false;
+    }
+    writer.Text("(");
+    for (u32 store = 0; store < count; ++store) {
+        if (store != 0) {
+            writer.Text(", ");
+        }
+        if (!WriteOperand(writer, ir->GetOperand(first + store, 1))) {
+            return false;
+        }
+    }
+    writer.Text(")");
+    return true;
+}
+
+bool WGSLBuilder::WriteArrayFill(TextWriter& writer, u32 first, u32 end, u32& count) {
+    count = ArrayFillLength(first, end);
+    if (count == 0) {
+        return true;
+    }
+    const u16 base = ir->destinations[first];
+    if (constantFills[ir->registerStorageInfo[base] >> IR::IRProgram::STORAGE_BINDING_SHIFT] == first + 1) {
+        return true; // Already the declaration's initializer.
+    }
+    writer.Indent();
+    WriteValueName(writer, registerToValue[base]);
+    writer.Text(" = ");
+    if (!WriteArrayFillValue(writer, first, count)) {
+        return false;
+    }
+    writer.Text(";\n");
+    return true;
+}
+
 // Every struct type in the program, nested structs first.
 bool WGSLBuilder::WriteStructDeclarations(TextWriter& writer) {
     if (ir->structTypeCount == 0) {

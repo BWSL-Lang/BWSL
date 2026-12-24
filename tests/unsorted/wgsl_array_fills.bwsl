@@ -1,0 +1,55 @@
+// Issue #260: a local array filled at once is one array value in WGSL, not a
+// store per element.
+pipeline WgslArrayFills {
+    attributes {
+        position: float2
+    }
+
+    pass "Main" {
+        use attributes { position }
+
+        outputs {
+            color: float4
+        }
+
+        pick :: (int i) -> float {
+            float[4] table = {54.0, 53.0, 56.0, 60.0};
+            return table[i];
+        }
+
+        vertex {
+            output.position = float4(attributes.position, 0.0, 1.0);
+            output.uv = attributes.position * 0.5 + 0.5;
+        }
+
+        fragment {
+            int i = int(input.uv.x * 3.0) % 3;
+            float sum = pick(i);
+
+            // Vectors of constants count as constants too.
+            float2[3] offsets = {float2(1.0, 2.0), float2(3.0, 4.0), float2(5.0, 6.0)};
+            sum += offsets[i].y;
+
+            // Never written again, so once is enough in a loop as well.
+            // `scratch` is, so it has to be filled again each time round.
+            for (int k = 0; k < i + 2; k++) {
+                int[3] steps = {7, 8, 9};
+                float[3] scratch = {10.0, 11.0, 12.0};
+                sum += float(steps[k % 3]);
+                scratch[i] = sum;
+                sum += scratch[(k + 1) % 3];
+            }
+
+            // Values only known at run time stay where they are computed.
+            float[2] mixed = {input.uv.y, 13.0};
+            sum += mixed[i % 2];
+
+            // Not a complete fill.
+            float[3] partial;
+            partial[0] = 14.0;
+            partial[2] = 15.0;
+            sum += partial[(i / 2) * 2];
+            output.color = float4(sum, sum, sum, 1.0);
+        }
+    }
+}
