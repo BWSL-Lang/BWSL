@@ -2538,6 +2538,7 @@ CompileResult CompileShaderStage(
             result.error = wgslBuilder.Error();
             return result;
         }
+        wgslBuilder.SetOptimizations(optimizations);
         wgslBuilder.SetComputeWorkgroupSize(shaderStageData->workgroupSizeX,
                                            shaderStageData->workgroupSizeY,
                                            shaderStageData->workgroupSizeZ);

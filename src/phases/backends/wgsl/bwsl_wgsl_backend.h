@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/bwsl_compiler_types.h"
+#include "core/bwsl_optimizations.h"
 #include "core/bwsl_symbol_table.h"
 #include "phases/control_flow/bwsl_cfg.h"
 #include "phases/ir_generation/bwsl_ir_gen.h"
@@ -230,6 +231,7 @@ struct WGSLBuilder {
                     const CFG* cfg, const SymbolTableData* symbols,
                     ShaderStage stage);
     void SetComputeWorkgroupSize(u32 x, u32 y, u32 z);
+    void SetOptimizations(OptimizationSet set); // After Initialize
     bool Emit();
     std::string_view Source() const;
     const char* Error() const;
@@ -242,8 +244,12 @@ private:
     const CFG* cfg = nullptr;
     const SymbolTableData* symbols = nullptr;
     ShaderStage stage = ShaderStage::Compute;
+    OptimizationSet optimizations = Optimizations::Default(); // ARRAY_FILL_STORES
     u32* registerToValue = nullptr;
     u8* registerFlags = nullptr; // RegisterFlags, by register
+    // By local array: first store + 1 of the constant fill that goes into the
+    // variable's declaration, or 0.
+    u32* constantFills = nullptr;
     u32 lastDefined = InvalidId; // Value set by the latest DefineValue
     // Host-shareable struct layouts, by struct index: state (0 unknown,
     // 1 in progress, 2 laid out), WGSL alignment and size, and each
@@ -339,6 +345,13 @@ private:
     bool WriteMemoryInstruction(TextWriter& writer, u32 instruction, bool& handled);
     bool WriteStructExpression(TextWriter& writer, u32 instruction, u32 valueId, bool& handled);
     bool IsMutable(u16 operand) const;
+    u32 ArrayFillLength(u32 first, u32 end) const;
+    bool IsConstantExpression(u16 operand) const;
+    bool PrepareConstantFills();
+    bool WriteArrayFillValue(TextWriter& writer, u32 first, u32 count);
+    // Writes the array fill starting at `first`, if there is one: `count` is
+    // the number of stores it covers, or 0.
+    bool WriteArrayFill(TextWriter& writer, u32 first, u32 end, u32& count);
     bool PrepareStorageStruct(u32 structId);
     // `std430Matrices`: a struct laid out with std430, where a mat2 column
     // is 8 bytes, as in WGSL.

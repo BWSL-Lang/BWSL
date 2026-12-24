@@ -459,7 +459,6 @@ private:
     void EmitUniforms();
     void EmitMain();
     void PrepareArrayRegisters();
-    u32 GetArrayFillLength(u32 first, u32 end);
     void EmitArrayFillValue(u32 first, u32 count);
     u32 EmitArrayStoreSequence(u32 first, u32 end);
     void EmitControlFlow();

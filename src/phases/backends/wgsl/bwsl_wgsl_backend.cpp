@@ -537,6 +537,12 @@ bool WGSLBuilder::Initialize(BWSL_Arena* outputArena, const IR::IRProgram* progr
     return true;
 }
 
+void WGSLBuilder::SetOptimizations(OptimizationSet set) {
+    if (!attemptedEmission) {
+        optimizations = set;
+    }
+}
+
 void WGSLBuilder::SetComputeWorkgroupSize(u32 x, u32 y, u32 z) {
     if (!attemptedEmission) {
         workgroupSize[0] = x;
@@ -1128,6 +1134,9 @@ bool WGSLBuilder::Prepare() {
         return false;
     }
     PlanExpressions();
+    if (!PrepareConstantFills()) {
+        return false;
+    }
     stats.instructionCount = ir->instructionCount;
     stats.valueCount = values.count;
     stats.resourceCount = resources.count + uniforms.count + textures.count + samplers.count +
@@ -2997,6 +3006,14 @@ bool WGSLBuilder::WriteModule(TextWriter& writer) {
         if (!WriteValueType(writer, value)) {
             return false;
         }
+        for (u32 array = 0; array < ir->localArrayCount; ++array) {
+            if (constantFills[array] != 0 && registerToValue[ir->localArrayRegisters[array]] == value) {
+                writer.Text(" = ");
+                if (!WriteArrayFillValue(writer, constantFills[array] - 1, ir->localArraySizes[array])) {
+                    return false;
+                }
+            }
+        }
         writer.Text(";\n");
     }
     if (structured) {
@@ -3007,6 +3024,14 @@ bool WGSLBuilder::WriteModule(TextWriter& writer) {
     } else {
         for (u32 instruction = 0; instruction < ir->instructionCount; ++instruction) {
             currentInstruction = instruction;
+            u32 filled = 0;
+            if (!WriteArrayFill(writer, instruction, ir->instructionCount, filled)) {
+                return false;
+            }
+            if (filled != 0) {
+                instruction += filled - 1;
+                continue;
+            }
             if (!WriteInstruction(writer, instruction)) {
                 return false;
             }
