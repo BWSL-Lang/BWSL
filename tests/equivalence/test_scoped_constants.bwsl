@@ -1,0 +1,42 @@
+pipeline ScopedConstants {
+    resources { output: buffer<int> }
+
+    adjust :: (int value) -> int {
+        value += 3;
+        return value;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            const int value = 5;
+            const int[2] table = {10, 11};
+            int sum = 0;
+            int[2] data = {7, 9};
+            if (i == 1u) {
+                int value = 2;
+                value += 1;
+                int[2] table = {3, 4};
+                table[i] += value;
+                const int[2] data = {11, 12};
+                sum = table[i] + data[i];
+            }
+            data[i] += 5;
+
+            const int j = 12;
+            int k = 10;
+            for (int j = 0; j < 3; j++) {
+                const int k = 4;
+                sum += k + j;
+            }
+            k += adjust(value);
+            uint base = i * 5u;
+            resources.output[base] = sum;
+            resources.output[base + 1u] = table[i];
+            resources.output[base + 2u] = data[i];
+            resources.output[base + 3u] = k + j;
+            resources.output[base + 4u] = value;
+        }
+    }
+}

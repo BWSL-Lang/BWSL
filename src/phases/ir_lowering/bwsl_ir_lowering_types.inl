@@ -1516,13 +1516,8 @@ inline bool IRLowering::CheckStoreShape(NodeRef node, u16 valueReg,
 }
 
 inline u16 IRLowering::GetOrAllocateVariable(u32 nameHash) {
-  auto it = variableRegisters.find(nameHash);
-  if (it != variableRegisters.end()) {
-    return it->second;
-  }
-  u16 reg = AllocateRegister();
-  variableRegisters[nameHash] = reg;
-  return reg;
+  if (const auto *binding = FindBinding(nameHash)) return binding->reg;
+  return BindVariable(nameHash, AllocateRegister()).reg;
 }
 
 inline CoreType IRLowering::GetRegisterType(u16 reg) {
@@ -1654,10 +1649,8 @@ inline CoreType IRLowering::InferExpressionType(NodeRef ref) {
   case ASTNodeType::IDENTIFIER: {
     const IdentifierData &ident = ast->GetIdentifier(ref);
     // Check if it's a variable we've already allocated
-    auto it = variableRegisters.find(ident.name.nameHash);
-    if (it != variableRegisters.end()) {
-      return GetRegisterType(it->second);
-    }
+    if (const auto *binding = FindBinding(ident.name.nameHash))
+      return GetRegisterType(binding->reg);
     // Check function parameters (during inlining)
     // For now, assume INT as default for identifiers
     return CoreType::INT;

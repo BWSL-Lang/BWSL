@@ -270,10 +270,7 @@ inline void IRLowering::BindPointerParameter(const FunctionCallData &call,
   // caller's variable, and two parameters given the same address alias.
   u32 nameHash = function.parameters[index].first.nameHash;
   u16 reg = CopyArgumentValue(arg);
-  variableRegisters[nameHash] = reg;
-  resourceHandleVariables.erase(nameHash);
-  constVariables.erase(nameHash);
-  initializedVariables.insert(nameHash);
+  BindVariable(nameHash, reg).initialized = true;
   program.registerNameHashes[reg] = nameHash;
 }
 
@@ -447,9 +444,6 @@ inline bool IRLowering::ReportStructMethodPointerMismatch(
 inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
                                              const EnumData &enumData) {
   const PatternMatchData &match = ast->GetPatternMatch(pattern);
-  auto savedVariables = variableRegisters;
-  auto savedStructTypes = variableStructTypes;
-  auto savedConstants = constVariables;
   auto savedNodes = std::exchange(nodeRegisters, {});
   bool sumType = (enumData.flags & EnumData::IS_SUM_TYPE) != 0;
   u16 tag = receiver;
@@ -463,9 +457,7 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
   builder.EmitInstruction(OP_STORE_REG, matched, builder.EmitConstantBool(false));
   for (u32 a = 0; a < match.arms.count; ++a) {
     const PatternMatchData &arm = ast->GetPatternMatch(match.arms[a]);
-    variableRegisters = savedVariables;
-    variableStructTypes = savedStructTypes;
-    constVariables = savedConstants;
+    BindingScope armScope(*this);
     nodeRegisters.clear();
     u32 variantIndex = 0xFFFFFFFF;
     for (u32 v = 0; !arm.isDefault && v < enumData.variants.count; ++v) {
@@ -504,9 +496,9 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
           u32 name = arm.bindings[f].first.nameHash;
           u32 slot = payloadIndex;
           u16 value = ReadEnumPayloadValue(receiver, &slot, type, hash);
-          if (type == CoreType::CUSTOM) variableStructTypes[name] = program.registerStructTypes[value];
-          variableRegisters[name] = value;
-          constVariables.erase(name);
+          auto &binding = BindVariable(name, value);
+          binding.initialized = true;
+          if (type == CoreType::CUSTOM) binding.structHash = program.registerStructTypes[value];
         }
         payloadIndex += width;
       }
@@ -536,9 +528,6 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
     program.SetBranchTargets(branch, bodyStart, merge);
     program.structureInfo[branch] = IRProgram::PackStructure(IRProgram::STRUCT_IF_HEADER, merge);
   }
-  variableRegisters = std::move(savedVariables);
-  variableStructTypes = std::move(savedStructTypes);
-  constVariables = std::move(savedConstants);
   nodeRegisters = std::move(savedNodes);
 }
 
@@ -765,7 +754,8 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         bool receiverIsConst = false;
         if (call.moduleObject.Type() == ASTNodeType::IDENTIFIER) {
           const auto &ident = ast->GetIdentifier(call.moduleObject);
-          receiverIsConst = constVariables.count(ident.name.nameHash) != 0 ||
+          const auto *binding = FindBinding(ident.name.nameHash);
+          receiverIsConst = (binding && binding->isConst) ||
                             (ident.identifierKind == SpecialIdentifier::SELF &&
                              currentStructMethodIsConst);
         }
@@ -1879,10 +1869,7 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
     }
   }
 
-  auto savedVariableRegisters = variableRegisters;
-  auto savedVariableStructTypes = variableStructTypes;
-  auto savedConstVariables = constVariables;
-  auto savedInitializedVariables = initializedVariables;
+  BindingScope parameters(*this);
   auto savedNodeRegisters = std::exchange(nodeRegisters, {});
   u32 savedStructMethodTypeHash = currentStructMethodTypeHash;
   u16 savedStructMethodSelfReg = currentStructMethodSelfReg;
@@ -1892,20 +1879,16 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
   DebugScopeGuard scope(builder, methodRef);
 
   u32 selfHash = Utils::HashStr("self");
-  variableRegisters[selfHash] = receiverReg;
-  variableStructTypes[selfHash] = receiverStructHash;
+  auto &self = BindVariable(selfHash, receiverReg);
+  self.structHash = receiverStructHash;
   // `self` aliases the receiver, which already holds a value. Without this,
   // the first `self.field = ...` would zero-initialize it and overwrite the
   // receiver's other fields.
-  initializedVariables.insert(selfHash);
+  self.initialized = true;
   if (receiverReg < MAX_REGISTERS) {
     program.registerStructTypes[receiverReg] = receiverStructHash;
   }
-  if (method.isConstMethod) {
-    constVariables.insert(selfHash);
-  } else {
-    constVariables.erase(selfHash);
-  }
+  self.isConst = method.isConstMethod;
 
   u32 paramCount =
       method.parameters.count < argCount ? method.parameters.count : argCount;
@@ -1917,10 +1900,9 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
     const auto &param = method.parameters[i];
     u32 paramNameHash = param.first.nameHash;
     u16 paramReg = CopyArgumentValue(args[i]);
-    variableRegisters[paramNameHash] = paramReg;
+    auto &binding = BindVariable(paramNameHash, paramReg);
     RecordParameterArrayDimensions(paramReg, method, i);
-    constVariables.erase(paramNameHash);
-    initializedVariables.insert(paramNameHash); // holds the argument's value
+    binding.initialized = true;
     program.registerNameHashes[paramReg] = paramNameHash; // its own variable
 
     u32 paramTypeHash = 0;
@@ -1933,7 +1915,7 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
         u32 structHash = LookupOrRegisterStructType(paramTypeHash);
         if (structHash != 0) {
           program.registerStructTypes[paramReg] = structHash;
-          variableStructTypes[paramNameHash] = structHash;
+          binding.structHash = structHash;
         }
       }
     }
@@ -1989,10 +1971,6 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
   inlineReturnCounter = savedReturnCounter;
   inlineReturnFlagReads = savedReturnFlagReads;
   inlineModuleIndex = savedModuleIndex;
-  variableRegisters = std::move(savedVariableRegisters);
-  variableStructTypes = std::move(savedVariableStructTypes);
-  constVariables = std::move(savedConstVariables);
-  initializedVariables = std::move(savedInitializedVariables);
   nodeRegisters = std::move(savedNodeRegisters);
   currentStructMethodTypeHash = savedStructMethodTypeHash;
   currentStructMethodSelfReg = savedStructMethodSelfReg;
@@ -2354,11 +2332,7 @@ inline u16 IRLowering::InlineResolvedFunction(
     return ReportInlineDepthExceeded(ref);
   }
 
-  auto savedVariableRegisters = variableRegisters;
-  auto savedVariableStructTypes = variableStructTypes;
-  auto savedConstVariables = constVariables;
-  auto savedInitializedVariables = initializedVariables;
-  auto savedResourceHandleVariables = resourceHandleVariables;
+  BindingScope parameters(*this);
   auto savedNodeRegisters = std::exchange(nodeRegisters, {});
   u32 savedStructMethodTypeHash = currentStructMethodTypeHash;
   u16 savedStructMethodSelfReg = currentStructMethodSelfReg;
@@ -2375,14 +2349,11 @@ inline u16 IRLowering::InlineResolvedFunction(
   if (methodOwner) {
     const u32 selfHash = Utils::HashStr("self");
     u16 self = CopyArgumentValue(receiverReg);
-    variableRegisters[selfHash] = self;
-    constVariables.erase(selfHash);
-    initializedVariables.insert(selfHash);
-    resourceHandleVariables.erase(selfHash);
-    variableStructTypes.erase(selfHash);
+    auto &binding = BindVariable(selfHash, self);
+    binding.initialized = true;
     program.registerNameHashes[self] = selfHash;
     if (methodOwner->flags & EnumData::IS_SUM_TYPE)
-      variableStructTypes[selfHash] = program.registerStructTypes[self];
+      binding.structHash = program.registerStructTypes[self];
     else
       enumReceiverTypes[self] = methodOwner;
   }
@@ -2395,22 +2366,19 @@ inline u16 IRLowering::InlineResolvedFunction(
     u32 paramNameHash = param.first.nameHash; // Parameter name
     if (argHandleTypes[i] != CoreType::INVALID) {
       // Texture functions read the slot from the handle, so bind it as is.
-      variableRegisters[paramNameHash] = args[i];
-      resourceHandleVariables[paramNameHash] = {args[i], argHandleTypes[i]};
-      constVariables.erase(paramNameHash);
-      initializedVariables.insert(paramNameHash);
+      auto &binding = BindVariable(paramNameHash, args[i]);
+      binding.resourceType = argHandleTypes[i];
+      binding.initialized = true;
       continue;
     }
     if (IsPointerParameter(func, i)) {
       BindPointerParameter(call, func, i, args[i]);
       continue;
     }
-    resourceHandleVariables.erase(paramNameHash);
     u16 paramReg = CopyArgumentValue(args[i]);
-    variableRegisters[paramNameHash] = paramReg;
+    auto &binding = BindVariable(paramNameHash, paramReg);
     RecordParameterArrayDimensions(paramReg, func, i);
-    constVariables.erase(paramNameHash);
-    initializedVariables.insert(paramNameHash); // holds the argument's value
+    binding.initialized = true;
     program.registerNameHashes[paramReg] = paramNameHash; // its own variable
 
     // Also set the type for the parameter based on the type name
@@ -2429,9 +2397,7 @@ inline u16 IRLowering::InlineResolvedFunction(
 
         if (structHash != 0) {
           program.registerStructTypes[paramReg] = structHash;
-          // Also set variableStructTypes for local struct member access
-          // (e.g., mat.albedo)
-          variableStructTypes[paramNameHash] = structHash;
+          binding.structHash = structHash;
         }
       }
     }
@@ -2474,14 +2440,14 @@ inline u16 IRLowering::InlineResolvedFunction(
         break;
       }
     }
-    auto receiver = variableRegisters.find(methodOwner ? Utils::HashStr("self")
+    const auto *receiver = FindBinding(methodOwner ? Utils::HashStr("self")
                                                         : match.scrutinee.nameHash);
-    if (!enumData || receiver == variableRegisters.end()) {
+    if (!enumData || !receiver) {
       ReportError("Error: pattern function requires an enum argument\n");
     } else {
       SetRegisterType(returnReg, func.returnType);
       builder.EmitInstruction(OP_STORE_REG, returnReg, EmitZeroConstant(func.returnType));
-      LowerEnumPatternBody(func.body, receiver->second, *enumData);
+      LowerEnumPatternBody(func.body, receiver->reg, *enumData);
     }
   } else if (func.body.Type() == ASTNodeType::BLOCK) {
     LowerBlock(func.body);
@@ -2506,11 +2472,6 @@ inline u16 IRLowering::InlineResolvedFunction(
   inlineReturnCounter = savedReturnCounter;
   inlineReturnFlagReads = savedReturnFlagReads;
   inlineModuleIndex = savedModuleIndex;
-  variableRegisters = std::move(savedVariableRegisters);
-  variableStructTypes = std::move(savedVariableStructTypes);
-  constVariables = std::move(savedConstVariables);
-  initializedVariables = std::move(savedInitializedVariables);
-  resourceHandleVariables = std::move(savedResourceHandleVariables);
   nodeRegisters = std::move(savedNodeRegisters);
   currentStructMethodTypeHash = savedStructMethodTypeHash;
   currentStructMethodSelfReg = savedStructMethodSelfReg;
@@ -2726,12 +2687,8 @@ inline CoreType IRLowering::GetResourceHandleType(NodeRef expr, u16 reg) const {
     if (expr.IsNull())
         return CoreType::INVALID;
     if (expr.Type() == ASTNodeType::IDENTIFIER) {
-        auto it = resourceHandleVariables.find(ast->GetIdentifier(expr).name.nameHash);
-        // A later local with the same name rebinds the variable to another
-        // register, so the handle must still match.
-        if (it != resourceHandleVariables.end() && it->second.handle == reg)
-            return it->second.type;
-        return CoreType::INVALID;
+        const auto *binding = FindBinding(ast->GetIdentifier(expr).name.nameHash);
+        return binding && binding->reg == reg ? binding->resourceType : CoreType::INVALID;
     }
     if (expr.Type() == ASTNodeType::ARRAY_ACCESS) {
         const ResourceData* textures = FindTextureArrayResource(ast->GetArrayAccess(expr).array);

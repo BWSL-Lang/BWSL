@@ -56,10 +56,8 @@ inline u32 ResolveStructHashForStaticAccess(IRLowering *lowering, NodeRef expr) 
   switch (expr.Type()) {
   case ASTNodeType::IDENTIFIER: {
     const IdentifierData &ident = lowering->ast->GetIdentifier(expr);
-    auto varIt = lowering->variableStructTypes.find(ident.name.nameHash);
-    if (varIt != lowering->variableStructTypes.end()) {
-      return varIt->second;
-    }
+    if (const auto *binding = lowering->FindBinding(ident.name.nameHash))
+      return binding->structHash;
 
     Symbol *sym = SymbolTable::LookupAny(
         const_cast<SymbolTableData *>(lowering->symbols), ident.name);
@@ -167,20 +165,20 @@ inline u32 ResolveStaticArrayLength(IRLowering *lowering, NodeRef expr) {
     u32 bindingHash = lowering->ast->identifierConstBindingHashes[expr.Index()];
     // Local arrays are declared during lowering, so the symbol table doesn't
     // know them; their length is in the lowering's local-array table.
-    auto local = lowering->variableRegisters.find(
+    const auto *local = lowering->FindBinding(
         bindingHash ? bindingHash : ident.name.nameHash);
-    if (local != lowering->variableRegisters.end() &&
-        local->second < MAX_REGISTERS &&
+    if (local &&
+        local->reg < MAX_REGISTERS &&
         lowering->program.registerStorageInfo) {
-      u32 info = lowering->program.registerStorageInfo[local->second];
+      u32 info = lowering->program.registerStorageInfo[local->reg];
       u32 arrayIdx = info >> IRProgram::STORAGE_BINDING_SHIFT;
       if ((info & IRProgram::STORAGE_IS_LOCAL_ARRAY) &&
           arrayIdx < lowering->program.localArrayCount) {
-        return ArrayDimensionLength(lowering->ArrayDimensions(local->second),
+        return ArrayDimensionLength(lowering->ArrayDimensions(local->reg),
                                     lowering->program.localArraySizes[arrayIdx], depth);
       }
       if ((info & IRProgram::STORAGE_IS_SHARED) && arrayIdx < lowering->program.sharedVarCount)
-        return ArrayDimensionLength(lowering->ArrayDimensions(local->second),
+        return ArrayDimensionLength(lowering->ArrayDimensions(local->reg),
                                     lowering->program.sharedArraySizes[arrayIdx], depth);
     }
     Symbol *sym = bindingHash
@@ -263,9 +261,9 @@ inline bool ResolveDirectStructArrayFieldAccess(
 
   u16 objReg = lowering->GetOrAllocateVariable(obj.name.nameHash);
   u32 structTypeHash = 0;
-  auto varIt = lowering->variableStructTypes.find(obj.name.nameHash);
-  if (varIt != lowering->variableStructTypes.end()) {
-    structTypeHash = varIt->second;
+  const auto *binding = lowering->FindBinding(obj.name.nameHash);
+  if (binding && binding->structHash) {
+    structTypeHash = binding->structHash;
   } else if (objReg < MAX_REGISTERS) {
     structTypeHash = lowering->program.registerStructTypes[objReg];
   }
@@ -321,9 +319,8 @@ inline u16 IRLowering::TryLowerLocalFieldAddressOf(NodeRef memberRef) {
     if (baseReg >= MAX_REGISTERS) return 0;
     structTypeHash = program.registerStructTypes[baseReg];
     if (structTypeHash == 0) {
-      auto varIt = variableStructTypes.find(obj.name.nameHash);
-      if (varIt != variableStructTypes.end()) {
-        structTypeHash = varIt->second;
+      if (const auto *binding = FindBinding(obj.name.nameHash)) {
+        structTypeHash = binding->structHash;
         program.registerStructTypes[baseReg] = structTypeHash;
       }
     }
@@ -483,13 +480,12 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
         ident.identifierKind != SpecialIdentifier::SELF) {
       return false;
     }
-    auto var = variableRegisters.find(ident.name.nameHash);
-    if (var != variableRegisters.end()) {
-      if (!IsInPlaceStructVariable(var->second)) return false;
+    if (const auto *var = FindBinding(ident.name.nameHash)) {
+      if (!IsInPlaceStructVariable(var->reg)) return false;
       *out = {};
-      out->reg = out->rootReg = var->second;
+      out->reg = out->rootReg = var->reg;
       out->type = CoreType::CUSTOM;
-      out->structHash = program.registerStructTypes[var->second];
+      out->structHash = program.registerStructTypes[var->reg];
       out->rootNameHash = ident.name.nameHash;
       return true;
     }
@@ -568,7 +564,8 @@ inline bool IRLowering::TryStoreLocalPlace(NodeRef target, u16 valueReg) {
     return false;
   }
   // A const variable keeps its existing diagnostics.
-  if (constVariables.find(place.rootNameHash) != constVariables.end() &&
+  auto &root = localBindings.at(place.rootNameHash);
+  if (root.isConst &&
       !(currentStructMethodIsConst &&
         place.rootReg == currentStructMethodSelfReg)) {
     return false;
@@ -577,10 +574,10 @@ inline bool IRLowering::TryStoreLocalPlace(NodeRef target, u16 valueReg) {
     ReportError("Error: cannot assign to receiver field inside const method\n");
     return true;
   }
-  if (initializedVariables.find(place.rootNameHash) == initializedVariables.end()) {
+  if (!root.initialized) {
     builder.EmitInstruction(OP_STORE_REG, place.rootReg,
                             EmitZeroStruct(program.registerStructTypes[place.rootReg]));
-    initializedVariables.insert(place.rootNameHash);
+    root.initialized = true;
   }
   if (place.arrayLength != 0) {
     if (ResolveLocalPlace(target, true, &place))
@@ -790,11 +787,18 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
   const VariableDeclData &varDecl = ast->GetVariableDecl(ref);
   const u32 nameHash = bindingNameHash ? bindingNameHash : varDecl.name.nameHash;
 
-  Symbol *sym = SymbolTable::LookupByHash(
-      const_cast<SymbolTableData *>(symbols), varDecl.name.nameHash);
-  const VariableData *varData = bindingData ? bindingData :
-      ((sym && sym->kind == SymbolKind::VARIABLE) ?
-          &symbols->variables[sym->index] : nullptr);
+  // Parser scopes for locals have already been popped. A same-named
+  // pipeline constant can still be in the table, but its storage and
+  // dimensions do not describe the local declaration.
+  const VariableData *varData = bindingData;
+  if (!varData) {
+    Symbol *sym = SymbolTable::LookupByHash(
+        const_cast<SymbolTableData *>(symbols), varDecl.name.nameHash);
+    if (sym && sym->kind == SymbolKind::VARIABLE) {
+      const auto &data = symbols->variables[sym->index];
+      if (data.constDecl.packed == ref.packed) varData = &data;
+    }
+  }
   bool isShared = (varDecl.storageClass == StorageClass::Shared) ||
                   (varData && varData->storageClass == StorageClass::Shared);
   bool isArray = varData && IsArray(varData->typeInfo);
@@ -807,11 +811,15 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
   // Allocate register for the variable
   u16 varReg = AllocateRegister();
 
-  // Store mapping from variable name hash to register
-  variableRegisters[nameHash] = varReg;
-  if (varDecl.isConst) {
-    constVariables.insert(nameHash);
-  }
+  // The initializer sees the enclosing scope, just as it does in the
+  // parser and AST reference index. Publish the binding only after its
+  // initializer has been lowered, including every element of a brace list.
+  auto declare = [&]() -> LocalBinding & {
+    auto &local = BindVariable(nameHash, varReg);
+    local.isConst = varDecl.isConst;
+    local.structHash = program.registerStructTypes[varReg];
+    return local;
+  };
 
   // Track type from the declaration first to avoid symbol-table collisions
   // for locals.
@@ -836,10 +844,12 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
       variableDepth[varReg] = controlDepth;
       SetRegisterType(varReg, CoreType::CUSTOM);
       if (varDecl.initializer.IsNull()) {
+        declare();
         unboundPointers.Push(pool, {varReg, expected});
         return;
       }
       const u16 init = LowerExpression(varDecl.initializer);
+      declare();
       BindLocalPointer(ref, expected, varReg, init, true);
       return;
     }
@@ -901,6 +911,7 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
     program.registerStorageInfo[varReg] =
         (sharedIndex << IR::IRProgram::STORAGE_BINDING_SHIFT) |
         IR::IRProgram::STORAGE_IS_PTR | IR::IRProgram::STORAGE_IS_SHARED;
+    declare();
     return;
   }
 
@@ -919,7 +930,6 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
     u32 structTypeHash = LookupOrRegisterStructType(lookupHash);
     if (structTypeHash != 0) {
       coreType = CoreType::CUSTOM;
-      variableStructTypes[nameHash] = structTypeHash;
       program.registerStructTypes[varReg] = structTypeHash;
     }
   }
@@ -988,9 +998,10 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
         u16 indexReg = EmitConstantUint(i);
         builder.EmitInstruction(OP_ARRAY_STORE, varReg, indexReg, elementRegs[i]);
       }
-      initializedVariables.insert(nameHash);
+      declare().initialized = true;
     } else {
       u16 initReg = LowerExpression(varDecl.initializer);
+      auto &local = declare();
       if (!isArray && IsPointerArgument(varDecl.initializer, initReg)) {
         BindLocalPointer(ref, 0, varReg, initReg, true);
         return;
@@ -998,7 +1009,7 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
 
       if (isArray) {
         StoreArrayValue(varDecl.initializer, varReg, initReg);
-        initializedVariables.insert(nameHash);
+        local.initialized = true;
         return;
       }
 
@@ -1006,13 +1017,10 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
       // propagate the struct type to the initializer result. This handles
       // cases like loading from untyped storage buffers into typed variables.
       if (coreType == CoreType::CUSTOM && initReg < MAX_REGISTERS) {
-        u32 varStructHash = variableStructTypes[nameHash];
-        if (varStructHash == 0) {
-          varStructHash = program.registerStructTypes[varReg];
-        }
+        u32 varStructHash = local.structHash;
         if (varStructHash == 0 && program.registerStructTypes[initReg] != 0) {
           varStructHash = program.registerStructTypes[initReg];
-          variableStructTypes[nameHash] = varStructHash;
+          local.structHash = varStructHash;
           program.registerStructTypes[varReg] = varStructHash;
         }
         if (varStructHash != 0 && program.registerStructTypes[initReg] == 0) {
@@ -1078,20 +1086,21 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
               program.registerStructTypes[initReg];
         }
       }
-      initializedVariables.insert(nameHash);
+      local.initialized = true;
     }
-  } else if (!isArray && coreType == CoreType::CUSTOM) {
+    return;
+  }
+
+  auto &local = declare();
+  if (!isArray && coreType == CoreType::CUSTOM) {
     // For single struct types without initializer, emit a zero/undef struct
     // value. Note: struct arrays are handled differently - they are
     // pointer-based and individual elements are stored via ARRAY_STORE.
-    u32 structTypeHash = variableStructTypes[nameHash];
-    if (structTypeHash == 0 && varReg < MAX_REGISTERS) {
-      structTypeHash = program.registerStructTypes[varReg];
-    }
+    u32 structTypeHash = local.structHash;
     if (structTypeHash != 0) {
       u16 zeroStruct = EmitZeroStruct(structTypeHash);
       builder.EmitInstruction(OP_STORE_REG, varReg, zeroStruct);
-      initializedVariables.insert(nameHash);
+      local.initialized = true;
     }
   } else if (!isArray &&
              (coreType == CoreType::FLOAT2 || coreType == CoreType::FLOAT3 ||
@@ -1105,20 +1114,20 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
                                                           : 4;
     builder.EmitInstruction(OP_VEC_CONSTRUCT, varReg, zero, zero, zero, zero);
     program.metadata[program.instructionCount - 1] = componentCount;
-    initializedVariables.insert(nameHash);
+    local.initialized = true;
   }
 }
 
 inline u16 IRLowering::LowerModuleArrayConstant(const VariableData &data,
                                                 u32 bindingNameHash) {
-  auto found = variableRegisters.find(bindingNameHash);
-  if (found != variableRegisters.end()) return found->second;
+  if (const auto *binding = FindBinding(bindingNameHash)) return binding->reg;
   if (!data.constDecl.IsValid()) {
     ReportError("Error: module array constant has no declaration\n");
     return 0;
   }
   LowerVariableDecl(data.constDecl, bindingNameHash, &data);
-  return variableRegisters[bindingNameHash];
+  if (const auto *binding = FindBinding(bindingNameHash)) return binding->reg;
+  return IR::UnusedOperand;
 }
 
 // A read-modify-write must load and store through the same coordinates.
@@ -1185,9 +1194,9 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
              ast->GetMemberAccess(root).isModuleQualified)
       rootHash = ast->GetMemberAccess(root).qualifiedNameHash;
     if (rootHash != 0) {
-      bool knownLocal = variableRegisters.find(rootHash) != variableRegisters.end();
-      bool immutable = constVariables.find(rootHash) != constVariables.end();
-      if (!knownLocal) {
+      const auto *binding = FindBinding(rootHash);
+      bool immutable = binding && binding->isConst;
+      if (!binding) {
         Symbol *sym = SymbolTable::LookupByHash(
             const_cast<SymbolTableData *>(symbols), rootHash);
         immutable = immutable || (sym && sym->kind == SymbolKind::VARIABLE &&
@@ -1206,7 +1215,7 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
     const IdentifierData &ident = ast->GetIdentifier(target);
     if (currentStructMethodTypeHash != 0 &&
         currentStructMethodSelfReg != 0xFFFF &&
-        variableRegisters.find(ident.name.nameHash) == variableRegisters.end()) {
+        !FindBinding(ident.name.nameHash)) {
       u32 fieldIndex = 0xFFFF;
       CoreType fieldType = CoreType::INVALID;
       u32 fieldTypeHash = 0;
@@ -1232,13 +1241,10 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
       }
     }
 
-    // Reject writes to const declarations: block-local consts are tracked
-    // in constVariables, pipeline/pass-scope consts carry isConst in the
-    // symbol table.
-    const auto variable = variableRegisters.find(ident.name.nameHash);
-    const bool declared = variable != variableRegisters.end();
-    bool targetIsConst =
-        constVariables.find(ident.name.nameHash) != constVariables.end();
+    // Locals can shadow pipeline and pass constants.
+    const auto *variable = FindBinding(ident.name.nameHash);
+    const bool declared = variable != nullptr;
+    bool targetIsConst = declared && variable->isConst;
     if (!targetIsConst && !declared) {
       Symbol *sym = SymbolTable::LookupByHash(
           const_cast<SymbolTableData *>(symbols), ident.name.nameHash);
@@ -1253,12 +1259,12 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
       return;
     }
 
-    if (declared && IR::LocalArrayIndex(&program, variable->second) < program.localArrayCount) {
-      StoreArrayValue(target, variable->second, valueReg);
-      initializedVariables.insert(ident.name.nameHash);
+    if (declared && IR::LocalArrayIndex(&program, variable->reg) < program.localArrayCount) {
+      StoreArrayValue(target, variable->reg, valueReg);
+      localBindings.at(ident.name.nameHash).initialized = true;
       return;
     }
-    u16 varReg = declared ? variable->second : GetOrAllocateVariable(ident.name.nameHash);
+    u16 varReg = declared ? variable->reg : GetOrAllocateVariable(ident.name.nameHash);
     if (declared && (IsPointerValue(varReg) || IsPointerValue(valueReg) || !unboundPointers.Empty())) {
       OverloadTypeMask expected = IsPointerValue(varReg) ? ArgumentOverloadMask(NodeRef::Null(), varReg) : 0;
       for (u32 i = 0; i < unboundPointers.count; ++i) {
@@ -1287,7 +1293,7 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
       ReportNonLocalPointerVariable(valueReg);
       AssignPointerVariable(varReg, valueReg);
     }
-    initializedVariables.insert(ident.name.nameHash);
+    localBindings.at(ident.name.nameHash).initialized = true;
   } else if (target.Type() == ASTNodeType::MEMBER_ACCESS) {
     const MemberAccessData &access = ast->GetMemberAccess(target);
 
@@ -1575,19 +1581,18 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
 
         // Look up the variable's struct type
         u32 structTypeHash = 0;
-        auto varIt = variableStructTypes.find(obj.name.nameHash);
-        if (varIt != variableStructTypes.end()) {
-          structTypeHash = varIt->second;
+        auto &binding = localBindings.at(obj.name.nameHash);
+        if (binding.structHash) {
+          structTypeHash = binding.structHash;
         } else if (objReg < MAX_REGISTERS) {
           structTypeHash = program.registerStructTypes[objReg];
         }
 
         if (structTypeHash != 0) {
-          if (initializedVariables.find(obj.name.nameHash) ==
-              initializedVariables.end()) {
+          if (!binding.initialized) {
             u16 zeroStruct = EmitZeroStruct(structTypeHash);
             builder.EmitInstruction(OP_STORE_REG, objReg, zeroStruct);
-            initializedVariables.insert(obj.name.nameHash);
+            binding.initialized = true;
           }
 
           // Find the field index
@@ -1761,11 +1766,11 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
                       "const method\n");
           return;
         }
-        if (initializedVariables.find(direct.objectNameHash) ==
-            initializedVariables.end()) {
+        auto &binding = localBindings.at(direct.objectNameHash);
+        if (!binding.initialized) {
           u16 zeroStruct = EmitZeroStruct(direct.structTypeHash);
           builder.EmitInstruction(OP_STORE_REG, direct.objectReg, zeroStruct);
-          initializedVariables.insert(direct.objectNameHash);
+          binding.initialized = true;
         }
 
         u32 elemStructHash = direct.elemStructHash;
@@ -1907,13 +1912,12 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
           ReportError("Error: cannot assign to receiver field inside const method\n");
           return;
         }
-        auto rootType = variableStructTypes.find(identifier.name.nameHash);
-        if (rootType != variableStructTypes.end() &&
-            initializedVariables.find(identifier.name.nameHash) == initializedVariables.end()) {
-          u16 rootReg = GetOrAllocateVariable(identifier.name.nameHash);
-          if (!IsArrayValue(rootReg)) {
-            builder.EmitInstruction(OP_STORE_REG, rootReg, EmitZeroStruct(rootType->second));
-            initializedVariables.insert(identifier.name.nameHash);
+        auto rootBinding = localBindings.find(identifier.name.nameHash);
+        if (rootBinding != localBindings.end()) {
+          auto &binding = rootBinding->second;
+          if (binding.structHash && !binding.initialized && !IsArrayValue(binding.reg)) {
+            builder.EmitInstruction(OP_STORE_REG, binding.reg, EmitZeroStruct(binding.structHash));
+            binding.initialized = true;
           }
         }
         u16 objectReg = LowerExpression(fieldAccess.object);
@@ -3104,9 +3108,9 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
 
     // Look up the variable's struct type
     u32 structTypeHash = 0;
-    auto varIt = variableStructTypes.find(obj.name.nameHash);
-    if (varIt != variableStructTypes.end()) {
-      structTypeHash = varIt->second;
+    const auto *binding = FindBinding(obj.name.nameHash);
+    if (binding && binding->structHash) {
+      structTypeHash = binding->structHash;
     } else if (objReg < MAX_REGISTERS) {
       structTypeHash = program.registerStructTypes[objReg];
     }

@@ -187,12 +187,8 @@ inline void IRLowering::LowerForCStyle(NodeRef ref) {
   const ForCStyleData &forLoop = ast->GetForCStyle(ref);
   UnrollCheckpoint checkpoint = BeginUnrollCandidate();
 
-  // Snapshot variable→register map *before* the init clause runs so
-  // the iterator binding itself (e.g. `int x = …`) doesn't leak out
-  // of the loop if it shadowed an outer variable. The body gets its
-  // own snapshot/restore below so body-local decls don't escape into
-  // the increment clause either.
-  auto savedOuterVariableRegisters = variableRegisters;
+  // The initializer can declare an iterator that shadows an outer local.
+  BindingScope loopScope(*this);
 
   // Initialization
   if (!forLoop.init.IsNull()) {
@@ -227,14 +223,10 @@ inline void IRLowering::LowerForCStyle(NodeRef ref) {
   // Body - track loop depth for nested if-statement merge handling
   loopDepth++;
   PushLoopContext();
-  // Snapshot variable→register mapping so body-scoped declarations
-  // (including shadowed iterators in nested for-loops) don't leak into
-  // the increment clause.
-  auto savedVariableRegisters = variableRegisters;
   if (!forLoop.body.IsNull()) {
+    BindingScope bodyScope(*this);
     LowerStatement(forLoop.body);
   }
-  variableRegisters = std::move(savedVariableRegisters);
   loopDepth--;
 
   // Continue target = start of increment
@@ -290,7 +282,7 @@ inline void IRLowering::LowerForCStyle(NodeRef ref) {
   // Restore outer scope — drops the iterator binding (and anything the
   // increment clause introduced) so subsequent references resolve to
   // shadowed outer variables with their original types.
-  variableRegisters = std::move(savedOuterVariableRegisters);
+  loopScope.Restore();
 
   if (hasBranch) {
     UnrollForCStyle(ref, checkpoint,
@@ -316,7 +308,7 @@ static bool RangeStepMayWrap(bool isUnsigned, bool inclusive, bool constantEnd,
 inline void IRLowering::LowerForRange(NodeRef ref) {
     const ForRangeData& forLoop = ast->GetForRange(ref);
     UnrollCheckpoint checkpoint = BeginUnrollCandidate();
-    auto savedOuterVariableRegisters = variableRegisters;
+    BindingScope loopScope(*this);
     bool isUnsigned = IsExpressionUnsigned(forLoop.rangeEnd);
     CoreType iterType = isUnsigned ? CoreType::UINT : CoreType::INT;
 
@@ -369,7 +361,7 @@ inline void IRLowering::LowerForRange(NodeRef ref) {
     builder.EmitInstruction(OP_STORE_REG, advanceValid, builder.EmitConstantBool(true));
     if (!forLoop.iteratorVar.IsNull()) {
         const IdentifierData& iter = ast->GetIdentifier(forLoop.iteratorVar);
-        variableRegisters[iter.name.nameHash] = iterReg;
+        BindVariable(iter.name.nameHash, iterReg).initialized = true;
         program.registerNameHashes[iterReg] = iter.name.nameHash;
     }
 
@@ -461,7 +453,7 @@ inline void IRLowering::LowerForRange(NodeRef ref) {
     program.SetBranchTargets(branchIdx, bodyStart, loopEnd);
     program.structureInfo[branchIdx] = IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, loopEnd);
     program.continueInfo[branchIdx] = continueTarget;
-    variableRegisters = std::move(savedOuterVariableRegisters);
+    loopScope.Restore();
     UnrollForRange(ref, checkpoint, {loopHeader, branchIdx, bodyStart, continueTarget, backEdgeIdx, iterReg},
                    iterType);
 }
@@ -469,7 +461,7 @@ inline void IRLowering::LowerForRange(NodeRef ref) {
 inline void IRLowering::LowerForCollection(NodeRef ref) {
   const ForCollectionData &forLoop = ast->GetForCollection(ref);
 
-  auto savedOuterVariableRegisters = variableRegisters;
+  BindingScope loopScope(*this);
 
   // Get base register for the collection
   u16 collectionReg = LowerExpression(forLoop.collection);
@@ -485,7 +477,7 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
   if (!forLoop.iteratorVar.IsNull()) {
     // iteratorVar is stored as an identifier in the AST
     const IdentifierData &iterVar = ast->GetIdentifier(forLoop.iteratorVar);
-    variableRegisters[iterVar.name.nameHash] = iterReg;
+    BindVariable(iterVar.name.nameHash, iterReg).initialized = true;
     program.registerNameHashes[iterReg] = iterVar.name.nameHash;
   }
 
@@ -548,8 +540,6 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
   program.structureInfo[branchIdx] =
       IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, loopEnd);
   program.continueInfo[branchIdx] = continueTarget;
-
-  variableRegisters = std::move(savedOuterVariableRegisters);
 }
 
 inline void IRLowering::LowerLoop(NodeRef ref) {
