@@ -182,7 +182,9 @@ NodeRef Parser::ParsePostfix() {
                 if (const auto* enumeration = SymbolTable::ResolveEnumDataByHash(
                         &symbolTable, enumHash, enumHash != moduleName.nameHash)) {
                     const EnumData& enumData = *enumeration;
-                    if (!(enumData.flags & EnumData::IS_SUM_TYPE)) {
+                    // A method receiver needs its declared type until overload
+                    // resolution. A bare integer literal loses that information.
+                    if (!(enumData.flags & EnumData::IS_SUM_TYPE) && !Check(TokenType::DOT)) {
                         u32 variantHash = memberArena.nameHash;
                         bool found = false;
                         u32 variantValue = 0;
@@ -323,7 +325,7 @@ NodeRef Parser::ParsePostfix() {
                     return NodeRef::Null();
                 }
 
-                if (enumData.flags & EnumData::IS_SUM_TYPE) {
+                if ((enumData.flags & EnumData::IS_SUM_TYPE) || Check(TokenType::DOT)) {
                     ArenaString variantArena = ArenaString::MakeHashOnly(variantName);
                     expr = ASTFactory::MakeMemberAccess(ast, expr, variantArena, loc.line, loc.column);
                     MemberAccessData& access = ast->GetMemberAccess(expr);
@@ -542,7 +544,8 @@ NodeRef Parser::ParsePrimary() {
         // eval declarations are left as syntax for the comptime pass.
         else if (sym && sym->kind == SymbolKind::VARIABLE) {
             const VariableData& varData = symbolTable.variables[sym->index];
-            if (varData.hasEvalValue) {
+            // Keep a const receiver associated with its declaration.
+            if (varData.hasEvalValue && !Check(TokenType::DOT)) {
                 switch (varData.evalValue.type) {
                     case LiteralValue::FLOAT:
                         return RecordFoldedConstant(

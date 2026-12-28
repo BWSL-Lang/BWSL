@@ -281,6 +281,7 @@ struct IRLowering {
   // separately so their integer representation stays visible to the backends.
   std::unordered_map<u16, const EnumData *> enumReceiverTypes;
   void RecordEnumReceiver(u16 reg, u32 typeNameHash);
+  void RecordEnumField(u16 reg, u32 structHash, u32 fieldIndex);
 
   // Registers holding a struct-field array *value* (the dest of an
   // OP_STRUCT_EXTRACT of an array field, or a value derived from one via
@@ -563,6 +564,8 @@ struct IRLowering {
     u32 arrayLength = 0;      // > 0: an array field, which isn't loaded as a value
     u16 rootReg = 0xFFFF;
     u32 rootNameHash = 0;
+    u32 fieldOwnerHash = 0;
+    u32 fieldIndex = 0;
   };
   bool IsInPlaceStructVariable(u16 reg) const;
   // Resolves `expr` to a place without emitting anything when !emit, or

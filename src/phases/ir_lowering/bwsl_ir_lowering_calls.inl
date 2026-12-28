@@ -742,55 +742,50 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
     }
   }
 
-  // Check for struct method call (e.g., basis.to_world(v)). Struct methods are
-  // resolved only through the receiver type; globals with the same name are not
-  // candidates for this dispatch.
-  if (call.flags & FunctionCallFlags::IS_METHOD_CALL) {
-    if (!call.moduleObject.IsNull()) {
-      u16 receiverReg = LowerExpression(call.moduleObject);
-      if (!IR::IsRegister(receiverReg)) {
-        return 0;
-      }
-
-      u32 receiverStructHash = program.registerStructTypes[receiverReg];
-      if (receiverStructHash != 0) {
-        StructData *structData = LookupStructDataByHash(receiverStructHash);
-        if (structData) {
-          bool receiverIsConst = false;
-          if (call.moduleObject.Type() == ASTNodeType::IDENTIFIER) {
-            const IdentifierData &receiverIdent =
-                ast->GetIdentifier(call.moduleObject);
-            receiverIsConst =
-                constVariables.find(receiverIdent.name.nameHash) !=
-                constVariables.end();
-            if (receiverIdent.identifierKind == SpecialIdentifier::SELF &&
-                currentStructMethodIsConst) {
-              receiverIsConst = true;
-            }
-          }
-
-          u16 methodResult = TryLowerStructMethodCall(
-              ref, call, receiverReg, args, argCount, dest, receiverIsConst);
-          if (methodResult != 0xFFFF) {
-            return methodResult;
-          }
-        }
-      }
-
-      const EnumData *owner = nullptr;
-      if (receiverStructHash != 0) {
-        owner = SymbolTable::ResolveEnumDataByHash(symbols, receiverStructHash);
-      } else if (auto it = enumReceiverTypes.find(receiverReg);
-                 it != enumReceiverTypes.end()) {
-        owner = it->second;
-      }
-      if (owner) {
-        u16 result = TryInlineFunction(ref, call, args, argCount, owner, receiverReg);
-        if (result != IR::InvalidOperand) return result;
-        SetRegisterType(dest, CoreType::INVALID);
-        return dest;
-      }
+  // A method call is resolved on its receiver. A free function with the
+  // same name must never be selected just because the method is missing.
+  if ((call.flags & FunctionCallFlags::IS_METHOD_CALL) && !call.moduleObject.IsNull()) {
+    u16 receiverReg = LowerExpression(call.moduleObject);
+    u32 receiverStructHash = IR::IsRegister(receiverReg)
+                                 ? program.registerStructTypes[receiverReg] : 0;
+    const EnumData *owner = nullptr;
+    if (IsArrayValue(receiverReg)) {
+      ReportErrorAt(ref, "Error: a method needs a single receiver, not an array\n");
+      SetRegisterType(dest, CoreType::INVALID);
+      return dest;
     }
+    if (receiverStructHash != 0) {
+      if (LookupStructDataByHash(receiverStructHash)) {
+        bool receiverIsConst = false;
+        if (call.moduleObject.Type() == ASTNodeType::IDENTIFIER) {
+          const auto &ident = ast->GetIdentifier(call.moduleObject);
+          receiverIsConst = constVariables.count(ident.name.nameHash) != 0 ||
+                            (ident.identifierKind == SpecialIdentifier::SELF &&
+                             currentStructMethodIsConst);
+        }
+        u16 methodResult = TryLowerStructMethodCall(
+            ref, call, receiverReg, args, argCount, dest, receiverIsConst);
+        if (methodResult != IR::InvalidOperand) return methodResult;
+      }
+      owner = SymbolTable::ResolveEnumDataByHash(symbols, receiverStructHash);
+    } else if (IR::IsRegister(receiverReg)) {
+      auto it = enumReceiverTypes.find(receiverReg);
+      if (it != enumReceiverTypes.end()) owner = it->second;
+    } else if (call.moduleObject.Type() == ASTNodeType::MEMBER_ACCESS) {
+      // A folded enum member can share its constant with unrelated integers.
+      // Look up its declaration from the expression, never from that value.
+      const auto &access = ast->GetMemberAccess(call.moduleObject);
+      if (access.isModuleQualified) owner = ResolveEnumQualifier(access.object);
+    }
+    if (owner) {
+      u16 result = TryInlineFunction(ref, call, args, argCount, owner, receiverReg);
+      if (result != IR::InvalidOperand) return result;
+    } else {
+      ReportErrorAt(call.moduleObject,
+                    "Error: method calls require a struct or enum receiver\n");
+    }
+    SetRegisterType(dest, CoreType::INVALID);
+    return dest;
   }
 
   if (call.flags & FunctionCallFlags::IS_INTRINSIC) {
@@ -2081,6 +2076,15 @@ inline u16 IRLowering::ReportInlineDepthExceeded(NodeRef ref) {
   return placeholder;
 }
 
+inline void IRLowering::RecordEnumField(u16 reg, u32 structHash, u32 fieldIndex) {
+  CoreType type = GetRegisterType(reg);
+  if ((type != CoreType::INT && type != CoreType::UINT) || !symbols->enums.count)
+    return;
+  const auto *decl = LookupStructDataByHash(structHash);
+  if (decl && fieldIndex < decl->fields.count && decl->fields[fieldIndex].enumTypeHash)
+    RecordEnumReceiver(reg, decl->fields[fieldIndex].enumTypeHash);
+}
+
 inline void IRLowering::RecordEnumReceiver(u16 reg, u32 typeNameHash) {
   CoreType type = GetRegisterType(reg);
   if ((type != CoreType::INT && type != CoreType::UINT) || !typeNameHash ||
@@ -2162,8 +2166,11 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
                                       methodOwner->ownerModuleIndex, argHandleTypes,
                                       methodOwner, receiverReg);
     }
-    ReportErrorAt(ref, knownName ? "Error: no matching enum method overload for these arguments\n"
-                                 : "Error: unknown method on enum receiver\n");
+    std::string message = knownName ? "Error: no matching enum method overload for "
+                                    : "Error: unknown method on enum receiver ";
+    message += ReverseLookup::GetString(methodOwner->name.nameHash) + "." +
+               ReverseLookup::GetString(call.name.nameHash) + "\n";
+    ReportErrorAt(ref, message.c_str());
     return IR::InvalidOperand;
   }
 

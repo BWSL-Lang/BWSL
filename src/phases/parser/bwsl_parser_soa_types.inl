@@ -828,7 +828,13 @@ NodeRef Parser::ParseEnum() {
 
         // A method can match variants declared after it.
         for (u32 i = 0; i < enumData.methods.count; ++i) {
-            const FunctionDeclData& method = ast->GetFunction(enumData.methods[i]);
+            FunctionDeclData& method = ast->GetFunction(enumData.methods[i]);
+            // The enum wasn't in scope while parsing its own return type.
+            if (!(enumData.flags & EnumData::IS_SUM_TYPE) &&
+                method.returnTypeNameHash == enumNameStr.nameHash) {
+                method.returnType = underlyingType == CoreType::UINT ? CoreType::UINT : CoreType::INT;
+                method.returnTypeHash = 0;
+            }
             if (method.body.Type() == ASTNodeType::PATTERN_MATCH)
                 ValidateEnumPattern(method.body, enumData);
         }
@@ -1455,6 +1461,12 @@ NodeRef Parser::ParseStruct() {
         astField.name = field.name;
         astField.type = field.type;
         astField.typeNameHash = ArenaString::MakeHashOnly(fieldTypeName).nameHash;
+        if (field.type.coreType == CoreType::UINT || field.type.coreType == CoreType::INT) {
+            u32 typeHash = SymbolTable::ResolveTypeAliasHash(&symbolTable, astField.typeNameHash);
+            if (typeHash != Utils::HashStr("int") && typeHash != Utils::HashStr("uint") &&
+                SymbolTable::ResolveEnumDataByHash(&symbolTable, typeHash))
+                field.enumTypeHash = typeHash;
+        }
         astField.arraySize = field.arraySize;
         astField.bounds = field.bounds;
         astField.namePosition = AST::PackPosition(fieldNameLoc.line, fieldNameLoc.column);

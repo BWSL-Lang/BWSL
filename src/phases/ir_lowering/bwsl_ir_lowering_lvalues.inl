@@ -446,6 +446,8 @@ inline bool IRLowering::ResolveLocalFieldAt(
   *out = base;
   out->isPointer = true;
   out->type = fieldType;
+  out->fieldOwnerHash = base.structHash;
+  out->fieldIndex = index;
   out->structHash = (fieldType == CoreType::CUSTOM ||
                      fieldType == CoreType::ENUM) ? fieldTypeHash : 0;
   out->arrayLength =
@@ -555,6 +557,7 @@ inline u16 IRLowering::TryLoadLocalPlace(NodeRef expr) {
   u16 dest = AllocateRegister();
   builder.EmitInstruction(OP_LOCAL_LOAD, dest, place.reg);
   SetRegisterType(dest, place.type);
+  RecordEnumField(dest, place.fieldOwnerHash, place.fieldIndex);
   if (dest < MAX_REGISTERS) program.registerStructTypes[dest] = place.structHash;
   return dest;
 }
@@ -894,7 +897,7 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
   }
 
   SetRegisterType(varReg, coreType);
-  if (!isArray) RecordEnumReceiver(varReg, varDecl.type.nameHash);
+  RecordEnumReceiver(varReg, varDecl.type.nameHash);
 
   CoreType arrayElementType = coreType;
   u32 arrayElementStructHash = 0;
@@ -2026,6 +2029,7 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
           direct.structTypeHash;
 
       SetRegisterType(elemReg, direct.elemType);
+      RecordEnumField(elemReg, direct.structTypeHash, direct.fieldIndex);
       if ((direct.elemType == CoreType::CUSTOM ||
            direct.elemType == CoreType::ENUM) &&
           direct.elemStructHash != 0 && elemReg < MAX_REGISTERS) {
@@ -2050,6 +2054,7 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
                             info.parentStructReg, info.fieldIndex, indexReg);
     program.metadata[builder.currentInstruction - 1] = info.parentStructHash;
     SetRegisterType(dest, info.elemType);
+    RecordEnumField(dest, info.parentStructHash, info.fieldIndex);
     if ((info.elemType == CoreType::CUSTOM ||
          info.elemType == CoreType::ENUM) &&
         info.elemStructHash != 0 && dest < MAX_REGISTERS) {
@@ -2165,6 +2170,8 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
       // For local arrays, elemType stays as baseType (the array element type)
 
       SetRegisterType(dest, elemType);
+      if (auto it = enumReceiverTypes.find(baseReg); it != enumReceiverTypes.end())
+        enumReceiverTypes[dest] = it->second;
       if ((baseType == CoreType::CUSTOM || baseType == CoreType::ENUM) &&
           baseReg < MAX_REGISTERS) {
         u32 srcHash = program.registerStructTypes[baseReg];
@@ -2443,6 +2450,7 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
         }
 
         SetRegisterType(dest, fieldType);
+        RecordEnumField(dest, structTypeHash, fieldIndex);
         if ((fieldType == CoreType::CUSTOM || fieldType == CoreType::ENUM) &&
             program.structFieldTypeHashes) {
           u32 fieldTypeHash =
@@ -2596,6 +2604,7 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
               MarkIfStructArrayField(dest, objectReg, structTypeHash,
                                      info.fieldOffset, i, fieldType);
               SetRegisterType(dest, fieldType);
+              RecordEnumField(dest, structTypeHash, i);
               // Propagate nested-struct type info for further chaining.
               if ((fieldType == CoreType::CUSTOM ||
                    fieldType == CoreType::ENUM) &&
@@ -3085,6 +3094,7 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
         MarkIfStructArrayField(dest, objReg, structTypeHash, fieldOffset,
                                fieldIndex, fieldType);
         SetRegisterType(dest, fieldType);
+        RecordEnumField(dest, structTypeHash, fieldIndex);
         if ((fieldType == CoreType::CUSTOM || fieldType == CoreType::ENUM) &&
             program.structFieldTypeHashes) {
           u32 fieldTypeHash =
