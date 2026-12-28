@@ -285,7 +285,7 @@ void SPIRVBuilder::EmitBranch(u32 ir_idx) {
 
       if (mask(condType) & TypeMasks::FLOAT_TYPES) {
         u32 zero = GetFloatConstantId(0.0f);
-        Emit(spv::OpFOrdNotEqual, bool_type, bool_result, condition, zero);
+        Emit(spv::OpFUnordNotEqual, bool_type, bool_result, condition, zero);
       } else if (mask(condType) & TypeMasks::UINT_TYPES) {
         u32 zero = GetIntConstantId(0, true);
         Emit(spv::OpINotEqual, bool_type, bool_result, condition, zero);

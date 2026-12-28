@@ -24,6 +24,9 @@ OP_ASR = 195
 OP_AND = 199
 OP_MATRIX_TIMES_VECTOR = 145
 OP_DOT = 148
+OP_IS_NAN = 156
+OP_F_ORD_NOT_EQUAL = 182
+OP_F_UNORD_NOT_EQUAL = 183
 
 
 def run_constant_propagation_tests(compiler: Path) -> tuple[int, int]:
@@ -48,6 +51,22 @@ def run_constant_propagation_tests(compiler: Path) -> tuple[int, int]:
         def fragment_ops(self, body, declarations=""):
             target = self.compile(shader(body, declarations), "-all")
             return [op for op, _ in instructions(target / "constprop.frag.spv")], target
+
+        def test_unordered_float_inequality(self):
+            source = shader("""
+                float x = input.uv.x;
+                float y = x;
+                float a = x != input.uv.y ? 1.0 : 0.0;
+                float b = x == y ? 0.0 : 1.0;
+                output.color = float4(a, b, 0.0, 1.0);
+            """)
+            for flags in ((), ("--optimizations", "off")):
+                with self.subTest(flags=flags):
+                    target = self.compile(source, *flags)
+                    ops = [op for op, _ in instructions(target / "constprop.frag.spv")]
+                    self.assertIn(OP_F_UNORD_NOT_EQUAL, ops)
+                    self.assertNotIn(OP_F_ORD_NOT_EQUAL, ops)
+                    self.assertIn(OP_IS_NAN, ops)
 
         def test_constant_branches_keep_one_arm(self):
             ops, target = self.fragment_ops('''

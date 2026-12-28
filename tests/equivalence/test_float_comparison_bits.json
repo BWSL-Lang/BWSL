@@ -1,0 +1,12 @@
+{
+    "input_binding": 0,
+    "input_type": "uint",
+    "input_values": [
+        0, 2147483648, 2139095039, 4286578687,
+        2139095040, 4286578688, 2143289344, 4290772993
+    ],
+    "output_binding": 1,
+    "output_size": 32,
+    "output_type": "uint",
+    "expected_values": [77, 77, 93, 93, 93, 93, 178, 178]
+}

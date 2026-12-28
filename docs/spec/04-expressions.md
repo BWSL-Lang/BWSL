@@ -97,6 +97,11 @@ matrix's upper-left square of the vector's width. For example, `mat4 * float3`
 transforms a direction without translation and yields a `float3`.
 A vector wider than the matrix is an error.
 
+Floating-point `!=` is true if either input is NaN. The other comparisons
+(`==`, `<`, `<=`, `>`, `>=`) are false in that case. These rules apply to
+each vector component independently. Positive and negative zero compare
+equal. To classify a value explicitly, use `isnan(x)`.
+
 With two integer scalars or two integer vectors of equal width, the left
 operand determines signedness. The right operand keeps its 32 bits per
 component. This also applies to comparisons and compile-time arithmetic.
