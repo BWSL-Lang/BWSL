@@ -531,6 +531,34 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
   nodeRegisters = std::move(savedNodes);
 }
 
+// Select the receiver before evaluating the arguments. A struct place
+// remains a reference, so changes through an alias are visible in the body.
+inline u16 IRLowering::PrepareMethodReceiver(NodeRef object, bool &isConst) {
+  LocalPlace place;
+  if (ResolveLocalPlace(object, false, &place, true) && !place.arrayLength &&
+      place.type == CoreType::CUSTOM && LookupStructDataByHash(place.structHash)) {
+    if (place.isPointer) {
+      // Text backends may spell the access path more than once.
+      CaptureTargetIndices(object);
+      if (!ResolveLocalPlace(object, true, &place, true)) return IR::UnusedOperand;
+    }
+    if (const auto *root = FindBinding(place.rootNameHash)) isConst = root->isConst;
+    return place.reg;
+  }
+
+  if (object.Type() == ASTNodeType::IDENTIFIER) {
+    const auto &ident = ast->GetIdentifier(object);
+    if (const auto *binding = FindBinding(ident.name.nameHash)) isConst = binding->isConst;
+    else if (ReceiverFieldOffset(ident.name.nameHash) != INVALID_INDEX) isConst = currentStructMethodIsConst;
+  }
+  u16 value = LowerExpression(object);
+  if (IsPointerArgument(object, value)) {
+    ReportErrorAt(object, "Error: dereference a pointer before calling a method on its value\n");
+    return IR::UnusedOperand;
+  }
+  return value;
+}
+
 inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
   const FunctionCallData &call = ast->GetFunctionCall(ref);
   // Implicit-LOD sampling and derivatives need fragment quads. The parser
@@ -561,6 +589,17 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
   u16 textureArrayResult;
   if (TryLowerDynamicTextureArrayCall(ref, &textureArrayResult))
     return textureArrayResult;
+
+  const bool methodCall = (call.flags & FunctionCallFlags::IS_METHOD_CALL) &&
+                          !call.moduleObject.IsNull();
+  bool receiverIsConst = false;
+  const u16 receiverReg = methodCall ? PrepareMethodReceiver(call.moduleObject, receiverIsConst)
+                                     : IR::UnusedOperand;
+  if (methodCall && receiverReg == IR::UnusedOperand) {
+    u16 placeholder = AllocateRegister();
+    SetRegisterType(placeholder, CoreType::INVALID);
+    return placeholder;
+  }
 
   // Collect argument registers. Use a 16-slot stack buffer for normal calls
   // (including mat4 construction) and fall back to the IR pool for wider calls.
@@ -741,8 +780,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
 
   // A method call is resolved on its receiver. A free function with the
   // same name must never be selected just because the method is missing.
-  if ((call.flags & FunctionCallFlags::IS_METHOD_CALL) && !call.moduleObject.IsNull()) {
-    u16 receiverReg = LowerExpression(call.moduleObject);
+  if (methodCall) {
     u32 receiverStructHash = IR::IsRegister(receiverReg)
                                  ? program.registerStructTypes[receiverReg] : 0;
     const EnumData *owner = nullptr;
@@ -753,14 +791,6 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
     }
     if (receiverStructHash != 0) {
       if (LookupStructDataByHash(receiverStructHash)) {
-        bool receiverIsConst = false;
-        if (call.moduleObject.Type() == ASTNodeType::IDENTIFIER) {
-          const auto &ident = ast->GetIdentifier(call.moduleObject);
-          const auto *binding = FindBinding(ident.name.nameHash);
-          receiverIsConst = (binding && binding->isConst) ||
-                            (ident.identifierKind == SpecialIdentifier::SELF &&
-                             currentStructMethodIsConst);
-        }
         u16 methodResult = TryLowerStructMethodCall(
             ref, call, receiverReg, args, argCount, dest, receiverIsConst);
         if (methodResult != IR::UnusedOperand) return methodResult;

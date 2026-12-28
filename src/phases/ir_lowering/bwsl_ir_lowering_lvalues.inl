@@ -482,7 +482,7 @@ inline bool IRLowering::ResolveLocalFieldAt(
 }
 
 inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
-                                          LocalPlace *out) {
+                                          LocalPlace *out, bool includeStructArrayElements) {
   switch (expr.Type()) {
   case ASTNodeType::IDENTIFIER: {
     const IdentifierData &ident = ast->GetIdentifier(expr);
@@ -491,8 +491,11 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
       return false;
     }
     if (const auto *var = FindBinding(ident.name.nameHash)) {
-      if (!IsInPlaceStructVariable(var->reg)) return false;
+      const bool indirect = ident.identifierKind == SpecialIdentifier::SELF &&
+                            IsPointerValue(var->reg);
+      if (!indirect && !IsInPlaceStructVariable(var->reg)) return false;
       *out = {};
+      out->isPointer = indirect;
       out->reg = out->rootReg = var->reg;
       out->type = CoreType::CUSTOM;
       out->structHash = program.registerStructTypes[var->reg];
@@ -500,11 +503,10 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
       return true;
     }
     // A receiver field named without `self.` inside a struct method.
-    if (currentStructMethodTypeHash == 0 ||
-        !IsInPlaceStructVariable(currentStructMethodSelfReg)) {
-      return false;
-    }
+    if (currentStructMethodTypeHash == 0) return false;
     LocalPlace self;
+    self.isPointer = IsPointerValue(currentStructMethodSelfReg);
+    if (!self.isPointer && !IsInPlaceStructVariable(currentStructMethodSelfReg)) return false;
     self.reg = self.rootReg = currentStructMethodSelfReg;
     self.type = CoreType::CUSTOM;
     self.structHash = program.registerStructTypes[currentStructMethodSelfReg];
@@ -515,13 +517,41 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
     const MemberAccessData &access = ast->GetMemberAccess(expr);
     if (access.isModuleQualified) return false;
     LocalPlace base;
-    return ResolveLocalPlace(access.object, emit, &base) &&
+    return ResolveLocalPlace(access.object, emit, &base, includeStructArrayElements) &&
            ResolveLocalField(base, access.member.nameHash, emit, out);
   }
   case ASTNodeType::ARRAY_ACCESS: {
     const ArrayAccessData &access = ast->GetArrayAccess(expr);
+    // A method receiver needs an address into a local array, even when
+    // ordinary reads and writes can use direct array load/store operations.
+    if (includeStructArrayElements) {
+      NodeRef root = access.array;
+      u32 depth = 1;
+      while (root.Type() == ASTNodeType::ARRAY_ACCESS) {
+        root = ast->GetArrayAccess(root).array;
+        ++depth;
+      }
+      if (root.Type() == ASTNodeType::IDENTIFIER) {
+        const u32 name = ast->GetIdentifier(root).name.nameHash;
+        const auto *binding = FindBinding(name);
+        if (binding && IR::LocalArrayIndex(&program, binding->reg) < program.localArrayCount &&
+            GetRegisterType(binding->reg) == CoreType::CUSTOM) {
+          const auto *dims = ArrayDimensions(binding->reg);
+          if (depth != (dims && dims->count ? dims->count : 1)) return false;
+          *out = {};
+          out->reg = out->rootReg = binding->reg;
+          out->rootNameHash = name;
+          out->type = CoreType::CUSTOM;
+          out->structHash = program.registerStructTypes[out->reg];
+          out->isPointer = true;
+          if (!emit) return true;
+          u16 index;
+          return LowerSubscript(access, out->reg, index) && EmitLocalElementPointer(out, index);
+        }
+      }
+    }
     LocalPlace base;
-    if (!ResolveLocalPlace(access.array, emit, &base) || base.arrayLength == 0)
+    if (!ResolveLocalPlace(access.array, emit, &base, includeStructArrayElements) || base.arrayLength == 0)
       return false;
     *out = base;
     if (!emit) {

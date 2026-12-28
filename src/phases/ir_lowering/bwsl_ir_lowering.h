@@ -658,7 +658,8 @@ struct IRLowering {
   // Resolves `expr` to a place without emitting anything when !emit, or
   // emits the pointer chain when emit. Fails for anything else (swizzles,
   // resources, pointers, non-struct variables), which lowers as before.
-  bool ResolveLocalPlace(NodeRef expr, bool emit, LocalPlace *out);
+  bool ResolveLocalPlace(NodeRef expr, bool emit, LocalPlace *out,
+                         bool includeStructArrayElements = false);
   bool ResolveLocalField(const LocalPlace &base, u32 memberHash, bool emit,
                          LocalPlace *out);
   bool ResolveLocalFieldAt(const LocalPlace &base, const IRProgram::StructTypeInfo &info,
@@ -976,6 +977,7 @@ struct IRLowering {
   void RecordParameterArrayDimensions(u16 paramReg, const FunctionDeclData &fn,
                                       u32 paramIndex);
 
+  u16 PrepareMethodReceiver(NodeRef object, bool &isConst);
   u16 TryLowerStructMethodCall(NodeRef ref, const FunctionCallData &call,
                                u16 receiverReg, u16 *args, u32 argCount,
                                u16 dest, bool receiverIsConst);

@@ -894,7 +894,10 @@ inline u16 IRLowering::LowerIdentifier(NodeRef ref) {
     }
   }
 
-  // Check if we already have a register for this variable
+  // A nested method receiver denotes its original storage. Reading all
+  // of self as a value must load it, just as reading a field does.
+  if (ident.identifierKind == SpecialIdentifier::SELF && IsPointerValue(currentStructMethodSelfReg))
+    return TryLoadLocalPlace(ref);
   if (const auto *binding = FindBinding(ident.name.nameHash)) return binding->reg;
 
   if (currentStructMethodTypeHash != 0 &&

@@ -1,0 +1,10 @@
+pipeline ConstParent {
+    struct Box { int n; bump :: () -> void { n++; } }
+    struct Row { Box item; }
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            const Row row = Row(Box(1));
+            row.item.bump();
+        }
+    }
+}
