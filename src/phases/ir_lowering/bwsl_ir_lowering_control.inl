@@ -213,7 +213,7 @@ inline void IRLowering::LowerForCStyle(NodeRef ref) {
   u32 bodyStart = 0;
   if (hasBranch) {
     u16 condReg = !forLoop.condition.IsNull()
-                      ? LowerExpression(forLoop.condition)
+                      ? LowerNonArrayExpression(forLoop.condition)
                       : builder.EmitConstantBool(true);
     if (needsReturnGuard) {
       condReg = CombineLoopCondition(condReg);
@@ -325,10 +325,10 @@ inline void IRLowering::LowerForRange(NodeRef ref) {
     // particular, a body assignment to the original step variable cannot
     // change direction. Constants need no copy.
     auto capture = [&](u16 value) { return IR::IsConstant(value) ? value : CopyArgumentValue(value); };
-    u16 start = forLoop.rangeStart.IsNull() ? EmitConstantInt(0) : LowerExpression(forLoop.rangeStart);
+    u16 start = forLoop.rangeStart.IsNull() ? EmitConstantInt(0) : LowerNonArrayExpression(forLoop.rangeStart);
     start = capture(ConvertRegisterToType(start, iterType));
-    u16 end = capture(ConvertRegisterToType(LowerExpression(forLoop.rangeEnd), iterType));
-    u16 step = capture(forLoop.step.IsNull() ? EmitConstantInt(1) : LowerExpression(forLoop.step));
+    u16 end = capture(ConvertRegisterToType(LowerNonArrayExpression(forLoop.rangeEnd), iterType));
+    u16 step = capture(forLoop.step.IsNull() ? EmitConstantInt(1) : LowerNonArrayExpression(forLoop.step));
     CoreType stepType = GetRegisterType(step);
     if (stepType != CoreType::INT && stepType != CoreType::UINT)
         ReportError("Error: range step must be an integer\n");
@@ -558,7 +558,7 @@ inline void IRLowering::LowerLoop(NodeRef ref) {
 
   // If count is specified, this is a counted loop
   if (!loop.count.IsNull()) {
-    u16 countReg = LowerExpression(loop.count);
+    u16 countReg = LowerNonArrayExpression(loop.count);
     u16 iterReg = AllocateRegister();
     SetRegisterType(iterReg, CoreType::INT); // Loop iterator is always INT
     builder.EmitInstruction(OP_STORE_REG, iterReg, EmitConstantInt(0));
@@ -589,7 +589,7 @@ inline void IRLowering::LowerLoop(NodeRef ref) {
     // Check until condition if present (early exit)
     u32 untilBranchIdx = 0;
     if (!loop.untilCondition.IsNull()) {
-      u16 untilReg = LowerExpression(loop.untilCondition);
+      u16 untilReg = LowerNonArrayExpression(loop.untilCondition);
       untilBranchIdx = builder.currentInstruction;
       builder.EmitInstruction(OP_BRANCH, 0, untilReg);
     }
@@ -654,7 +654,7 @@ inline void IRLowering::LowerLoop(NodeRef ref) {
 
     u32 untilBranchIdx = 0;
     if (!loop.untilCondition.IsNull()) {
-      u16 untilReg = LowerExpression(loop.untilCondition);
+      u16 untilReg = LowerNonArrayExpression(loop.untilCondition);
       untilBranchIdx = builder.currentInstruction;
       // Branch out if until condition is true
       builder.EmitInstruction(OP_BRANCH, 0, untilReg);
@@ -914,7 +914,7 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
   // compile-time bool (e.g. a bool variant) was already pruned above, so any
   // other type would only fail SPIR-V validation.
   size_t diagnosticsBefore = diagnostics.size();
-  u16 exprReg = LowerExpression(sw.expression);
+  u16 exprReg = LowerNonArrayExpression(sw.expression);
   CoreType selectorType = GetRegisterType(exprReg);
   if (diagnostics.size() == diagnosticsBefore &&
       selectorType != CoreType::INT && selectorType != CoreType::UINT &&
@@ -1124,7 +1124,7 @@ inline void IRLowering::LowerIfWithRest(NodeRef ref, const BlockData *rest,
       shortCircuitAll = bodyShortCircuitAll;
   };
 
-  u16 condReg = LowerExpression(block.statements[0]);
+  u16 condReg = LowerNonArrayExpression(block.statements[0]);
 
   // Emit branch - targets will be patched after we know where blocks end
   u32 branchIdx = builder.currentInstruction;

@@ -834,7 +834,13 @@ private:
 
         for (u32 i = 0; i < ast_.typeAliases.count; i++) {
             const TypeAliasSite& alias = ast_.typeAliases[i];
-            typeAliases_[ScopedKey(NodeId(alias.owner), ResolveName(alias.name))] = ResolveName(alias.target);
+            const auto owner = NodeId(alias.owner);
+            auto target = ResolveName(alias.target);
+            // Preserve the alias site in the AST. Resolve already declared
+            // aliases in the same scope once, matching the symbol table.
+            const auto previous = typeAliases_.find(ScopedKey(owner, target));
+            if (previous != typeAliases_.end()) target = previous->second;
+            typeAliases_[ScopedKey(owner, ResolveName(alias.name))] = std::move(target);
         }
 
         for (u32 i = 0; i < ast_.functions.count; i++) {
@@ -982,7 +988,7 @@ private:
         for (const auto& scope : VisibleScopes(owner)) {
             auto alias = typeAliases_.find(ScopedKey(scope, typeName));
             if (alias != typeAliases_.end()) {
-                if (aliasDepth >= 32) return {};
+                if (aliasDepth >= typeAliases_.size()) return {};
                 return EnsureType(alias->second, scope, aliasDepth + 1);
             }
             auto found = typesByScope_.find(ScopedKey(scope, typeName));

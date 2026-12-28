@@ -76,6 +76,11 @@ public:
     // For error reporting
     std::string GetLine(size_t lineNum) const;
 
+    // Source tools can request every comment, including the delimiters.
+    // Normal compilation only records documentation as before.
+    struct CommentSpan { u32 begin, end; bool closed; };
+    void CaptureComments(ArenaArray<CommentSpan>& spans) { comments = &spans; }
+
     // Doc comment spans captured during tokenization
     const DocCommentStream& GetDocComments() const { return docComments; }
 
@@ -96,6 +101,7 @@ private:
 
     static constexpr auto char_table = IsIdentCont;
 
+    ArenaArray<CommentSpan>* comments = nullptr;
     std::string source;
     TokenStream& stream;  // Reference to TokenStream to populate
     LineTable lineTable;  // Precomputed line offsets for fast lookup

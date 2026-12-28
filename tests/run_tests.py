@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
-import math
 import os
 import re
 import shutil
@@ -12,6 +11,8 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+from equivalence_common import compare_bytes, ordered_compute_outputs
 
 
 RED = "\033[0;31m"
@@ -477,6 +478,10 @@ ERROR_CASE_TESTS = {
     "vector_index_out_of_bounds.bwsl": "index 3 is out of bounds for mat2, which has 2 columns",
     "struct_store_type_mismatch.bwsl": "cannot assign a value of struct B to struct A",
     "struct_constructor_argument_count.bwsl": "struct A constructor expects 2 argument(s), got 1",
+    "struct_constructor_array_length.bwsl": "struct constructor argument must match the field's array length and element type",
+    "struct_constructor_array_type.bwsl": "struct constructor argument must match the field's array length and element type",
+    "struct_constructor_scalar_for_array.bwsl": "struct constructor argument must match the field's array length and element type",
+    "struct_constructor_array_for_scalar.bwsl": "struct constructor argument must match the field's array length and element type",
     "enum_payload_matrix_mismatch.bwsl": "cannot implicitly convert mat3 to mat2; matrix sizes must match",
     "enum_payload_too_large.bwsl": "an enum variant's payload can hold at most 64 scalars",
     "eval_method_recursion.bwsl": "recursion is not supported",
@@ -2128,17 +2133,25 @@ def convert_hlsl_to_spirv(hlsl_file: Path, out_spv: Path,
 
     # An explicitly selected standalone optimizer bypasses DXC's bundled
     # SPIRV-Tools optimizer. DXIL validation still uses normal optimization.
+    # DX layout uses the tail of a cbuffer array's last row. BWSL puts
+    # unused padding fields there to keep subsequent DXIL offsets correct.
+    # Vulkan reserves the entire row, so remove dead members after lowering
+    # aggregate copies. Live fields retain their original Offset decorations.
+    strip_padding = "bwsl_pad" in src
+    dxc_options = ["-O0"] if HLSL_SPIRV_OPT else (
+        ["-Oconfig=-O,--eliminate-dead-members"] if strip_padding else [])
     unoptimized = out_spv.with_suffix(".unoptimized.spv") if HLSL_SPIRV_OPT else out_spv
     result = run_command([
         DXC, "-spirv", "-T", profile, "-E", "main",
         "-fvk-use-dx-layout", "-fspv-target-env=vulkan1.1",
-        *(["-O0"] if HLSL_SPIRV_OPT else []),
+        *dxc_options,
         str(input_path), "-Fo", str(unoptimized),
     ])
     if result.returncode != 0:
         return False, result.stdout.strip() or f"DXC exited with code {result.returncode}"
     if HLSL_SPIRV_OPT:
-        result = run_command([HLSL_SPIRV_OPT, "-O", str(unoptimized), "-o", str(out_spv)])
+        options = ["-O", "--eliminate-dead-members"] if strip_padding else ["-O"]
+        result = run_command([HLSL_SPIRV_OPT, *options, str(unoptimized), "-o", str(out_spv)])
         if result.returncode != 0:
             return False, result.stdout.strip() or f"spirv-opt exited with code {result.returncode}"
     return True, ""
@@ -2286,38 +2299,6 @@ def dispatch_equiv(runner: Path, spv_files: list[Path], output_bin: Path,
     result = run_command(args)
     if result.returncode != 0:
         return False, result.stdout.strip()
-    return True, ""
-
-
-def compare_bytes(reference: bytes, actual: bytes, spec: dict) -> tuple[bool, str]:
-    if len(reference) != len(actual):
-        return False, f"size mismatch: ref={len(reference)} actual={len(actual)}"
-
-    tolerance = float(spec.get("tolerance", 0.0))
-    output_type = spec.get("output_type", "bytes")
-
-    if tolerance == 0.0 or output_type == "bytes":
-        if reference != actual:
-            for i, (r, a) in enumerate(zip(reference, actual)):
-                if r != a:
-                    return False, f"byte {i}: ref=0x{r:02x} actual=0x{a:02x}"
-        return True, ""
-
-    import struct
-    if output_type == "float":
-        count = len(reference) // 4
-        ref_vals = struct.unpack(f"{count}f", reference)
-        act_vals = struct.unpack(f"{count}f", actual)
-    else:
-        return False, f"unsupported output_type for tolerance: {output_type}"
-
-    for i, (r, a) in enumerate(zip(ref_vals, act_vals)):
-        if r == a:
-            continue  # Includes matching signed infinities.
-        if not math.isfinite(r) or not math.isfinite(a):
-            return False, f"element {i}: non-finite mismatch ref={r} actual={a}"
-        if abs(r - a) > tolerance:
-            return False, f"element {i}: ref={r:.6f} actual={a:.6f} diff={abs(r-a):.6g}"
     return True, ""
 
 
@@ -2671,11 +2652,20 @@ def run_equivalence_suite(root: Path, bwslc: Path, runner: Path,
                 failed += 1
             continue
 
-        # Discover native compute .spv files. Multi-pass tests produce one
-        # output per pass in filename order.
-        native_spvs = find_stage_outputs(test_out, test_name, "comp", "spv")
-        if not native_spvs:
-            print(f"[{RED}FAIL{NC}] {test_name} (no native .spv produced)")
+        # Match every backend to the dispatch order in the case. Alphabetical
+        # order can silently run a consumer before the pass producing its data.
+        def compute_outputs(suffix):
+            paths = find_stage_outputs(test_out, test_name, "comp", suffix)
+            return ordered_compute_outputs(paths, test_name, spec) if paths else []
+
+        try:
+            native_spvs = compute_outputs("spv")
+            hlsl_files = compute_outputs("hlsl")
+            glsl_files = compute_outputs("glsl")
+            if not native_spvs:
+                raise ValueError("no native .spv produced")
+        except ValueError as error:
+            print(f"[{RED}FAIL{NC}] {test_name} ({error})")
             failed += 1
             continue
 
@@ -2696,8 +2686,7 @@ def run_equivalence_suite(root: Path, bwslc: Path, runner: Path,
         backends_spv: dict[str, list[Path]] = {"spirv": list(native_spvs)}
 
         # HLSL / GLSL cross-compile: one per pass, converted individually.
-        hlsl_files = find_stage_outputs(test_out, test_name, "comp", "hlsl")
-        if hlsl_files and len(hlsl_files) == len(native_spvs):
+        if hlsl_files:
             converted = []
             all_ok = True
             for idx, f in enumerate(hlsl_files):
@@ -2720,8 +2709,7 @@ def run_equivalence_suite(root: Path, bwslc: Path, runner: Path,
             if all_ok:
                 backends_spv["hlsl"] = converted
 
-        glsl_files = find_stage_outputs(test_out, test_name, "comp", "glsl")
-        if glsl_files and len(glsl_files) == len(native_spvs):
+        if glsl_files:
             converted = []
             all_ok = True
             for idx, f in enumerate(glsl_files):
@@ -4069,6 +4057,11 @@ def main() -> int:
         bwslc, root, script_dir, output_dir, modules_dir)
     passed += flag_passed
     failed += flag_failed
+
+    from formatter_tests import run_formatter_tests
+    format_passed, format_failed = run_formatter_tests(bwslc)
+    passed += format_passed
+    failed += format_failed
 
     watch_passed, watch_failed = run_watch_mode_tests(bwslc, root, output_dir)
     passed += watch_passed

@@ -717,7 +717,9 @@ pipeline Demo {
 ```
 
 `using Alias = Type` creates a scoped type alias. Module-qualified targets may
-use either the real module name or an import alias.
+use either the real module name or an import alias. Enum aliases can qualify
+both plain variants and constructors with payloads. For example, after
+`using Shape = SDF::SDFShape`, use `Shape::Sphere(0.75)` to construct a shape.
 
 ```bwsl
 pipeline MaterialDemo {
@@ -789,6 +791,17 @@ struct SkinningData {
 
 Array sizes can be integer literals or constant names that resolve at compile
 time.
+
+Local arrays are values. Initializing a local array from another array,
+assigning an array to a local or a local struct field, and passing an array
+to a function copy its elements. Element types and all dimensions must match.
+For example, `float[2][3]` and `float[3][2]` have different shapes.
+
+```bwsl
+float[3] original = {1.0, 3.0, 8.0};
+float[3] copy = original;
+copy[1] = 4.0; // original[1] is still 3.0
+```
 
 ## Constraint-Based Generics
 

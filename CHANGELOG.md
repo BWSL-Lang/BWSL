@@ -374,6 +374,9 @@
   reduced to one arm at compile time.
 
 ### Tooling
+- Format one BWSL source with `bwslc --format file.bwsl` or check its
+  formatting in CI with `bwslc --format-check file.bwsl`. Both accept
+  standard input and leave source files untouched.
 - Large shaders no longer crash the compiler. The compilation arena was a
   fixed 16 MiB block, and a 3000-line material shader importing two modules
   needs about 23 MiB; every variant of it crashed with a segmentation fault.

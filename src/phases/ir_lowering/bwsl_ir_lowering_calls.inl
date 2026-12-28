@@ -48,6 +48,168 @@ inline void IRLowering::RecordParameterArrayDimensions(
   }
 }
 
+// A bare local array is represented by its storage register. A struct
+// field carries the parent and member index needed to read its elements.
+inline bool IRLowering::GetArrayValue(u16 reg, StructArrayValueInfo *out) const {
+  auto field = structArrayValueRegs.find(reg);
+  if (field != structArrayValueRegs.end()) {
+    *out = field->second;
+    return true;
+  }
+  u32 index = IR::LocalArrayIndex(&program, reg);
+  if (index >= program.localArrayCount) return false;
+  *out = {static_cast<CoreType>(program.localArrayTypes[index]),
+          program.localArraySizes[index], IR::InvalidOperand, 0, 0,
+          program.localArrayStructTypes[index]};
+  return true;
+}
+
+inline const ArenaArray<u32> *IRLowering::ArrayDimensions(u16 reg) const {
+  const auto it = localArrayDimensions.find(IR::LocalArrayIndex(&program, reg));
+  return it == localArrayDimensions.end() ? nullptr : &it->second;
+}
+
+// Array storage is flat. Equal lengths alone cannot distinguish T[2][3]
+// from T[3][2], whose indexing and .length have different meanings.
+inline bool IRLowering::ArrayMatches(u16 source, const StructArrayValueInfo &array,
+                                     CoreType type, u32 structHash, u32 length,
+                                     const ArenaArray<u32> *dims) {
+  if (array.length != length || array.elemType != type) return false;
+  if ((type == CoreType::CUSTOM || type == CoreType::ENUM) &&
+      array.elemStructHash != structHash) {
+    const u32 actual = LookupOrRegisterStructType(array.elemStructHash);
+    if (!actual || actual != LookupOrRegisterStructType(structHash)) return false;
+  }
+  const auto *actualDims = ArrayDimensions(source);
+  if (!dims || dims->count < 2) return !actualDims;
+  if (!actualDims || actualDims->count != dims->count) return false;
+  for (u32 i = 0; i < dims->count; ++i) {
+    if ((*actualDims)[i] != (*dims)[i]) return false;
+  }
+  return true;
+}
+
+inline bool IRLowering::CheckArrayArguments(const FunctionCallData &call,
+                                            const FunctionDeclData &fn,
+                                            const u16 *args, u32 argCount) {
+  for (u32 i = 0; i < argCount && i < fn.parameters.count; ++i) {
+    const auto *dims = i < fn.parameterArraySizes.count ? &fn.parameterArraySizes[i] : nullptr;
+    if ((!dims || !dims->count) && !IsArrayValue(args[i])) continue;
+    NodeRef arg = i < call.arguments.count ? call.arguments[i] : NodeRef::Null();
+    if (IsPointerParameter(fn, i) ||
+        GetResourceHandleType(arg, args[i]) != CoreType::INVALID) continue;
+    StructArrayValueInfo array;
+    const bool isArray = GetArrayValue(args[i], &array);
+    if (dims && dims->count) {
+      u32 hash = 0, length = 1;
+      const auto type = ResolveCoreTypeFromHash(fn.parameters[i].second.nameHash, &hash);
+      for (u32 j = 0; j < dims->count; ++j) length *= (*dims)[j];
+      if (isArray && ArrayMatches(args[i], array, type, hash, length, dims)) continue;
+    }
+    ReportErrorAt(arg, "Error: argument must match the parameter's array dimensions and element type\n");
+    return false;
+  }
+  return true;
+}
+
+inline void IRLowering::StoreArrayValue(NodeRef target, u16 dest, u16 source,
+                                        const LocalPlace *field) {
+  StructArrayValueInfo array;
+  StructArrayValueInfo local{};
+  if (!field && !GetArrayValue(dest, &local)) {
+    ReportErrorAt(target, "Error: expected a fixed-size local array destination\n");
+    return;
+  }
+  const u32 length = field ? field->arrayLength : local.length;
+  const auto type = field ? field->type : local.elemType;
+  const u32 hash = field ? field->structHash : local.elemStructHash;
+  if (!GetArrayValue(source, &array) ||
+      !ArrayMatches(source, array, type, hash, length, field ? nullptr : ArrayDimensions(dest))) {
+    ReportErrorAt(target, "Error: array assignment requires matching dimensions and element type\n");
+    return;
+  }
+  if (field || source != dest) CopyArrayElements(source, array, dest, field);
+}
+
+inline void IRLowering::CopyArrayElements(u16 source, const StructArrayValueInfo &array,
+                                           u16 copy, const LocalPlace *destinationField) {
+  // For a named local struct, take the member address once outside the
+  // loop. Extracting from its value would spill a whole struct per element.
+  LocalPlace sourceField;
+  if (IsInPlaceStructVariable(array.parentStructReg)) {
+    const auto it = structTypeMap.find(array.parentStructHash);
+    if (it != structTypeMap.end()) {
+      LocalPlace base{array.parentStructReg, false, CoreType::CUSTOM, array.parentStructHash};
+      if (!ResolveLocalFieldAt(base, program.structTypes[it->second],
+                               array.fieldIndex, true, &sourceField)) return;
+    }
+  }
+  // One bounded copy loop works for arbitrary fixed lengths without emitting
+  // one IR register per element. Struct elements copy their complete value.
+  u16 index = AllocateRegister();
+  SetRegisterType(index, CoreType::UINT);
+  builder.EmitInstruction(OP_STORE_REG, index, EmitConstantUint(0));
+  u32 header = builder.currentInstruction;
+  u16 condition = AllocateRegister();
+  SetRegisterType(condition, CoreType::BOOL);
+  builder.EmitInstruction(OP_ULT, condition, index, EmitConstantUint(array.length));
+  u32 branch = builder.currentInstruction;
+  builder.EmitInstruction(OP_BRANCH, 0, condition);
+  u32 body = builder.currentInstruction;
+  u16 value = AllocateRegister();
+  SetRegisterType(value, array.elemType);
+  program.registerStructTypes[value] = array.elemStructHash;
+  if (sourceField.isPointer) {
+    if (!EmitLocalElementPointer(&sourceField, index)) return;
+    builder.EmitInstruction(OP_LOCAL_LOAD, value, sourceField.reg);
+  } else if (array.parentStructReg != IR::InvalidOperand) {
+    builder.EmitInstruction(OP_STRUCT_ARRAY_EXTRACT, value, array.parentStructReg, array.fieldIndex, index);
+    program.metadata[builder.currentInstruction - 1] = array.parentStructHash;
+  } else {
+    builder.EmitInstruction(OP_ARRAY_LOAD, value, source, index);
+  }
+  if (destinationField) {
+    LocalPlace element = *destinationField;
+    if (!EmitLocalElementPointer(&element, index)) return;
+    builder.EmitInstruction(OP_LOCAL_STORE, 0, element.reg, value);
+  } else {
+    builder.EmitInstruction(OP_ARRAY_STORE, copy, index, value);
+  }
+  u32 continuation = builder.currentInstruction;
+  builder.EmitInstruction(OP_IADD, index, index, EmitConstantUint(1));
+  u32 jump = builder.currentInstruction;
+  builder.EmitInstruction(OP_JUMP, 0, 0);
+  program.metadata[jump] = header;
+  u32 merge = builder.currentInstruction;
+  builder.EmitInstruction(OP_NOP, 0, 0);
+  program.SetBranchTargets(branch, body, merge);
+  program.structureInfo[branch] = IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, merge);
+  program.continueInfo[branch] = continuation;
+}
+
+// Copy arrays into fresh storage one element at a time. A local array
+// register is a pointer, not a composite constituent. A uniform's physical
+// array stride can also differ from the element width in Metal.
+inline bool IRLowering::ConstructStructWithArrays(
+    u16 dest, const IRProgram::StructTypeInfo &info, const u16 *args) {
+  if (dest >= MAX_REGISTERS) return false;
+  SetRegisterType(dest, CoreType::CUSTOM);
+  program.registerStructTypes[dest] = info.nameHash;
+  LocalPlace base{dest, false, CoreType::CUSTOM, info.nameHash};
+  for (u32 i = 0; i < info.fieldCount; ++i) {
+    LocalPlace field;
+    if (!ResolveLocalFieldAt(base, info, i, true, &field)) return false;
+    if (field.arrayLength == 0) {
+      builder.EmitInstruction(OP_LOCAL_STORE, 0, field.reg, args[i]);
+    } else {
+      StructArrayValueInfo array;
+      if (!GetArrayValue(args[i], &array)) return false;
+      CopyArrayElements(args[i], array, dest, &field);
+    }
+  }
+  return !hadError;
+}
+
 inline u16 IRLowering::CopyArgumentValue(u16 source) {
   u16 copy = AllocateRegister();
   CoreType type = GetRegisterType(source);
@@ -55,51 +217,14 @@ inline u16 IRLowering::CopyArgumentValue(u16 source) {
   u32 storage = source < MAX_REGISTERS ? program.registerStorageInfo[source] : 0;
   u32 structHash = source < MAX_REGISTERS ? program.registerStructTypes[source] : 0;
   program.registerStructTypes[copy] = structHash;
-  auto arrayField = structArrayValueRegs.find(source);
-  bool isArrayField = arrayField != structArrayValueRegs.end();
-  if ((storage & IRProgram::STORAGE_IS_LOCAL_ARRAY) || isArrayField) {
-    u32 array = storage >> IRProgram::STORAGE_BINDING_SHIFT;
-    u32 count = isArrayField ? arrayField->second.length : program.localArraySizes[array];
-    type = isArrayField ? arrayField->second.elemType : static_cast<CoreType>(program.localArrayTypes[array]);
-    structHash = isArrayField ? arrayField->second.elemStructHash : program.localArrayStructTypes[array];
-    if (structHash) {
-      u32 canonical = LookupOrRegisterStructType(structHash);
-      if (canonical) structHash = canonical;
+  StructArrayValueInfo array;
+  if (GetArrayValue(source, &array)) {
+    if (array.elemStructHash) {
+      u32 canonical = LookupOrRegisterStructType(array.elemStructHash);
+      if (canonical) array.elemStructHash = canonical;
     }
-    RegisterLocalArray(copy, type, structHash, count, 0);
-    // One bounded copy loop works for arbitrary fixed lengths without emitting
-    // one IR register per element. Struct elements copy their complete value.
-    u16 index = AllocateRegister();
-    SetRegisterType(index, CoreType::UINT);
-    builder.EmitInstruction(OP_STORE_REG, index, EmitConstantUint(0));
-    u32 header = builder.currentInstruction;
-    u16 condition = AllocateRegister();
-    SetRegisterType(condition, CoreType::BOOL);
-    builder.EmitInstruction(OP_ULT, condition, index, EmitConstantUint(count));
-    u32 branch = builder.currentInstruction;
-    builder.EmitInstruction(OP_BRANCH, 0, condition);
-    u32 body = builder.currentInstruction;
-    u16 value = AllocateRegister();
-    SetRegisterType(value, type);
-    program.registerStructTypes[value] = structHash;
-    if (isArrayField) {
-      const StructArrayValueInfo& field = arrayField->second;
-      builder.EmitInstruction(OP_STRUCT_ARRAY_EXTRACT, value, field.parentStructReg, field.fieldIndex, index);
-      program.metadata[builder.currentInstruction - 1] = field.parentStructHash;
-    } else {
-      builder.EmitInstruction(OP_ARRAY_LOAD, value, source, index);
-    }
-    builder.EmitInstruction(OP_ARRAY_STORE, copy, index, value);
-    u32 continuation = builder.currentInstruction;
-    builder.EmitInstruction(OP_IADD, index, index, EmitConstantUint(1));
-    u32 jump = builder.currentInstruction;
-    builder.EmitInstruction(OP_JUMP, 0, 0);
-    program.metadata[jump] = header;
-    u32 merge = builder.currentInstruction;
-    builder.EmitInstruction(OP_NOP, 0, 0);
-    program.SetBranchTargets(branch, body, merge);
-    program.structureInfo[branch] = IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, merge);
-    program.continueInfo[branch] = continuation;
+    RegisterLocalArray(copy, array.elemType, array.elemStructHash, array.length, 0);
+    CopyArrayElements(source, array, copy);
   } else {
     // Pointer parameters copy the pointer value, preserving its pointee. Plain
     // values do not inherit the caller's address-taken or storage metadata.
@@ -275,10 +400,15 @@ inline bool IRLowering::ReportPointerArgumentMismatch(
   return true;
 }
 
-inline bool IRLowering::ReportPointerArgumentToBuiltin(
-    const FunctionCallData &call, const u16 *args, u32 argCount) {
+inline bool IRLowering::ReportInvalidBuiltinArgument(
+    const FunctionCallData &call, const u16 *args, u32 argCount, bool allowArray) {
   for (u32 i = 0; i < argCount; i++) {
     NodeRef argument = i < call.arguments.count ? call.arguments[i] : NodeRef::Null();
+    if (!allowArray && IsArrayValue(args[i]) &&
+        GetResourceHandleType(argument, args[i]) == CoreType::INVALID) {
+      ReportErrorAt(argument, "Error: cannot pass a whole array to a built-in function or type constructor\n");
+      return true;
+    }
     if (!IsPointerArgument(argument, args[i])) continue;
     std::string name = call.name.isHashOnly()
                            ? ReverseLookup::GetString(call.name.nameHash)
@@ -486,61 +616,10 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
 
   u16 dest = AllocateRegister();
 
-  // Check for enum variant construction (e.g., SDFShape::Sphere(0.5))
-  // The moduleObject will reference the enum type identifier
-  auto resolveConstructorEnum =
-      [&](NodeRef enumObject, u32 *outEnumHash) -> Symbol * {
-    if (outEnumHash) {
-      *outEnumHash = 0;
-    }
-    if (enumObject.IsNull()) {
-      return nullptr;
-    }
-
-    if (enumObject.Type() == ASTNodeType::IDENTIFIER) {
-      const IdentifierData &enumIdent = ast->GetIdentifier(enumObject);
-      u32 enumHash = enumIdent.name.nameHash;
-      if (outEnumHash) {
-        *outEnumHash = enumHash;
-      }
-      return SymbolTable::LookupByHash(const_cast<SymbolTableData *>(symbols),
-                                       enumHash);
-    }
-
-    if (enumObject.Type() == ASTNodeType::MEMBER_ACCESS) {
-      const MemberAccessData &access = ast->GetMemberAccess(enumObject);
-      if (access.isModuleQualified &&
-          access.object.Type() == ASTNodeType::IDENTIFIER) {
-        const IdentifierData &moduleIdent = ast->GetIdentifier(access.object);
-        u32 moduleHash = SymbolTable::ResolveModuleNameHashInScope(
-            const_cast<SymbolTableData *>(symbols), moduleIdent.name.nameHash,
-            AliasOwnerKind(), AliasOwnerModuleIndex());
-        std::string syntheticQualifiedName;
-        syntheticQualifiedName.reserve(2 + 10 + 10);
-        syntheticQualifiedName.append("m")
-            .append(std::to_string(moduleHash));
-        syntheticQualifiedName.append("::e")
-            .append(std::to_string(access.member.nameHash));
-        if (outEnumHash) {
-          *outEnumHash = access.member.nameHash;
-        }
-        return SymbolTable::LookupByHash(
-            const_cast<SymbolTableData *>(symbols),
-            Utils::HashStr(syntheticQualifiedName.c_str()));
-      }
-    }
-
-    return nullptr;
-  };
-
-  if (!call.moduleObject.IsNull()) {
-    u32 enumHash = 0;
-    // Look up in symbol table to check if it's an enum type. ENUM is used for
-    // module enums, ENUM_SYMBOL for pipeline-local enums.
-    Symbol *enumSym = resolveConstructorEnum(call.moduleObject, &enumHash);
-    if (enumSym && (enumSym->kind == SymbolKind::ENUM ||
-                    enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
-      const EnumData &enumData = symbols->enums[enumSym->index];
+  // Method calls have a receiver rather than an enum type qualifier.
+  if (!call.moduleObject.IsNull() && !(call.flags & FunctionCallFlags::IS_METHOD_CALL)) {
+    if (const EnumData *enumeration = ResolveEnumQualifier(call.moduleObject)) {
+      const EnumData &enumData = *enumeration;
 
       // Find the variant by name
       u32 variantIndex = 0xFFFFFFFF;
@@ -626,7 +705,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
                                   IR::InvalidOperand);
           program.metadata[builder.currentInstruction - 1] =
               (variantIndex << 16) |
-              ((enumHash != 0 ? enumHash : enumData.name.nameHash) & 0xFF);
+              (enumData.name.nameHash & 0xFF);
           for (u32 s = 0; s < scalars.count; s++) {
             u16 scalar = EnumPayloadToSlots(ref, scalars[s].reg, scalars[s].type,
                                             enumStructHash, s);
@@ -652,7 +731,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         // lower bits
         program.metadata[builder.currentInstruction - 1] =
             (variantIndex << 16) | (argCount << 8) |
-            ((enumHash != 0 ? enumHash : enumData.name.nameHash) & 0xFF);
+            (enumData.name.nameHash & 0xFF);
 
         // Set register type to the enum struct type
         SetRegisterType(dest, CoreType::CUSTOM);
@@ -715,7 +794,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
   }
 
   if (call.flags & FunctionCallFlags::IS_INTRINSIC) {
-    if (ReportPointerArgumentToBuiltin(call, args, argCount)) {
+    if (ReportInvalidBuiltinArgument(call, args, argCount)) {
       SetRegisterType(dest, CoreType::INVALID);
       return dest;
     }
@@ -1208,7 +1287,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         return dest;
       }
 
-      if (ReportPointerArgumentToBuiltin(call, args, argCount)) {
+      if (ReportInvalidBuiltinArgument(call, args, argCount)) {
         SetRegisterType(dest, CoreType::INVALID);
         return dest;
       }
@@ -1575,7 +1654,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         if (resolved == CoreType::CUSTOM && customHash != 0) {
           u32 structTypeHash = LookupOrRegisterStructType(customHash);
           if (structTypeHash != 0 &&
-              ReportPointerArgumentToBuiltin(call, args, argCount)) {
+              ReportInvalidBuiltinArgument(call, args, argCount, true)) {
             SetRegisterType(dest, CoreType::INVALID);
             return dest;
           }
@@ -1605,20 +1684,38 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
               return dest;
             }
             if (it != structTypeMap.end()) {
-              const IRProgram::StructTypeInfo &info = program.structTypes[it->second];
+              const IRProgram::StructTypeInfo info = program.structTypes[it->second];
+              bool hasArray = false;
               for (u32 i = 0; i < argCount; i++) {
                 u32 field = info.fieldOffset + i;
                 CoreType fieldType = static_cast<CoreType>(program.structFieldTypes[field]);
                 NodeRef argument = i < call.arguments.count ? call.arguments[i] : NodeRef::Null();
-                if (program.structFieldArraySizes[field] == 0 &&
-                    !CheckStoreShape(argument, args[i], fieldType,
+                u32 length = program.structFieldArraySizes[field];
+                StructArrayValueInfo array;
+                bool arrayArgument = GetArrayValue(args[i], &array);
+                if (length || arrayArgument) {
+                  if (!length || !arrayArgument ||
+                      !ArrayMatches(args[i], array, fieldType,
+                                    program.structFieldTypeHashes[field], length)) {
+                    ReportErrorAt(argument, "Error: struct constructor argument must match the field's array length and element type\n");
+                    SetRegisterType(dest, CoreType::INVALID);
+                    return dest;
+                  }
+                  hasArray = true;
+                  continue;
+                }
+                if (!CheckStoreShape(argument, args[i], fieldType,
                                      program.structFieldTypeHashes[field])) {
                   SetRegisterType(dest, CoreType::INVALID);
                   return dest;
                 }
-                if (program.structFieldArraySizes[field] == 0 &&
-                    fieldType != CoreType::CUSTOM && fieldType != CoreType::ENUM)
+                if (fieldType != CoreType::CUSTOM && fieldType != CoreType::ENUM)
                   args[i] = ConvertRegisterToType(args[i], fieldType);
+              }
+              if (hasArray) {
+                if (!ConstructStructWithArrays(dest, info, args))
+                  SetRegisterType(dest, CoreType::INVALID);
+                return dest;
               }
             }
 
@@ -1767,6 +1864,10 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
   const FunctionDeclData &method = ast->GetFunction(methodRef);
   if (method.body.IsNull()) {
     return 0xFFFF;
+  }
+  if (!CheckArrayArguments(call, method, args, argCount)) {
+    SetRegisterType(dest, CoreType::INVALID);
+    return dest;
   }
 
   for (u32 i = 0; i < inlineStackDepth; i++) {
@@ -2244,6 +2345,11 @@ inline u16 IRLowering::InlineResolvedFunction(
   const FunctionDeclData &func = ast->GetFunction(funcRef);
   if (func.body.IsNull()) {
     return 0xFFFF; // No function body to inline
+  }
+  if (!CheckArrayArguments(call, func, args, argCount)) {
+    u16 placeholder = AllocateRegister();
+    SetRegisterType(placeholder, CoreType::INVALID);
+    return placeholder;
   }
 
   // Direct / indirect recursion check. SPIR-V has no call-stack

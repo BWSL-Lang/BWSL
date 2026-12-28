@@ -430,38 +430,46 @@ inline bool IRLowering::ResolveLocalField(const LocalPlace &base,
   for (u32 i = 0; i < info.fieldCount; i++) {
     u32 field = info.fieldOffset + i;
     if (program.structFieldNameHashes[field] != memberHash) continue;
-    CoreType fieldType = static_cast<CoreType>(program.structFieldTypes[field]);
-    u32 fieldTypeHash =
-        program.structFieldTypeHashes ? program.structFieldTypeHashes[field] : 0;
-    *out = base;
-    out->isPointer = true;
-    out->type = fieldType;
-    out->structHash = (fieldType == CoreType::CUSTOM ||
-                       fieldType == CoreType::ENUM) ? fieldTypeHash : 0;
-    out->arrayLength =
-        program.structFieldArraySizes ? program.structFieldArraySizes[field] : 0;
-    if (!emit) return true;
-
-    u16 dest = AllocateRegister();
-    if (dest >= MAX_REGISTERS) return false;
-    builder.EmitInstruction(OP_LOCAL_FIELD_PTR, dest, base.reg,
-                            static_cast<u16>(i));
-    program.metadata[builder.currentInstruction - 1] = base.structHash;
-    SetRegisterType(dest, CoreType::CUSTOM);
-    program.registerStorageInfo[dest] =
-        (static_cast<u32>(base.reg) << 16) |
-        (static_cast<u32>(fieldType) << 8) | IRProgram::STORAGE_IS_PTR |
-        IRProgram::STORAGE_IS_FIELD_PTR;
-    program.registerStructTypes[dest] = out->structHash;
-    if (!base.isPointer) {
-      // The variable now lives in memory; SSA leaves it alone.
-      program.registerStorageInfo[base.reg] |=
-          IRProgram::STORAGE_IS_ADDRESS_TAKEN;
-    }
-    out->reg = dest;
-    return true;
+    return ResolveLocalFieldAt(base, info, i, emit, out);
   }
   return false;
+}
+
+inline bool IRLowering::ResolveLocalFieldAt(
+    const LocalPlace &base, const IRProgram::StructTypeInfo &info,
+    u32 index, bool emit, LocalPlace *out) {
+  if (index >= info.fieldCount) return false;
+  u32 field = info.fieldOffset + index;
+  CoreType fieldType = static_cast<CoreType>(program.structFieldTypes[field]);
+  u32 fieldTypeHash =
+      program.structFieldTypeHashes ? program.structFieldTypeHashes[field] : 0;
+  *out = base;
+  out->isPointer = true;
+  out->type = fieldType;
+  out->structHash = (fieldType == CoreType::CUSTOM ||
+                     fieldType == CoreType::ENUM) ? fieldTypeHash : 0;
+  out->arrayLength =
+      program.structFieldArraySizes ? program.structFieldArraySizes[field] : 0;
+  if (!emit) return true;
+
+  u16 dest = AllocateRegister();
+  if (dest >= MAX_REGISTERS) return false;
+  builder.EmitInstruction(OP_LOCAL_FIELD_PTR, dest, base.reg,
+                          static_cast<u16>(index));
+  program.metadata[builder.currentInstruction - 1] = base.structHash;
+  SetRegisterType(dest, CoreType::CUSTOM);
+  program.registerStorageInfo[dest] =
+      (static_cast<u32>(base.reg) << 16) |
+      (static_cast<u32>(fieldType) << 8) | IRProgram::STORAGE_IS_PTR |
+      IRProgram::STORAGE_IS_FIELD_PTR;
+  program.registerStructTypes[dest] = out->structHash;
+  if (!base.isPointer) {
+    // The variable now lives in memory; SSA leaves it alone.
+    program.registerStorageInfo[base.reg] |=
+        IRProgram::STORAGE_IS_ADDRESS_TAKEN;
+  }
+  out->reg = dest;
+  return true;
 }
 
 inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
@@ -508,26 +516,33 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
     if (!ResolveLocalPlace(access.array, emit, &base) || base.arrayLength == 0)
       return false;
     *out = base;
-    out->arrayLength = 0;
-    if (!emit) return true;
+    if (!emit) {
+      out->arrayLength = 0;
+      return true;
+    }
 
-    u16 index = LowerExpression(access.index);
+    u16 index = LowerNonArrayExpression(access.index);
     CheckConstIndexInBounds(index, access.index, base.arrayLength);
-    u16 dest = AllocateRegister();
-    if (dest >= MAX_REGISTERS) return false;
-    builder.EmitInstruction(OP_LOCAL_INDEX_PTR, dest, base.reg, index);
-    SetRegisterType(dest, CoreType::CUSTOM);
-    program.registerStorageInfo[dest] =
-        (static_cast<u32>(base.reg) << 16) |
-        (static_cast<u32>(base.type) << 8) | IRProgram::STORAGE_IS_PTR |
-        IRProgram::STORAGE_IS_FIELD_PTR;
-    program.registerStructTypes[dest] = base.structHash;
-    out->reg = dest;
-    return true;
+    return EmitLocalElementPointer(out, index);
   }
   default:
     return false;
   }
+}
+
+inline bool IRLowering::EmitLocalElementPointer(LocalPlace *place, u16 index) {
+  u16 dest = AllocateRegister();
+  if (dest >= MAX_REGISTERS) return false;
+  builder.EmitInstruction(OP_LOCAL_INDEX_PTR, dest, place->reg, index);
+  SetRegisterType(dest, CoreType::CUSTOM);
+  program.registerStorageInfo[dest] =
+      (static_cast<u32>(place->reg) << 16) |
+      (static_cast<u32>(place->type) << 8) | IRProgram::STORAGE_IS_PTR |
+      IRProgram::STORAGE_IS_FIELD_PTR;
+  program.registerStructTypes[dest] = place->structHash;
+  place->reg = dest;
+  place->arrayLength = 0;
+  return true;
 }
 
 inline u16 IRLowering::TryLoadLocalPlace(NodeRef expr) {
@@ -546,8 +561,7 @@ inline u16 IRLowering::TryLoadLocalPlace(NodeRef expr) {
 
 inline bool IRLowering::TryStoreLocalPlace(NodeRef target, u16 valueReg) {
   LocalPlace place;
-  if (!ResolveLocalPlace(target, false, &place) || !place.isPointer ||
-      place.arrayLength != 0) {
+  if (!ResolveLocalPlace(target, false, &place) || !place.isPointer) {
     return false;
   }
   // A const variable keeps its existing diagnostics.
@@ -564,6 +578,11 @@ inline bool IRLowering::TryStoreLocalPlace(NodeRef target, u16 valueReg) {
     builder.EmitInstruction(OP_STORE_REG, place.rootReg,
                             EmitZeroStruct(program.registerStructTypes[place.rootReg]));
     initializedVariables.insert(place.rootNameHash);
+  }
+  if (place.arrayLength != 0) {
+    if (ResolveLocalPlace(target, true, &place))
+      StoreArrayValue(target, place.rootReg, valueReg, &place);
+    return true;
   }
   if (!CheckStoreShape(target, valueReg, place.type, place.structHash)) return true;
   ResolveLocalPlace(target, true, &place);
@@ -611,7 +630,7 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
                       : static_cast<CoreType>(buffer->coreType);
       if (!emit) return true;
       u16 base = LowerExpression(access.array);
-      u16 index = LowerExpression(access.index);
+      u16 index = LowerNonArrayExpression(access.index);
       out->reg = pointer(*out, (buffer->bindingIndex << IRProgram::STORAGE_BINDING_SHIFT) |
                                    IRProgram::STORAGE_IS_PTR);
       if (out->reg == 0xFFFF) return false;
@@ -632,7 +651,7 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
       return false;
     }
     if (!emit) return true;
-    u16 index = LowerExpression(access.index);
+    u16 index = LowerNonArrayExpression(access.index);
     if (base.arrayLength != 0) {
       CheckConstIndexInBounds(index, access.index, base.arrayLength);
     } else {
@@ -916,7 +935,15 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
       // any, so the stores form one uninterrupted run that the backend can
       // emit as a single whole-array store.
       const BlockData &initBlock = ast->GetBlock(varDecl.initializer);
-      u32 elementCount = std::min(initBlock.statements.count, arrayLength);
+      u32 elementCount = initBlock.statements.count;
+      if (elementCount > arrayLength) {
+        char message[128];
+        snprintf(message, sizeof(message),
+                 "Error: too many elements in array initializer (expected at most %u, got %u)\n",
+                 arrayLength, elementCount);
+        ReportErrorAt(initBlock.statements[arrayLength], message);
+        return;
+      }
       std::vector<u16> elementRegs(elementCount);
       for (u32 i = 0; i < elementCount; i++) {
         u16 elementReg = LowerExpression(initBlock.statements[i]);
@@ -933,6 +960,12 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
       initializedVariables.insert(nameHash);
     } else {
       u16 initReg = LowerExpression(varDecl.initializer);
+
+      if (isArray) {
+        StoreArrayValue(varDecl.initializer, varReg, initReg);
+        initializedVariables.insert(nameHash);
+        return;
+      }
 
       // If the variable has a known struct type and the initializer doesn't,
       // propagate the struct type to the initializer result. This handles
@@ -990,8 +1023,7 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
         }
       }
 
-      if (!isArray &&
-          !CheckStoreShape(ref, initReg, coreType,
+      if (!CheckStoreShape(ref, initReg, coreType,
                            coreType == CoreType::CUSTOM ? program.registerStructTypes[varReg] : 0))
         return;
       u16 storedInitReg = ConvertRegisterToType(initReg, coreType);
@@ -1143,11 +1175,11 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
     // Reject writes to const declarations: block-local consts are tracked
     // in constVariables, pipeline/pass-scope consts carry isConst in the
     // symbol table.
+    const auto variable = variableRegisters.find(ident.name.nameHash);
+    const bool declared = variable != variableRegisters.end();
     bool targetIsConst =
         constVariables.find(ident.name.nameHash) != constVariables.end();
-    if (!targetIsConst &&
-        variableRegisters.find(ident.name.nameHash) ==
-            variableRegisters.end()) {
+    if (!targetIsConst && !declared) {
       Symbol *sym = SymbolTable::LookupByHash(
           const_cast<SymbolTableData *>(symbols), ident.name.nameHash);
       if (sym && ((sym->kind == SymbolKind::VARIABLE &&
@@ -1161,9 +1193,12 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
       return;
     }
 
-    bool declared = variableRegisters.find(ident.name.nameHash) !=
-                    variableRegisters.end();
-    u16 varReg = GetOrAllocateVariable(ident.name.nameHash);
+    if (declared && IR::LocalArrayIndex(&program, variable->second) < program.localArrayCount) {
+      StoreArrayValue(target, variable->second, valueReg);
+      initializedVariables.insert(ident.name.nameHash);
+      return;
+    }
+    u16 varReg = declared ? variable->second : GetOrAllocateVariable(ident.name.nameHash);
     if (declared && !CheckStoreShape(target, valueReg, GetRegisterType(varReg),
                                      program.registerStructTypes[varReg]))
       return;
@@ -1210,6 +1245,19 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
         u16 updated = AllocateRegister();
         SetRegisterType(updated, objectType);
         program.registerStructTypes[updated] = structHash;
+        // For boxes[i].values, preserve the other fields of boxes[i] and
+        // write the complete updated struct back through its parent lvalue.
+        LocalPlace base{updated, false, objectType, structHash};
+        LocalPlace field;
+        if (ResolveLocalField(base, access.member.nameHash, false, &field) &&
+            field.arrayLength != 0) {
+          builder.EmitInstruction(OP_STORE_REG, updated, objectReg);
+          if (ResolveLocalField(base, access.member.nameHash, true, &field)) {
+            StoreArrayValue(target, updated, valueReg, &field);
+            if (!hadError) StoreLValue(access.object, updated, interpolation, sampling);
+          }
+          return;
+        }
         if (!CheckStoreShape(target, valueReg, fieldType, fieldTypeHash)) return;
         valueReg = ConvertRegisterToType(valueReg, fieldType);
         builder.EmitInstruction(OP_STRUCT_INSERT, updated, objectReg,
@@ -1663,7 +1711,7 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
               return;
             valueReg = ConvertRegisterToType(valueReg, memberType);
 
-            u16 indexReg = LowerExpression(arrAccess.index);
+            u16 indexReg = LowerNonArrayExpression(arrAccess.index);
             u16 elemReg = AllocateRegister();
             SetRegisterType(elemReg, direct.elemType);
             if (elemStructHash != 0 && elemReg < MAX_REGISTERS) {
@@ -1700,7 +1748,7 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
       }
 
       u16 arrayReg = LowerExpression(arrAccess.array);
-      u16 indexReg = LowerExpression(arrAccess.index);
+      u16 indexReg = LowerNonArrayExpression(arrAccess.index);
 
       // Get the struct type for the array elements
       u32 structTypeHash = 0;
@@ -1797,7 +1845,7 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
             u32 fieldOffset = info.fieldOffset + field;
             if (program.structFieldNameHashes[fieldOffset] != fieldAccess.member.nameHash) continue;
             if (!program.structFieldArraySizes || !program.structFieldArraySizes[fieldOffset]) break;
-            u16 indexReg = LowerExpression(arrAccess.index);
+            u16 indexReg = LowerNonArrayExpression(arrAccess.index);
             u16 arrayReg = LowerExpression(arrAccess.array);
             if (!CheckConstArrayIndexBounds(arrayReg, indexReg, arrAccess.index)) return;
             u16 updated = AllocateRegister();
@@ -1813,7 +1861,7 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
     }
 
     u16 baseReg = LowerExpression(arrAccess.array);
-    u16 indexReg = LowerExpression(arrAccess.index);
+    u16 indexReg = LowerNonArrayExpression(arrAccess.index);
 
     // `v[i] = x` where `v` is a scalar vector local (not `v` declared as
     // `float3[N]`) must go through OpVectorInsertDynamic —
@@ -1970,7 +2018,7 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
   if (access.array.Type() == ASTNodeType::MEMBER_ACCESS) {
     DirectStructArrayFieldAccess direct;
     if (ResolveDirectStructArrayFieldAccess(this, access.array, &direct)) {
-      u16 idxReg = LowerExpression(access.index);
+      u16 idxReg = LowerNonArrayExpression(access.index);
       u16 elemReg = AllocateRegister();
       builder.EmitInstruction(OP_STRUCT_ARRAY_EXTRACT, elemReg,
                               direct.objectReg, direct.fieldIndex, idxReg);
@@ -1990,7 +2038,7 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
   }
 
   u16 baseReg = LowerExpression(access.array);
-  u16 indexReg = LowerExpression(access.index);
+  u16 indexReg = LowerNonArrayExpression(access.index);
   u16 dest = AllocateRegister();
 
   auto structArrayIt = structArrayValueRegs.find(baseReg);
@@ -2141,7 +2189,7 @@ inline u16 IRLowering::LowerStoragePointerForAtomic(NodeRef ref) {
   const ArrayAccessData &access = ast->GetArrayAccess(ref);
 
   u16 baseReg = LowerExpression(access.array);
-  u16 indexReg = LowerExpression(access.index);
+  u16 indexReg = LowerNonArrayExpression(access.index);
 
   bool isStoragePtr =
       baseReg < MAX_REGISTERS &&
@@ -2181,6 +2229,26 @@ inline u16 IRLowering::LowerStoragePointerForAtomic(NodeRef ref) {
   return ptrReg;
 }
 
+// Type aliases and module aliases occupy different scopes. Resolve the
+// former on the written enum name and the latter on the module qualifier.
+inline const EnumData *IRLowering::ResolveEnumQualifier(NodeRef object) const {
+  if (object.Type() == ASTNodeType::IDENTIFIER) {
+    u32 name = ast->GetIdentifier(object).name.nameHash;
+    u32 type = SymbolTable::ResolveTypeAliasHashInScope(
+        symbols, name, AliasOwnerKind(), AliasOwnerModuleIndex());
+    return SymbolTable::ResolveEnumDataByHash(symbols, type, type != name);
+  }
+  if (object.Type() != ASTNodeType::MEMBER_ACCESS) return nullptr;
+  const auto &access = ast->GetMemberAccess(object);
+  if (!access.isModuleQualified || access.object.Type() != ASTNodeType::IDENTIFIER)
+    return nullptr;
+  auto *table = const_cast<SymbolTableData *>(symbols);
+  u32 module = SymbolTable::ResolveModuleNameHashInScope(
+      table, ast->GetIdentifier(access.object).name.nameHash,
+      AliasOwnerKind(), AliasOwnerModuleIndex());
+  return SymbolTable::ResolveModuleEnumData(symbols, module, access.member.nameHash);
+}
+
 inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
   const MemberAccessData &access = ast->GetMemberAccess(ref);
   static const u32 HASH_LENGTH = Utils::HashStr("length");
@@ -2201,27 +2269,9 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
   // Payload variants with arguments lower through LowerFunctionCall.
   // Any remaining module-qualified expression must resolve here; otherwise
   // unknown `Module::member` expressions fall through as struct accesses.
-  if (access.isModuleQualified &&
-      access.object.Type() == ASTNodeType::IDENTIFIER) {
-    const IdentifierData &enumIdent = ast->GetIdentifier(access.object);
-    u32 qualifierHash = enumIdent.name.nameHash;
-    u32 visibleModule = SymbolTable::ResolveModuleIndexByHashInScope(
-        const_cast<SymbolTableData *>(symbols), qualifierHash,
-        AliasOwnerKind(), AliasOwnerModuleIndex());
-    if (visibleModule != INVALID_INDEX) {
-      Symbol *constant = SymbolTable::LookupByHash(
-          const_cast<SymbolTableData *>(symbols), access.qualifiedNameHash);
-      if (constant && constant->kind == SymbolKind::VARIABLE) {
-        const VariableData &data = symbols->variables[constant->index];
-        if (data.isConst && IsArray(data.typeInfo) && data.constDecl.IsValid())
-          return LowerModuleArrayConstant(data, access.qualifiedNameHash);
-      }
-    }
-    Symbol *enumSym = SymbolTable::LookupByHash(
-        const_cast<SymbolTableData *>(symbols), qualifierHash);
-    if (enumSym && (enumSym->kind == SymbolKind::ENUM ||
-                    enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
-      const EnumData &enumData = symbols->enums[enumSym->index];
+  if (access.isModuleQualified) {
+    if (const EnumData *enumeration = ResolveEnumQualifier(access.object)) {
+      const EnumData &enumData = *enumeration;
       if (!(enumData.flags & EnumData::IS_SUM_TYPE)) {
         // The parser cannot fold references inside the enum's own methods
         // until all members have been declared and assigned values.
@@ -2238,12 +2288,12 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
           if (variant.name.nameHash == access.member.nameHash &&
               variant.associatedTypes.count == 0) {
             u16 dest = AllocateRegister();
-            u32 enumStructHash = LookupOrRegisterStructType(qualifierHash);
+            u32 enumStructHash = LookupOrRegisterStructType(enumData.name.nameHash);
             builder.EmitInstruction(OP_ENUM_CONSTRUCT, dest, IR::InvalidOperand,
                                     IR::InvalidOperand, IR::InvalidOperand,
                                     IR::InvalidOperand);
             program.metadata[builder.currentInstruction - 1] =
-                (v << 16) | (0u << 8) | (qualifierHash & 0xFF);
+                (v << 16) | (0u << 8) | (enumData.name.nameHash & 0xFF);
             SetRegisterType(dest, CoreType::CUSTOM);
             if (dest < MAX_REGISTERS) {
               program.registerStructTypes[dest] = enumStructHash;
@@ -2253,17 +2303,31 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
         }
       }
       std::string message = "Error: Unknown enum variant: " +
-                            ReverseLookup::GetString(qualifierHash) + "::" +
+                            ReverseLookup::GetString(enumData.name.nameHash) + "::" +
                             ReverseLookup::GetString(access.member.nameHash) +
                             "\n";
       ReportError(message.c_str());
       return 0;
     }
+  }
 
-    u32 moduleIndex = SymbolTable::ResolveModuleIndexByHashInScope(
+  if (access.isModuleQualified &&
+      access.object.Type() == ASTNodeType::IDENTIFIER) {
+    const IdentifierData &enumIdent = ast->GetIdentifier(access.object);
+    u32 qualifierHash = enumIdent.name.nameHash;
+    u32 visibleModule = SymbolTable::ResolveModuleIndexByHashInScope(
         const_cast<SymbolTableData *>(symbols), qualifierHash,
         AliasOwnerKind(), AliasOwnerModuleIndex());
-    if (moduleIndex == INVALID_INDEX) {
+    if (visibleModule != INVALID_INDEX) {
+      Symbol *constant = SymbolTable::LookupByHash(
+          const_cast<SymbolTableData *>(symbols), access.qualifiedNameHash);
+      if (constant && constant->kind == SymbolKind::VARIABLE) {
+        const VariableData &data = symbols->variables[constant->index];
+        if (data.isConst && IsArray(data.typeInfo) && data.constDecl.IsValid())
+          return LowerModuleArrayConstant(data, access.qualifiedNameHash);
+      }
+    }
+    if (visibleModule == INVALID_INDEX) {
       std::string message = "Error: Unknown module or enum: " +
                             ReverseLookup::GetString(qualifierHash) + "\n";
       ReportError(message.c_str());

@@ -37,6 +37,9 @@
 #include <csignal>
 #ifndef _WIN32
 #include <sys/wait.h>
+#else
+#include <fcntl.h>
+#include <io.h>
 #endif
 
 #ifdef USE_SPIRV_TOOLS_LIB
@@ -102,6 +105,7 @@ namespace spirv_cross_wrapper {
 #include "core/bwsl_variant_system.cpp"
 
 #include "bwsl_tool_common.h"
+#include "bwsl_formatter.h"
 #include "version.h"
 
 // Note: SPIRV-Cross is compiled separately (spirv_cross_wrapper.cpp) to avoid
@@ -351,6 +355,8 @@ void PrintUsage(const char* programName) {
     printf("                 default: default), then names to enable, or to disable\n");
     printf("                 with no- (e.g. amd,no-dead-values). Names override the group.\n");
     printf("                 Names: %s\n", Optimizations::ListNames().c_str());
+    printf("  --format <file|->       Write formatted BWSL to stdout. Use - for stdin.\n");
+    printf("  --format-check <file|-> Exit 1 if the source needs formatting.\n");
     printf("  -internals     Output BWSL IR and target internals to JSON file\n");
     printf("  -h, --help     Show this help\n");
     printf("----------------------------------------\n");
@@ -1422,6 +1428,45 @@ static bool IsCheckArg(const std::string& arg) {
 
 static bool IsStdinArg(const std::string& arg) {
     return arg == "-stdin" || arg == "--stdin";
+}
+
+static int RunFormatter(const char* input, bool check) {
+    std::string source;
+    bool useStdin = std::string_view(input) == "-" || IsStdinArg(input);
+#ifdef _WIN32
+    // Compare the same bytes from a pipe and a file. Emit LF on all hosts.
+    if (useStdin) _setmode(_fileno(stdin), _O_BINARY);
+    if (!check) _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    if (useStdin) {
+        source = ReadStdin();
+        if (std::cin.bad()) {
+            fprintf(stderr, "Failed reading stdin\n");
+            return 2;
+        }
+    } else {
+        std::ifstream file(input, std::ios::binary);
+        if (!file || fs::is_directory(input)) {
+            fprintf(stderr, "Cannot read '%s'\n", input);
+            return 2;
+        }
+        source.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        if (file.bad()) {
+            fprintf(stderr, "Failed reading '%s'\n", input);
+            return 2;
+        }
+    }
+    std::string formatted, error;
+    if (!Formatting::Format(source, formatted, error)) {
+        fprintf(stderr, "%s: %s\n", useStdin ? "<stdin>" : input, error.c_str());
+        return 2;
+    }
+    if (check) {
+        if (source == formatted) return 0;
+        fprintf(stderr, "%s needs formatting\n", useStdin ? "<stdin>" : input);
+        return 1;
+    }
+    return fwrite(formatted.data(), 1, formatted.size(), stdout) == formatted.size() ? 0 : 2;
 }
 
 static bool IsVirtualInputFile(const std::string& inputFile) {
@@ -3438,6 +3483,17 @@ int main(int argc, char* argv[]) {
                                    DiagnosticMessageId::ListOptimizationsAlone);
             return emitFailure();
         }
+    }
+
+    for (int i = 1; i < argc; ++i) {
+        std::string_view flag = argv[i];
+        if (flag != "--format" && flag != "--format-check") continue;
+        const char* input = argc == 3 ? argv[3 - i] : nullptr;
+        if (!input || (input[0] == '-' && std::string_view(input) != "-" && !IsStdinArg(input))) {
+            fprintf(stderr, "Usage: %s %s <file|->\n", argv[0], argv[i]);
+            return 2;
+        }
+        return RunFormatter(input, flag == "--format-check");
     }
 
     // Parse command line arguments

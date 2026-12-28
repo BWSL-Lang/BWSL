@@ -432,6 +432,11 @@ struct SPIRVBuilder {
     
     // IR translation
     void TranslateInstruction(u32 ir_idx);
+    bool IsConstantValue(u16 reg) const {
+        if (IR::IsConstant(reg)) return reg != IR::UnusedOperand;
+        // Address-taken registers read from a mutable Function slot.
+        return reg < idCapacity && constantComposites[reg] && !localVarIds[reg];
+    }
     u32 TranslateArrayStoreSequence(u32 first, u32 end);
     u32 LocalPointerValueType(u16 reg);
     u32 LocalPointerTag(u16 reg);

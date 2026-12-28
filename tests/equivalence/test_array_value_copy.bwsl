@@ -1,0 +1,23 @@
+pipeline ArrayValueCopy {
+    struct Box { float[3] values; };
+    resources { output: buffer<float> }
+    pass "P" {
+        use resources { output }
+        compute "C" [3, 1, 1] {
+            uint i = input.global_id.x;
+            float[3] original = {float(i) + 1.0, float(i) + 3.0, float(i) + 8.0};
+            float[3] first = original;
+            original[i] = 0.0;
+            Box box = Box(original);
+            box.values = first;
+            first[i] = 11.0;
+            float[3] second = box.values;
+            box.values[i] = -7.0;
+            float[3] last;
+            last = second;
+            second[i] = 9.0;
+            last = last;
+            resources.output[i] = last[i] + box.values[i] * 10.0 + first[i] * 100.0 + original[i];
+        }
+    }
+}

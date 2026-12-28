@@ -1,0 +1,25 @@
+pipeline ArrayValueCopyGrid {
+    struct Cell { int value; };
+    resources { output: buffer<int> }
+    change :: (Cell[2][3] cells, int i) -> int {
+        Cell[2][3] scratch = cells;
+        scratch[1][i].value += 5;
+        return cells[1][i].value * 10 + scratch[1][i].value;
+    }
+    pass "P" {
+        use resources { output }
+        compute "C" [3, 1, 1] {
+            uint i = input.global_id.x;
+            Cell[2][3] grid;
+            for (row in 0..2) {
+                for (col in 0..3) {
+                    grid[row][col] = Cell(3 * row + col);
+                }
+            }
+            Cell[2][3] copy;
+            copy = grid;
+            grid[1][i] = Cell(9);
+            resources.output[i] = change(copy, int(i)) + 100 * copy[1][i].value;
+        }
+    }
+}

@@ -234,12 +234,14 @@ void Lexer::SkipComment() {
         Advance();
     }
 
+    if (comments) comments->Push(stream.GetArena(), {rawStart, current, true});
     if (isDoc) {
         RecordDocSpan(rawStart, current, line, true);
     }
 }
 
 void Lexer::SkipMultiLineComment() {
+    const u32 rawStart = current - 2;
     // `/*` already consumed. A second `*` marks a doc block (`/**`),
     // except for the empty comment `/**/`. The recorded span is the
     // interior between `/**` and the closing `*/`.
@@ -262,6 +264,7 @@ void Lexer::SkipMultiLineComment() {
         else { Advance(); }
     }
 
+    if (comments) comments->Push(stream.GetArena(), {rawStart, current, depth == 0});
     if (isDoc) {
         RecordDocSpan(textStart, textEnd, startLine, false);
     }

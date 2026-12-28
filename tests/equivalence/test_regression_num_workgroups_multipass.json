@@ -36,6 +36,7 @@
   ],
   "passes": [
     {
+      "name": "First",
       "groups": [
         2,
         3,
@@ -43,6 +44,7 @@
       ]
     },
     {
+      "name": "Second",
       "groups": [
         1,
         2,

@@ -143,7 +143,18 @@ struct BufferCase {
 }
 
 #[derive(Deserialize)]
+struct AdditionalPass {
+    shader: String,
+    entry_point: Option<String>,
+    workgroups: [u32; 3],
+}
+
+#[derive(Deserialize)]
 struct ComputeCase {
+    // All passes in a sample share the initial bindings and execute on the
+    // same command encoder. Additional paths are relative to the case file.
+    #[serde(default)]
+    next_passes: Vec<AdditionalPass>,
     entry_point: Option<String>,
     #[serde(default)]
     bind_group_index: u32,
@@ -181,7 +192,29 @@ async fn run_compute(path: &str, case_path: &str) -> Result<Value> {
     if case.iterations == 0 || case.buffers.iter().any(|buffer| buffer.data.is_empty()) {
         return Err("iterations and buffer lengths must be positive".into());
     }
-    parse_module(source.as_bytes(), false)?;
+    let mut dispatches = vec![(
+        path.to_owned(),
+        source,
+        case.entry_point.as_deref(),
+        case.workgroups,
+    )];
+    let directory = Path::new(case_path)
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    for pass in &case.next_passes {
+        let path = directory.join(&pass.shader);
+        let source =
+            fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        dispatches.push((
+            pass.shader.clone(),
+            source,
+            pass.entry_point.as_deref(),
+            pass.workgroups,
+        ));
+    }
+    for (name, source, _, _) in &dispatches {
+        parse_module(source.as_bytes(), false).map_err(|error| format!("{name}: {error}"))?;
+    }
 
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = instance
@@ -204,22 +237,28 @@ async fn run_compute(path: &str, case_path: &str) -> Result<Value> {
         .await
         .map_err(|error| error.to_string())?;
     device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let module_start = Instant::now();
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(path),
-        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(&source)),
-    });
-    let module_us = module_start.elapsed().as_secs_f64() * 1_000_000.0;
-    let pipeline_start = Instant::now();
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some(path),
-        layout: None,
-        module: &module,
-        entry_point: case.entry_point.as_deref(),
-        compilation_options: wgpu::PipelineCompilationOptions::default(),
-        cache: None,
-    });
-    let pipeline_us = pipeline_start.elapsed().as_secs_f64() * 1_000_000.0;
+    let mut module_us = 0.0;
+    let mut pipeline_us = 0.0;
+    let mut pipelines = Vec::with_capacity(dispatches.len());
+    for (name, source, entry_point, groups) in &dispatches {
+        let module_start = Instant::now();
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(name),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+        });
+        module_us += module_start.elapsed().as_secs_f64() * 1_000_000.0;
+        let pipeline_start = Instant::now();
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(name),
+            layout: None,
+            module: &module,
+            entry_point: *entry_point,
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        pipeline_us += pipeline_start.elapsed().as_secs_f64() * 1_000_000.0;
+        pipelines.push((pipeline, *groups));
+    }
     if let Some(error) = device.pop_error_scope().await {
         return Err(error.to_string());
     }
@@ -252,27 +291,32 @@ async fn run_compute(path: &str, case_path: &str) -> Result<Value> {
         .map(|buffer| buffer.group.unwrap_or(case.bind_group_index))
         .max()
         .unwrap_or(case.bind_group_index);
-    let bind_groups: Vec<wgpu::BindGroup> = (0..=maximum_group)
-        .map(|index| {
-            let entries: Vec<wgpu::BindGroupEntry> = case
-                .buffers
-                .iter()
-                .zip(&buffers)
-                .filter(|(description, _)| {
-                    description.group.unwrap_or(case.bind_group_index) == index
+    // Auto-generated layouts are exclusive to the pipeline that created them.
+    let mut passes = Vec::with_capacity(pipelines.len());
+    for (pipeline, groups) in pipelines {
+        let bind_groups: Vec<wgpu::BindGroup> = (0..=maximum_group)
+            .map(|index| {
+                let entries: Vec<wgpu::BindGroupEntry> = case
+                    .buffers
+                    .iter()
+                    .zip(&buffers)
+                    .filter(|(description, _)| {
+                        description.group.unwrap_or(case.bind_group_index) == index
+                    })
+                    .map(|(description, buffer)| wgpu::BindGroupEntry {
+                        binding: description.binding,
+                        resource: buffer.as_entire_binding(),
+                    })
+                    .collect();
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &pipeline.get_bind_group_layout(index),
+                    entries: &entries,
                 })
-                .map(|(description, buffer)| wgpu::BindGroupEntry {
-                    binding: description.binding,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect();
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &pipeline.get_bind_group_layout(index),
-                entries: &entries,
             })
-        })
-        .collect();
+            .collect();
+        passes.push((pipeline, bind_groups, groups));
+    }
     let query_set = timestamps.then(|| {
         device.create_query_set(&wgpu::QuerySetDescriptor {
             label: None,
@@ -303,25 +347,27 @@ async fn run_compute(path: &str, case_path: &str) -> Result<Value> {
     let mut submit_samples = Vec::with_capacity(case.iterations);
     let mut gpu_samples = Vec::with_capacity(case.iterations);
     for iteration in 0..case.warmup + case.iterations {
-        // Each sample is one dispatch, excludes pipeline creation and buffer readback.
+        // Each sample covers all dispatches, excluding pipeline creation and readback.
         let start = Instant::now();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        {
+        for (index, (pipeline, bind_groups, groups)) in passes.iter().enumerate() {
+            let first = index == 0;
+            let last = index + 1 == passes.len();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: None,
-                timestamp_writes: query_set.as_ref().map(|queries| {
+                timestamp_writes: query_set.as_ref().filter(|_| first || last).map(|queries| {
                     wgpu::ComputePassTimestampWrites {
                         query_set: queries,
-                        beginning_of_pass_write_index: Some(0),
-                        end_of_pass_write_index: Some(1),
+                        beginning_of_pass_write_index: first.then_some(0),
+                        end_of_pass_write_index: last.then_some(1),
                     }
                 }),
             });
-            pass.set_pipeline(&pipeline);
+            pass.set_pipeline(pipeline);
             for (index, group) in bind_groups.iter().enumerate() {
                 pass.set_bind_group(index as u32, group, &[]);
             }
-            pass.dispatch_workgroups(case.workgroups[0], case.workgroups[1], case.workgroups[2]);
+            pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
         }
         if let Some(queries) = &query_set {
             encoder.resolve_query_set(queries, 0..2, query_resolve.as_ref().unwrap(), 0);

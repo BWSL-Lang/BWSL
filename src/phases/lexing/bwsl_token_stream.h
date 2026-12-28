@@ -77,6 +77,12 @@ public:
         table[MINUS_ASSIGN] = 2;
         table[MULTIPLY_ASSIGN] = 2;
         table[DIVIDE_ASSIGN] = 2;
+        table[MODULO_ASSIGN] = 2;
+        table[BITWISE_AND_ASSIGN] = 2;
+        table[BITWISE_OR_ASSIGN] = 2;
+        table[BITWISE_XOR_ASSIGN] = 2;
+        table[LEFT_SHIFT_ASSIGN] = 3;
+        table[RIGHT_SHIFT_ASSIGN] = 3;
         table[EQUALS] = 2;
         table[NOT_EQUALS] = 2;
         table[LESS_EQUAL] = 2;

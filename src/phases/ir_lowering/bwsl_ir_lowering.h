@@ -534,6 +534,11 @@ struct IRLowering {
   };
 
   u16 LowerExpression(NodeRef ref);
+  u16 LowerNonArrayExpression(NodeRef ref);
+  bool IsArrayValue(u16 reg) const {
+    return IR::LocalArrayIndex(&program, reg) < program.localArrayCount ||
+           structArrayValueRegs.count(reg) != 0;
+  }
 
   // Resolves `^struct_var.field` to an OP_LOCAL_FIELD_PTR instruction.
   // Returns the destination register (non-zero) on success, or 0 if the
@@ -566,6 +571,9 @@ struct IRLowering {
   bool ResolveLocalPlace(NodeRef expr, bool emit, LocalPlace *out);
   bool ResolveLocalField(const LocalPlace &base, u32 memberHash, bool emit,
                          LocalPlace *out);
+  bool ResolveLocalFieldAt(const LocalPlace &base, const IRProgram::StructTypeInfo &info,
+                           u32 index, bool emit, LocalPlace *out);
+  bool EmitLocalElementPointer(LocalPlace *place, u16 index);
   // Loads `expr` in place; returns 0xFFFF when it isn't a loadable place.
   u16 TryLoadLocalPlace(NodeRef expr);
   // Stores `valueReg` to `target` in place; returns false when `target`
@@ -721,8 +729,8 @@ struct IRLowering {
                                      const OverloadTypeMask *argMasks,
                                      u32 argCount);
   // Intrinsics and constructors take values only.
-  bool ReportPointerArgumentToBuiltin(const FunctionCallData &call,
-                                      const u16 *args, u32 argCount);
+  bool ReportInvalidBuiltinArgument(const FunctionCallData &call,
+                                    const u16 *args, u32 argCount, bool allowArray = false);
   bool ReportStructMethodPointerMismatch(const StructData *structData,
                                          const FunctionCallData &call,
                                          const OverloadTypeMask *argMasks,
@@ -842,9 +850,23 @@ struct IRLowering {
   u16 LowerStoragePointerForAtomic(NodeRef ref);
 
   u16 LowerMemberAccess(NodeRef ref);
+  const EnumData *ResolveEnumQualifier(NodeRef object) const;
 
   u16 LowerFunctionCall(NodeRef ref);
   u16 CopyArgumentValue(u16 source);
+  bool GetArrayValue(u16 reg, StructArrayValueInfo *out) const;
+  const ArenaArray<u32> *ArrayDimensions(u16 reg) const;
+  bool ArrayMatches(u16 source, const StructArrayValueInfo &array,
+                    CoreType type, u32 structHash, u32 length,
+                    const ArenaArray<u32> *dims = nullptr);
+  bool CheckArrayArguments(const FunctionCallData &call, const FunctionDeclData &fn,
+                           const u16 *args, u32 argCount);
+  void StoreArrayValue(NodeRef target, u16 dest, u16 source,
+                       const LocalPlace *field = nullptr);
+  void CopyArrayElements(u16 source, const StructArrayValueInfo &array,
+                         u16 copy, const LocalPlace *destinationField = nullptr);
+  bool ConstructStructWithArrays(u16 dest, const IRProgram::StructTypeInfo &info,
+                                 const u16 *args);
   void RegisterLocalArray(u16 reg, CoreType elementType, u32 structHash,
                           u32 length, u32 nameHash);
   void RecordParameterArrayDimensions(u16 paramReg, const FunctionDeclData &fn,
