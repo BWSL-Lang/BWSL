@@ -59,7 +59,7 @@ calculateVelocity :: (float4 currentPos, float4 previousPos) -> float2 {
 // Shadow Pass - Depth Only
 // ============================================
 pass "ShadowPass" {
-        use resources { viewMatrix, projectionMatrix, previousViewProjMatrix, lightViewProjMatrix, taaJitter, drawMetadata, transformBuffer, cameraPosition, lightDirection, lightColor, lightIntensity, ambientColor, tintColor, albedoTexture, textureSampler }
+    use resources { viewMatrix, projectionMatrix, previousViewProjMatrix, lightViewProjMatrix, taaJitter, drawMetadata, transformBuffer, cameraPosition, lightDirection, lightColor, lightIntensity, ambientColor, tintColor, albedoTexture, textureSampler }
     use attributes { position }
 
     vertex {
@@ -82,7 +82,11 @@ pass "ShadowPass" {
 // Opaque Pass - Rendering
 // ============================================
 pass "OpaquePass" {
-        use resources { viewMatrix, projectionMatrix, previousViewProjMatrix, lightViewProjMatrix, taaJitter, drawMetadata, transformBuffer, cameraPosition, lightDirection, lightColor, lightIntensity, ambientColor, tintColor, albedoTexture, textureSampler }
+    outputs {
+        color: float4
+        velocity: float2
+    }
+    use resources { viewMatrix, projectionMatrix, previousViewProjMatrix, lightViewProjMatrix, taaJitter, drawMetadata, transformBuffer, cameraPosition, lightDirection, lightColor, lightIntensity, ambientColor, tintColor, albedoTexture, textureSampler }
     use attributes { position, normal, texcoord }
 
     vertex {
@@ -103,7 +107,9 @@ pass "OpaquePass" {
 
         // Calculate clip space position
         float4 worldPos4 = float4(output.worldPos, 1.0);
-        output.position = resources.projectionMatrix * resources.viewMatrix * worldPos4;
+        // Keep both velocity inputs in clip space, before applying jitter.
+        output.currentPosition = resources.projectionMatrix * resources.viewMatrix * worldPos4;
+        output.position = output.currentPosition;
 
         // Previous frame position for velocity
         output.previousPosition = resources.previousViewProjMatrix * worldPos4;
@@ -139,7 +145,7 @@ pass "OpaquePass" {
         finalColor = Color::linearToSRGB(finalColor);
 
         output.color = float4(finalColor, albedoSample.a);
-        output.velocity = calculateVelocity(input.position, input.previousPosition);
+        output.velocity = calculateVelocity(input.currentPosition, input.previousPosition);
     }
 }
 

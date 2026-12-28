@@ -12,6 +12,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from engine_shaders import ENGINE_PASSES, engine_stages
 from equivalence_common import compare_bytes, ordered_compute_outputs, raster_textures
 from raster_reference import compare_raster_colors, raster_reference
 
@@ -3551,6 +3552,7 @@ def main() -> int:
     script_dir = Path(__file__).resolve().parent
     root = script_dir.parent
     unsorted_dir = script_dir / "unsorted"
+    engine_dir = script_dir / "from_engine"
     output_dir = script_dir / "output"
     golden_dir = script_dir / "golden"
     modules_dir = root / "modules"
@@ -3618,25 +3620,29 @@ def main() -> int:
     global KNOWN_TEST_STEMS
     KNOWN_TEST_STEMS = {
         path.stem
-        for directory in (unsorted_dir, script_dir / "equivalence")
+        for directory in (unsorted_dir, engine_dir, script_dir / "equivalence")
         if directory.exists()
         for path in directory.glob("*.bwsl")
     }
 
-    unsorted_tests: list[dict] = []
-    unsorted_compile_groups: dict[tuple[str, ...], list[Path]] = {}
+    shader_tests: list[dict] = []
+    compile_groups: dict[tuple[Path, tuple[str, ...]], list[Path]] = {}
     multi_backend_validation = hlsl_validation or glsl_validation or gles_validation
 
-    for test_file in sorted(unsorted_dir.glob("*.bwsl")):
+    # Keep both Particles fixtures independent even if one of them changes.
+    engine_files = [engine_dir / f"{name}.bwsl" for name in ENGINE_PASSES]
+    for test_file in sorted(unsorted_dir.glob("*.bwsl")) + engine_files:
         test_name = test_file.stem
+        is_engine = test_file.parent == engine_dir
+        destination = output_dir / "from_engine" if is_engine else output_dir
 
         if is_module_file(test_file):
             print(f"[{YELLOW}SKIP{NC}] {test_name} (module file)")
             skipped += 1
             continue
 
-        translation_expectations = TRANSLATION_EXPECTATION_TESTS.get(test_name)
-        text_goldens = find_text_golden_files(golden_dir, test_name)
+        translation_expectations = None if is_engine else TRANSLATION_EXPECTATION_TESTS.get(test_name)
+        text_goldens = [] if is_engine else find_text_golden_files(golden_dir, test_name)
         compile_args: list[str] = []
         needs_internals = (
             test_name in INLINE_RETURN_TESTS or
@@ -3653,42 +3659,47 @@ def main() -> int:
             compile_args.append("-all")
         elif metal_validation:
             compile_args.append("-metal")
+        if is_engine:
+            compile_args.extend(["-spv", "-validation", "strict"])
 
         if needs_internals:
             compile_args.append("-internals")
         compile_args.extend(TRANSLATION_EXTRA_ARGS.get(test_name, ()))
 
-        unsorted_tests.append({
+        shader_tests.append({
             "file": test_file,
             "name": test_name,
+            "destination": destination,
             "translation_expectations": translation_expectations,
             "text_goldens": text_goldens,
         })
-        unsorted_compile_groups.setdefault(tuple(compile_args), []).append(test_file)
+        compile_groups.setdefault((destination, tuple(compile_args)), []).append(test_file)
 
-    unsorted_compile_results: dict[Path, CompilerFileResult] = {}
-    if unsorted_compile_groups:
-        total_files = sum(len(files) for files in unsorted_compile_groups.values())
-        print(f"Compiling {total_files} shader test(s) in {len(unsorted_compile_groups)} batch group(s)...")
-        for compile_args, files in unsorted_compile_groups.items():
-            unsorted_compile_results.update(
+    compile_results: dict[Path, CompilerFileResult] = {}
+    if compile_groups:
+        print(f"Compiling {len(shader_tests)} shader test(s) in {len(compile_groups)} batch group(s)...")
+        for (destination, compile_args), files in compile_groups.items():
+            compile_results.update(
                 run_compiler_batch(
                     bwslc,
                     root,
                     files,
-                    output_dir,
+                    destination,
                     modules_dir,
                     compile_args,
                 )
             )
         print()
 
-    for test in unsorted_tests:
+    for test in shader_tests:
         test_file = test["file"]
         test_name = test["name"]
+        destination = test["destination"]
+        is_engine = test_file.parent == engine_dir
+        label = f"from_engine/{test_name}" if is_engine else test_name
         translation_expectations = test["translation_expectations"]
         text_goldens = test["text_goldens"]
-        result = unsorted_compile_results.get(
+        result = compile_results.get(
             path_key(test_file),
             failed_result("missing compiler batch result"),
         )
@@ -3715,17 +3726,25 @@ def main() -> int:
             if not error_text:
                 unsigned_code = result.returncode & 0xFFFFFFFF
                 error_text = f"process exited with code {result.returncode} (0x{unsigned_code:08X})"
-            print(f"[{RED}FAIL{NC}] {test_name}")
+            print(f"[{RED}FAIL{NC}] {label}")
             print(f"       Error: {error_text}")
             failed += 1
             continue
 
+        if is_engine:
+            expected = engine_stages(test_name)
+            actual = {f.stem for f in find_spirv_outputs(destination, test_name)}
+            if actual != expected:
+                print(f"[{RED}FAIL{NC}] {label} stage mismatch: {sorted(expected ^ actual)}")
+                failed += 1
+                continue
+
         if spirv_val:
             spv_val_failed = False
-            for spv_file in find_spirv_outputs(output_dir, test_name):
+            for spv_file in find_spirv_outputs(destination, test_name):
                 ok_sv, msg_sv = validate_spirv(spv_file)
                 if not ok_sv:
-                    print(f"[{RED}FAIL{NC}] {test_name}")
+                    print(f"[{RED}FAIL{NC}] {label}")
                     print(f"       spirv-val {spv_file.name}: {msg_sv}")
                     failed += 1
                     spv_val_failed = True
@@ -3733,7 +3752,7 @@ def main() -> int:
             if spv_val_failed:
                 continue
 
-        print(f"[{GREEN}PASS{NC}] {test_name}")
+        print(f"[{GREEN}PASS{NC}] {label}")
         passed += 1
 
         if test_name in INLINE_RETURN_JUMP_TESTS:
@@ -3938,7 +3957,7 @@ def main() -> int:
                     continue
 
         if metal_validation:
-            for metal_file in find_metal_outputs(output_dir, test_name):
+            for metal_file in find_metal_outputs(destination, test_name):
                 metal_result = run_metal_compile(metal_file, metal_module_cache_dir)
 
                 if metal_result.returncode != 0:
@@ -3952,7 +3971,7 @@ def main() -> int:
                 metal_passed += 1
 
         if hlsl_validation:
-            for hlsl_file in find_backend_outputs(output_dir, test_name, "hlsl"):
+            for hlsl_file in find_backend_outputs(destination, test_name, "hlsl"):
                 hlsl_result = run_hlsl_compile(hlsl_file)
 
                 if hlsl_result.returncode != 0:
@@ -3966,7 +3985,7 @@ def main() -> int:
                 hlsl_passed += 1
 
         if glsl_validation:
-            for glsl_file in find_backend_outputs(output_dir, test_name, "glsl"):
+            for glsl_file in find_backend_outputs(destination, test_name, "glsl"):
                 glsl_result = run_glslang_compile(glsl_file)
 
                 if glsl_result.returncode != 0:
@@ -3980,7 +3999,7 @@ def main() -> int:
                 glsl_passed += 1
 
         if gles_validation:
-            for gles_file in find_backend_outputs(output_dir, test_name, "gles"):
+            for gles_file in find_backend_outputs(destination, test_name, "gles"):
                 gles_result = run_glslang_compile(gles_file)
 
                 if gles_result.returncode != 0:

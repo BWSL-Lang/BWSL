@@ -10,7 +10,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from benchmark_wgsl_render import compile_pipeline, prepare
+from benchmark_wgsl_render import compile_pipeline, prepare, verify_linkage
+from engine_shaders import ENGINE_PASSES, engine_stages
 
 ACCEPTED = {
     "derivative_family": '''pipeline Derivatives {
@@ -70,6 +71,18 @@ def main():
     def check(name, condition):
         records.append({"name": name, "passed": bool(condition)})
         print(f"[{'PASS' if condition else 'FAIL'}] {name}")
+
+    def validate(label, directory, accepted):
+        for tool_name, executable in (("naga", args.naga), ("tint", args.tint)):
+            validated = accepted
+            for shader in directory.glob("*.wgsl"):
+                result = subprocess.run([str(executable.resolve()), "bench", str(shader), "validate", "1", "0"],
+                                        capture_output=True, text=True, cwd=ROOT, timeout=30)
+                if result.returncode:
+                    validated = False
+                    print(shader.name, result.stdout + result.stderr)
+            check(f"{label}/{tool_name}", validated)
+
     artifact_dir = args.output / "pipelines"
     if artifact_dir.exists():
         parser.error(f"Use a new output directory; {artifact_dir} already exists")
@@ -116,15 +129,41 @@ def main():
             print(error)
             accepted = False
         check(f"accept/{name}", accepted)
-        for tool_name, executable in (("naga", args.naga), ("tint", args.tint)):
-            validated = accepted
-            for shader in directory.glob("*.wgsl"):
-                result = subprocess.run([str(executable.resolve()), "bench", str(shader), "validate", "1", "0"],
-                                        capture_output=True, text=True, cwd=ROOT)
-                validated = validated and result.returncode == 0
-                if result.returncode:
-                    print(result.stdout + result.stderr)
-            check(f"accept/{name}/{tool_name}", validated)
+        validate(f"accept/{name}", directory, accepted)
+    for name, passes in ENGINE_PASSES.items():
+        directory = args.output / "from_engine" / name
+        directory.mkdir(parents=True)
+        source = ROOT / "tests/from_engine" / f"{name}.bwsl"
+        result = subprocess.run([str(args.compiler.resolve()), str(source), "-wgsl", "-bindings",
+                                 "-modules", str(ROOT / "modules"), "-errors-json", "-o", str(directory)],
+                                capture_output=True, text=True, cwd=ROOT, timeout=60)
+        expected = engine_stages(name)
+        emitted = {shader.stem for shader in directory.glob("*.wgsl")}
+        accepted = result.returncode == 0 and expected == emitted and not list(directory.glob("*.spv"))
+        if not accepted:
+            print(f"Stage mismatch: {sorted(expected ^ emitted)}", result.stdout + result.stderr)
+        check(f"from_engine/{name}/stages", accepted)
+        if not accepted:
+            continue
+        diagnostics = json.loads(result.stdout)["diagnostics"]
+        check(f"from_engine/{name}/derivatives",
+              not any(d["name"] == "DerivativeInDivergentControlFlow" for d in diagnostics))
+        for render_pass in passes:
+            stem = f"{name}_{render_pass}"
+            if f"{stem}.frag" not in expected:
+                continue
+            try:
+                pair = {}
+                for stage, suffix in (("vertex", "vert"), ("fragment", "frag")):
+                    path = directory / f"{stem}.{suffix}.wgsl.bindings.json"
+                    pair[stage] = {"interface": json.loads(path.read_text())}
+                verify_linkage(pair)
+                linked = True
+            except (OSError, KeyError, ValueError) as error:
+                print(stem, error)
+                linked = False
+            check(f"from_engine/{stem}/linkage", linked)
+        validate(f"from_engine/{name}", directory, accepted)
     for name, (phase, message, source) in REJECTED.items():
         directory = args.output / name
         directory.mkdir()
