@@ -224,7 +224,7 @@ NodeRef Parser::ParsePipeline() {
             varData.constExpr = value;
 
             EvalStateSoA evalState;
-            CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
+            CompileTimeEvaluatorSoA::Init(&evalState, this, ast);
             LiteralValue constValue;
             if (CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, value) &&
                 CompileTimeEvaluatorSoA::EvaluateNode(&evalState, value, &constValue)) {
@@ -1594,7 +1594,7 @@ void Parser::ParsePassBody(NodeRef pass) {
             varData.constExpr = value;
 
             EvalStateSoA evalState;
-            CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
+            CompileTimeEvaluatorSoA::Init(&evalState, this, ast);
             LiteralValue constValue;
             if (CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, value) &&
                 CompileTimeEvaluatorSoA::EvaluateNode(&evalState, value, &constValue)) {

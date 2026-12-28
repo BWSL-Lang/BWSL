@@ -327,7 +327,7 @@ NodeRef Parser::ParseStatement() {
 
             LiteralValue constValue;
             if (constType.coreType != CoreType::INVALID &&
-                EvaluateNodeWithEvalBindings(value, &constValue) &&
+                EvaluateConstantExpression(value, &constValue) &&
                 CoerceLiteralToType(varData.typeInfo, &constValue)) {
                 varData.isEval = true;
                 varData.hasEvalValue = true;

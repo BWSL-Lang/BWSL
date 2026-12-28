@@ -105,7 +105,6 @@ struct CompilationContext {
     BWSL_Arena arena;
     AST ast;                    // New SoA AST structure
     NodeRef root;               // Root node reference (usually pipeline)
-    EvalCache evalCache;
     DiagnosticStream diagnostics;
     DiagnosticStream* diagnosticSink;
 
@@ -120,7 +119,6 @@ struct CompilationContext {
         arena.Initialize(memory, firstBlock);
         arena.EnableGrowth(DEFAULT_ARENA_SIZE, arenaLimit);
         ast.Init(&arena, estimatedNodes);
-        evalCache.Init();
         diagnostics.Init(&arena);
         // g_customTypes is a static global that stores raw pointers into the
         // previous compilation's arena. Without this reset, a second
@@ -275,8 +273,8 @@ struct Parser {
         has3TokenLookahead = false;
         resourceTypeSites.clear();
         recoveredKeywordNames.clear();
-        evalBindings.clear();
-        evalBindingScopeStarts.clear();
+        cloneBudget = MAX_CLONE_NODES;
+        cloneDepth = 0;
         activeVariantBindings.clear();
         allowBareVariantLookup = false;
         SymbolTable::Init(&symbolTable, arena);
@@ -577,38 +575,18 @@ private:
     };
     NodeRef BindSpecializationCall(NodeRef expr, NodeRef pipeline, const PassData* pass,
                                    CoreType resultType, std::vector<LiteralValue>& values);
-    struct EvalBinding {
-        u32 nameHash;
-        bool isShadow;
-        LiteralValue value;
-    };
     struct SubmoduleDeclRecord {
         ArenaString name;
         ArenaString parent;
     };
-    std::vector<EvalBinding> evalBindings;
-    std::vector<u32> evalBindingScopeStarts;
     ArenaArray<SubmoduleDeclRecord> submoduleDecls;
     u32 submoduleParentFilterHash = 0;
     std::unordered_set<u32> scannedSubmoduleParents;
     std::unordered_set<std::string> parsedSubmoduleFiles;
 
-    // Global budget for eval-statement expansion. Nested eval loops
-    // multiply combinatorially (outer N * inner M body expansions), and
-    // each expansion clones AST nodes into the arena. Without a total
-    // cap, a pathological input like `eval { foreach 0..1000 foreach
-    // 0..100 ... }` exhausts the arena and the next AST allocation
-    // returns nullptr, crashing the compiler at memmove. The per-loop
-    // MAX_EVAL_ITERATIONS check only bounds a single loop.
-    static constexpr u32 MAX_EVAL_EXPANSIONS = 100000;
-    u32 evalExpansionBudget = MAX_EVAL_EXPANSIONS;
-
-    // Recursion-depth guard for CloneNodeWithParams. Pathological inputs
-    // can produce deeply nested ternary / binary expression trees
-    // (`a?b?c?...:x:y:z` of arbitrary depth). Cloning recurses on every
-    // child, so a 10k-deep tree costs 10k stack frames *and* arena
-    // allocations; the latter runs out before the former and crashes
-    // inside an unchecked memcpy in MakeTernaryExpr / MakeBinaryOp.
+    // Per-compilation bounds for specialization and pass-block cloning.
+    static constexpr u32 MAX_CLONE_NODES = 100000;
+    u32 cloneBudget = MAX_CLONE_NODES;
     static constexpr u32 MAX_CLONE_DEPTH = 2048;
     u32 cloneDepth = 0;
     struct ActiveVariantBinding {
@@ -638,21 +616,10 @@ private:
     bool passBlockRemapActive = false;
     bool remapBareVariants = false;
 
-    void PushEvalBindingScope();
-    void PopEvalBindingScope();
-    void AddEvalBinding(u32 nameHash, const LiteralValue& value);
-    void AddEvalShadow(u32 nameHash);
-    bool LookupEvalBinding(u32 nameHash, LiteralValue* outValue) const;
-    void UpdateEvalBinding(u32 nameHash, const LiteralValue& value);
-    void BuildVisibleEvalSubstitutions(std::vector<ParamSubstitution>& outSubs) const;
-    bool EvaluateNodeWithEvalBindings(NodeRef node, LiteralValue* outValue);
+    bool EvaluateConstantExpression(NodeRef node, LiteralValue* outValue);
     bool CoerceLiteralToType(const TypeInfo& typeInfo, LiteralValue* value) const;
     bool ConvertLiteralToBool(const LiteralValue& value, bool* outBool) const;
     NodeRef MakeLiteralNodeFromValue(const LiteralValue& value, u32 line, u32 col);
-    bool BindCompileTimeVariable(NodeRef varDecl);
-    bool ExecuteCompileTimeAssignment(NodeRef assignment);
-    bool ExpandEvalStatement(NodeRef stmt, BlockData& outBlock);
-    bool ExpandEvalStatementsFromBlock(NodeRef blockNode, BlockData& outBlock);
 
     NodeRef CloneShaderStageWithParams(NodeRef stageNode, const ParamSubstitution* subs, u32 subCount);
     NodeRef ClonePassWithParamsAndRemap(NodeRef passRef, const ParamSubstitution* subs, u32 subCount,

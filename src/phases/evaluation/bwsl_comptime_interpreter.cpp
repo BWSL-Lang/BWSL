@@ -316,8 +316,7 @@ static bool EvalUpdateHook(void* user, u32 nameHash, const LiteralValue& value) 
 static bool EvalExpression(ComptimeState* state, NodeRef expr, LiteralValue* outValue,
                            bool includeStageInputs = true) {
     EvalStateSoA evalState;
-    CompileTimeEvaluatorSoA::Init(&evalState, state->parser, state->ast,
-                                  &state->context->evalCache, state->arena);
+    CompileTimeEvaluatorSoA::Init(&evalState, state->parser, state->ast);
     evalState.comptimeUser = state;
     evalState.lookupComptimeBinding = includeStageInputs ? EvalLookupHook<true> : EvalLookupHook<false>;
     evalState.updateComptimeBinding = EvalUpdateHook;

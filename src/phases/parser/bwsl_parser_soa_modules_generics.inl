@@ -219,8 +219,7 @@ void Parser::ParseModuleBody(NodeRef module, const ArenaString& moduleNameArena,
                 if (!constDecl.IsValid()) continue;
                 const VariableDeclData& decl = ast->GetVariableDecl(constDecl);
                 EvalStateSoA arrayEvalState;
-                CompileTimeEvaluatorSoA::Init(&arrayEvalState, this, ast,
-                                              &context->evalCache, ast->arena);
+                CompileTimeEvaluatorSoA::Init(&arrayEvalState, this, ast);
                 const BlockData& elements = ast->GetBlock(decl.initializer);
                 bool allConstant = true;
                 for (u32 i = 0; i < elements.statements.count; ++i) {
@@ -295,7 +294,7 @@ void Parser::ParseModuleBody(NodeRef module, const ArenaString& moduleNameArena,
             // Fold the initializer now: uses are replaced by the folded value
             // while parsing, so the declaration itself is never lowered.
             EvalStateSoA evalState;
-            CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
+            CompileTimeEvaluatorSoA::Init(&evalState, this, ast);
             // LiteralValue holds at most four components, so matrices (and
             // 64-bit vectors) can't be folded yet.
             TypeInfo constTypeInfo = GetTypeInfoFromToken(constType);
