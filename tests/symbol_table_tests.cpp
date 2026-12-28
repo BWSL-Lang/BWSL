@@ -206,10 +206,43 @@ static void TestModuleLocalsShadowMembers() {
     assert(lookup() == member);
 }
 
+static void TestSwizzleNames() {
+    u8 lanes[4] = {};
+    u32 count = 0;
+    // Two members assigned the same initial bucket must still decode by
+    // their own spelling. Use the interner's explicit test input.
+    const u32 bucket = Utils::HashStr("bgra");
+    const u32 other = ReverseLookup::InternWithHash(bucket, "name", 4);
+    const u32 swizzle = ReverseLookup::InternWithHash(bucket, "bgra", 4);
+    assert(other != swizzle);
+    assert(!Utils::DecodeSwizzleByHash(other, 4, lanes, &count));
+    assert(Utils::DecodeSwizzleByHash(swizzle, 4, lanes, &count));
+    assert(count == 4 && lanes[0] == 2 && lanes[1] == 1 && lanes[2] == 0 && lanes[3] == 3);
+
+    for (const char* alphabet : {"xyzw", "rgba"}) {
+        for (u16 n = 1; n <= 4; ++n) {
+            for (u32 bits = 0; bits < (1u << (n * 2)); ++bits) {
+                char text[4] = {};
+                for (u16 i = 0; i < n; ++i) text[i] = alphabet[(bits >> (2 * i)) & 3];
+                const u32 id = ReverseLookup::Intern(text, n);
+                for (u16 hint : {u16(0), n}) {
+                    assert(Utils::DecodeSwizzleByHash(id, hint, lanes, &count));
+                    assert(count == n);
+                    for (u16 i = 0; i < n; ++i) assert(lanes[i] == ((bits >> (2 * i)) & 3));
+                }
+            }
+        }
+    }
+    for (const char* bad : {"", "xg", "ax", "xY", "xyzwx", "abc", "position"})
+        assert(!Utils::DecodeSwizzleByHash(ReverseLookup::Intern(bad), 0, lanes, &count));
+    assert(!Utils::DecodeSwizzleByHash(ReverseLookup::Intern("xyz"), 2, lanes, &count));
+}
+
 int main() {
     TestCollisionsAndScopeGrowth();
     TestOverloadsAndResources();
     TestModuleLocalsShadowMembers();
     TestMixedOperationsAgainstLinearLookup();
+    TestSwizzleNames();
     std::printf("Symbol table: collisions, growth, scopes, namespaces, overloads, resources, and differential checks PASS (Symbol: %zu bytes)\n", sizeof(Symbol));
 }

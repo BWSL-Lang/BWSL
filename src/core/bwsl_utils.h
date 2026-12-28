@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <algorithm>
 #include <array>
@@ -112,49 +113,6 @@ namespace BWSL{
                 h *= 0xc2b2ae35; // https://en.wikipedia.org/wiki/MurmurHash
                 h ^= h >> 16;
                 return h;
-            }
-
-            // Decodes a swizzle member name (1-4 of xyzw or rgba) from its
-            // hash into component indices. lengthHint, when 1-4, limits the
-            // search to names of that length.
-            inline bool DecodeSwizzleByHash(u32 nameHash, u16 lengthHint, u8 outIndices[4],
-                                            u32* outLength) {
-                const char xyzw[] = {'x', 'y', 'z', 'w'};
-                const char rgba[] = {'r', 'g', 'b', 'a'};
-                const char* sets[] = {xyzw, rgba};
-
-                u32 minLen = 1;
-                u32 maxLen = 4;
-                if (lengthHint >= 1 && lengthHint <= 4) {
-                    minLen = lengthHint;
-                    maxLen = lengthHint;
-                }
-
-                for (u32 setIdx = 0; setIdx < 2; setIdx++) {
-                    const char* chars = sets[setIdx];
-                    for (u32 len = minLen; len <= maxLen; len++) {
-                        u32 combinations = 1u << (len * 2); // 4^len
-                        for (u32 n = 0; n < combinations; n++) {
-                            char candidate[4] = {};
-                            u8 indices[4] = {};
-                            for (u32 i = 0; i < len; i++) {
-                                u32 shift = (len - 1 - i) * 2;
-                                u8 idx = static_cast<u8>((n >> shift) & 0x3);
-                                candidate[i] = chars[idx];
-                                indices[i] = idx;
-                            }
-                            if (HashStr(candidate, static_cast<u16>(len)) == nameHash) {
-                                for (u32 i = 0; i < len; i++) {
-                                    outIndices[i] = indices[i];
-                                }
-                                *outLength = len;
-                                return true;
-                            }
-                        }
-                    }
-                }
-
-                return false;
             }
 
             // Legacy: slow O(n) line/col calculation - prefer LineTable::Get()
@@ -465,22 +423,43 @@ namespace BWSL{
         InternWithHash(hash, str, length);
     }
 
-    inline std::string GetString(u32 hash) {
-        if (const char* builtin = FindBuiltinString(hash)) return builtin;
+    // The returned view borrows the interned spelling. A missing id has
+    // a null view, distinct from a registered empty string.
+    inline std::string_view FindString(u32 id) {
+        if (const char* builtin = FindBuiltinString(id)) return builtin;
+        const auto& names = GetDynamicTable();
+        auto it = names.find(id);
+        return it == names.end() ? std::string_view{} : std::string_view(it->second);
+    }
 
-        // Check dynamic table
-        auto& dynTable = GetDynamicTable();
-        auto it = dynTable.find(hash);
-        if (it != dynTable.end()) {
-            return it->second;
-        }
+    inline std::string GetString(u32 hash) {
+        if (auto name = FindString(hash); name.data()) return std::string(name);
 
         // Fallback for unknown hashes (shouldn't happen often)
         char buf[32];
         snprintf(buf, sizeof(buf), "<hash:0x%08X>", hash);
         return buf;
     }
-}
+    } // namespace ReverseLookup
 
-
+    namespace Utils {
+        // nameHash is an interned id. It may have been reassigned when
+        // two spellings shared the same initial hash. Decode the spelling
+        // directly, including for members whose source offset is unavailable.
+        inline bool DecodeSwizzleByHash(u32 nameHash, u16 lengthHint, u8 outIndices[4],
+                                        u32* outLength) {
+            const auto name = ReverseLookup::FindString(nameHash);
+            if (name.empty() || name.size() > 4 || (lengthHint && name.size() != lengthHint))
+                return false;
+            constexpr std::string_view xyzw = "xyzw", rgba = "rgba";
+            const auto set = xyzw.find(name.front()) != std::string_view::npos ? xyzw : rgba;
+            for (size_t i = 0; i < name.size(); ++i) {
+                const auto lane = set.find(name[i]);
+                if (lane == std::string_view::npos) return false;
+                outIndices[i] = static_cast<u8>(lane);
+            }
+            *outLength = static_cast<u32>(name.size());
+            return true;
+        }
+    }
 } // End of Namespace BWSL
