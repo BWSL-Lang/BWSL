@@ -123,7 +123,7 @@ inline void IRLowering::LowerStatementsWithExitGuard(const BlockData &block, u32
 }
 
 inline void IRLowering::LowerBreak(NodeRef ref) {
-  if (loopDepth == callerLoopDepth || loopStackDepth == 0) {
+  if (loopExitStarts.count == callerLoopDepth) {
     if (!currentSwitchArm) {
       ReportErrorAt(ref, "Error: 'break' outside of a loop or switch\n");
     } else if (currentSwitchArm->exitFlag != IR::UnusedOperand) {
@@ -136,17 +136,13 @@ inline void IRLowering::LowerBreak(NodeRef ref) {
     pointerEvents.Push(pool, {PointerEvent::BREAK, false, 0, 0, 0, NodeRef::Null()});
   u32 jumpIdx = builder.currentInstruction;
   builder.EmitInstruction(OP_JUMP, 0, 0);
-  // Record this break for patching when loop ends
-  u32 depth = loopStackDepth - 1;
-  if (pendingBreakCounts[depth] < MAX_BREAKS_PER_LOOP) {
-    pendingBreaks[depth][pendingBreakCounts[depth]++] = jumpIdx;
-  }
+  loopExits.Push(pool, {jumpIdx, false});
 }
 
 inline void IRLowering::LowerSkip(NodeRef ref) {
   // Emit jump to continue target (will be patched when continue target is
   // known)
-  if (loopDepth == callerLoopDepth || loopStackDepth == 0) {
+  if (loopExitStarts.count == callerLoopDepth) {
     ReportErrorAt(ref, "Error: 'skip' outside of a loop\n");
     return;
   }
@@ -154,11 +150,7 @@ inline void IRLowering::LowerSkip(NodeRef ref) {
     pointerEvents.Push(pool, {PointerEvent::SKIP, false, 0, 0, 0, NodeRef::Null()});
   u32 jumpIdx = builder.currentInstruction;
   builder.EmitInstruction(OP_JUMP, 0, 0);
-  // Record this skip for patching when continue target is known
-  u32 depth = loopStackDepth - 1;
-  if (pendingSkipCounts[depth] < MAX_BREAKS_PER_LOOP) {
-    pendingSkips[depth][pendingSkipCounts[depth]++] = jumpIdx;
-  }
+  loopExits.Push(pool, {jumpIdx, true});
 }
 
 inline void IRLowering::LowerDiscard() {
@@ -169,27 +161,17 @@ inline void IRLowering::LowerDiscard() {
 }
 
 inline void IRLowering::PushLoopContext() {
-  if (loopStackDepth < MAX_LOOP_NESTING) {
-    pendingBreakCounts[loopStackDepth] = 0;
-    pendingSkipCounts[loopStackDepth] = 0;
-    loopStackDepth++;
-  }
+  loopExitStarts.Push(pool, loopExits.count);
 }
 
 inline void IRLowering::PopLoopContext(u32 continueTarget, u32 breakTarget) {
-  if (loopStackDepth == 0)
-    return;
-  loopStackDepth--;
-
-  // Patch all pending skip jumps to continue target
-  for (u32 i = 0; i < pendingSkipCounts[loopStackDepth]; i++) {
-    program.metadata[pendingSkips[loopStackDepth][i]] = continueTarget;
+  const u32 start = loopExitStarts.Back();
+  loopExitStarts.Pop();
+  for (u32 i = start; i < loopExits.count; i++) {
+    const LoopExit &exit = loopExits[i];
+    program.metadata[exit.instruction] = exit.isSkip ? continueTarget : breakTarget;
   }
-
-  // Patch all pending break jumps to break target (loop end)
-  for (u32 i = 0; i < pendingBreakCounts[loopStackDepth]; i++) {
-    program.metadata[pendingBreaks[loopStackDepth][i]] = breakTarget;
-  }
+  loopExits.count = start;
 }
 
 inline void IRLowering::LowerForCStyle(NodeRef ref) {
@@ -642,7 +624,7 @@ inline void IRLowering::LowerLoop(NodeRef ref) {
 
 inline void IRLowering::LowerSwitchArm(NodeRef body) {
   if (body.IsNull()) return;
-  if (loopDepth > callerLoopDepth) {
+  if (loopExitStarts.count > callerLoopDepth) {
     // Inside a loop both break and skip refer to that loop.
     LowerStatement(body);
     return;
