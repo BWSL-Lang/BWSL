@@ -1086,16 +1086,7 @@ static void RewriteWithRanges(ConstantPropagationData* data, u32 inst, u32 block
             if (GetScalarType(type) != CoreType::INT) return;
             u16 zero = InternConstant(data->builder, CoreType::INT, 0);
             if (zero == 0xFFFF || !AllAtMost(data, zero, a, count, block)) return;
-            // A power-of-two divisor leaves the low bits, or shifts them out.
-            ConstantValue divisor = GetKnownValue(data, b);
-            bool known = count == 1 && divisor.state == ValueState::CONSTANT && divisor.type == CoreType::INT;
-            s32 d = known ? static_cast<s32>(divisor.bits[0]) : 0;
-            if (d > 1 && (d & (d - 1)) == 0) {
-                u32 shift = 0;
-                while ((1 << shift) != d) shift++;
-                u16 operand = InternConstant(data->builder, CoreType::INT, op == IR::OP_IMOD ? static_cast<u32>(d - 1) : shift);
-                if (operand != 0xFFFF && RewriteAs(data, inst, op == IR::OP_IMOD ? IR::OP_AND : IR::OP_ASR, a, operand)) return;
-            }
+            if (RewritePowerOfTwoDivision(data, inst)) return;
             if (op == IR::OP_IMOD && AllAtMost(data, zero, b, count, block)) ir->flags[inst] |= IR::FLAG_NON_NEGATIVE_OPERANDS;
             return;
         }
