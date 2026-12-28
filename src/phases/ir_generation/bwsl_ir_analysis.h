@@ -2,10 +2,75 @@
 
 #include "core/bwsl_defs.h"
 #include "bwsl_ir_gen.h"
+#include "phases/control_flow/bwsl_cfg.h"
 #include "core/bwsl_utils.h"  // For Utils::HashStr
 #include <bit>
 
 namespace BWSL {
+
+namespace IR {
+
+// A complete fill can become a declaration initializer only if it is the
+// sole write and every read goes through it. In particular, a conditional
+// fill must stay inside its branch if the array is read after the merge.
+// Walk the IR once for all arrays. Each entry is first store + 1, or zero.
+inline void FindHoistableArrayFills(const IRProgram* ir, const CFG* cfg, u32* fills) {
+    constexpr u32 rejected = 0xFFFFFFFFu;
+    std::fill_n(fills, ir->localArrayCount, 0u);
+    const auto dominates = [&](u32 fill, u32 load) {
+        if (!cfg || cfg->blockCount <= 1) return true; // Already seen in instruction order.
+        if (!cfg->instToBlock) return false;
+        const u32 start = cfg->instToBlock[fill];
+        u32 block = cfg->instToBlock[load];
+        if (block == start) return true;
+        if (!cfg->dominatorsComputed || !cfg->immediateDominators) return false;
+        while (block < cfg->blockCount && block != cfg->entryBlock) {
+            const u32 parent = cfg->immediateDominators[block];
+            if (parent == block) break;
+            if (parent == start) return true;
+            block = parent;
+        }
+        return false;
+    };
+    for (u32 i = 0; i < ir->instructionCount; ++i) {
+        switch (ir->opcodes[i]) {
+            // These have a dummy destination, which can coincide with register 0.
+            case OP_STORE_OUTPUT: case OP_STORE_BUFFER: case OP_STORE_SHARED:
+            case OP_IMG_STORE: case OP_LOCAL_STORE: case OP_JUMP:
+            case OP_BRANCH: case OP_RET: case OP_SWITCH: case OP_NOP:
+            case OP_BARRIER: case OP_MEM_FENCE: case OP_DISCARD:
+                continue;
+            case OP_ARRAY_LOAD: {
+                const u32 array = LocalArrayIndex(ir, ir->GetOperand(i, 0));
+                if (array < ir->localArrayCount) {
+                    const u32 fill = fills[array];
+                    if (!fill || fill == rejected || !dominates(fill - 1, i)) fills[array] = rejected;
+                }
+                break;
+            }
+            case OP_LOCAL_VAR_PTR: case OP_LOCAL_FIELD_PTR: case OP_LOCAL_INDEX_PTR:
+            case OP_STORAGE_INDEX: { // A pointer can read or change the array indirectly.
+                const u32 array = LocalArrayIndex(ir, ir->GetOperand(i, 0));
+                if (array < ir->localArrayCount) fills[array] = rejected;
+                break;
+            }
+            default:
+                break;
+        }
+        const u16 dest = ir->destinations[i];
+        const u32 array = LocalArrayIndex(ir, dest);
+        if (array == ir->localArrayCount) continue;
+        const u32 count = fills[array] == 0 && dest == ir->localArrayRegisters[array]
+            ? GetArrayFillLength(ir, i, ir->instructionCount) : 0;
+        fills[array] = count ? i + 1 : rejected;
+        if (count) i += count - 1;
+    }
+    for (u32 array = 0; array < ir->localArrayCount; ++array) {
+        if (fills[array] == rejected) fills[array] = 0;
+    }
+}
+
+} // namespace IR
 
 // IR Analysis results - populated by scanning the IR to determine
 // what capabilities, inputs, outputs, and resources are actually used.

@@ -750,6 +750,7 @@ TRANSLATION_EXTRA_ARGS = {
     "wgsl_derivative_uniformity": ("-wgsl",),
     "wgsl_derivative_uniform_flow": ("-wgsl",),
     "wgsl_reserved_field_names": ("-wgsl",),
+    "wgsl_array_fills": ("-wgsl",),
     "phi_variables": ("--optimizations", "phi-variables"),
     "phi_variables_output_store": ("--optimizations", "phi-variables"),
     "branch_hints_unenforced": ("--optimizations", "no-enforce-branch-hints"),
@@ -910,6 +911,22 @@ TRANSLATION_EXPECTATION_TESTS = {
         "frag": {
             "wgsl_contains": ["f16_: f32,", ".f16_", "f17: f32,", "f32_: f32,", ".f32_", "f64_: f32,", ".f64_"],
             "wgsl_not_contains": ["f16:", ".f16;", ".f16 ", ".f16,", "f32:", "f64:"],
+        },
+    },
+    # Issue #260: constant tables are initialized where declared; arrays also
+    # written later, or with runtime values, are assigned at once in place.
+    "wgsl_array_fills": {
+        "frag": {
+            "wgsl_contains": [
+                "var v0: array<f32, 4> = array<f32, 4>((54.0f), (53.0f), (56.0f), (60.0f));",
+                "= array<vec2<f32>, 3>(vec2<f32>((1.0f), (2.0f)), vec2<f32>((3.0f), (4.0f)), vec2<f32>((5.0f), (6.0f)));",
+                "= array<i32, 3>((7i), (8i), (9i));",
+                "            v3 = array<f32, 3>((10.0f), (11.0f), (12.0f));",
+                "    v4 = array<f32, 2>(bwsl_varying_0.y, (13.0f));",
+                "[(0i)] = (14.0f);",
+                "[(2i)] = (15.0f);",
+            ],
+            "wgsl_not_contains": ["[0u] = ", "[1u] = "],
         },
     },
     # Issue #204: texture_size has one component per native dimension.

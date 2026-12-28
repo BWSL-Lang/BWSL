@@ -706,6 +706,39 @@ inline bool IsBranchOp(OpCode op) {
     return op >= OP_JUMP && op <= OP_SWITCH;
 }
 
+// Invalid storage, non-array operands and non-local arrays have no index.
+inline u32 LocalArrayIndex(const IRProgram* ir, u16 reg) {
+    if (!IsRegister(reg) || reg >= ir->registerCount || !ir->registerStorageInfo)
+        return ir->localArrayCount;
+    const u32 storage = ir->registerStorageInfo[reg];
+    const u32 index = storage >> IRProgram::STORAGE_BINDING_SHIFT;
+    return (storage & IRProgram::STORAGE_IS_LOCAL_ARRAY) && index < ir->localArrayCount
+        ? index : ir->localArrayCount;
+}
+
+// Length of the complete, ordered fill of a local array starting at `first`
+// (stores to elements 0..n-1 of one array, in order, before `end`), or 0.
+// The stores are adjacent, so their values were all computed before the first.
+inline u32 GetArrayFillLength(const IRProgram* ir, u32 first, u32 end) {
+    if (first >= end || end > ir->instructionCount || ir->opcodes[first] != OP_ARRAY_STORE)
+        return 0;
+    const u16 base = ir->destinations[first];
+    const u32 array = LocalArrayIndex(ir, base);
+    if (array >= ir->localArrayCount) return 0;
+    const u32 count = ir->localArraySizes[array];
+    if (!count || count > end - first) return 0;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 inst = first + i;
+        if (ir->opcodes[inst] != OP_ARRAY_STORE || ir->destinations[inst] != base) return 0;
+        const u16 index = ir->GetOperand(inst, 0);
+        const u16 value = ir->GetOperand(inst, 1);
+        if (!IsUintConstant(index) || UintConstantIndex(index) >= ir->uintCount ||
+            ir->uintConstants[UintConstantIndex(index)] != i ||
+            value == InvalidOperand || value == UnusedOperand) return 0;
+    }
+    return count;
+}
+
 // True block terminators (end basic blocks in CFG)
 inline bool IsTerminator(OpCode op) {
     return op == OP_JUMP || op == OP_BRANCH || op == OP_RET || op == OP_SWITCH || op == OP_DISCARD;

@@ -364,7 +364,7 @@ what is known to help or hurt on that vendor; today they equal `default`.
 | `common-subexpressions` | A value computed again is reused |
 | `select-ternaries` | A cheap, side-effect-free `?:` evaluates both arms and selects |
 | `speculate-logical-ops` | A cheap, side-effect-free right operand of `&&`/`\|\|` is evaluated without a branch |
-| `array-fill-stores` | SPIR-V: an array filled element by element, in order, is stored at once |
+| `array-fill-stores` | SPIR-V and WGSL: an array filled element by element, in order, is stored at once. WGSL: one filled once with constants gets them in its declaration |
 | `gles-const-tables` | `-gles-direct`: an array filled once with constants gets them in its declaration |
 | `enforce-branch-hints` | `@branch if`: `&&`/`\|\|` inside branch on every operand, and values merged after it stay in memory, so drivers that ignore the branch hint (AMD's) keep the branch |
 | `split-structs` | A local struct variable becomes one variable per field, so fields fold, merge and get removed like other variables. New: in no group yet |
