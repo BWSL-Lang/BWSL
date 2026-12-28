@@ -1073,19 +1073,17 @@ void GLESBuilder::EmitUndefDeclarations() {
 // Emit PHI assignments when transitioning from one block to another
 // PHI nodes in toBlock that have values from fromBlock need assignments
 void GLESBuilder::EmitPhiAssignments(u32 fromBlock, u32 toBlock) {
-    if (!ir->phiCount || !ir->phiBlockIndices) return;
+    const auto phis = ir->PhisForBlock(toBlock);
     // Phi assignments are parallel copies: save every source before overwriting
     // any phi destination (for example, swapping two variables in a loop).
-    for (u32 phi = 0; phi < ir->phiCount; ++phi) {
-        if (ir->phiBlockIndices[phi] != toBlock) continue;
+    for (u32 phi : phis) {
         for (u32 i = 0; i < ir->GetPhiOperandCount(phi); ++i) {
             if (ir->GetPhiOperandBlock(phi, i) != fromBlock) continue;
             out.NL(indent); EmitRegisterType(ir->phiResultRegs[phi]); out.Lit(" bwsl_phi"); out.Uint(phi);
             out.Lit(" = "); EmitExpr(ir->GetPhiOperandValue(phi, i)); out.Chr(';');
         }
     }
-    for (u32 phi = 0; phi < ir->phiCount; ++phi) {
-        if (ir->phiBlockIndices[phi] != toBlock) continue;
+    for (u32 phi : phis) {
         for (u32 i = 0; i < ir->GetPhiOperandCount(phi); ++i) {
             if (ir->GetPhiOperandBlock(phi, i) != fromBlock) continue;
             out.NL(indent); EmitReg(ir->phiResultRegs[phi]); out.Lit(" = bwsl_phi"); out.Uint(phi); out.Chr(';');

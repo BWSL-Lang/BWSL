@@ -480,6 +480,48 @@ static void TestConditionalContinuingExit() {
     }
 }
 
+// Placement appends phis per variable. A block's phis need not be adjacent.
+static void TestPhiBlockIndexSurvivesCompaction() {
+    IR::IRProgram ir{};
+    assert(ir.PhisForBlock(0).empty());
+    u32 offsets[5], ids[5];
+    u32 blocks[] = {3, 0, 3, 1, 0};
+    u16 results[] = {10, 11, 12, 13, 14};
+    u16 types[] = {1, 2, 3, 4, 5};
+    u16 variables[] = {6, 7, 8, 9, 10};
+    u32 inputs[] = {0, 2, 3, 5, 6, 7};
+    u32 sources[] = {0, 1, 1, 0, 1, 3, 1};
+    u16 values[] = {100, 101, 102, 103, 104, 105, 106};
+    ir.phiBlockCount = 4;
+    ir.blockPhiOffsets = offsets;
+    ir.blockPhis = ids;
+    ir.phiCount = 5;
+    ir.phiBlockIndices = blocks;
+    ir.phiResultRegs = results;
+    ir.phiTypes = types;
+    ir.phiVariables = variables;
+    ir.phiOperandOffsets = inputs;
+    ir.phiOperandBlocks = sources;
+    ir.phiOperandValues = values;
+    ir.RebuildPhiIndex();
+    assert(ir.PhisForBlock(0).size() == 2 && ir.PhisForBlock(0)[1] == 4);
+    assert(ir.PhisForBlock(2).empty() && ir.PhisForBlock(NO_BLOCK).empty());
+    assert(ir.PhisForBlock(3).size() == 2 && ir.PhisForBlock(3)[0] == 0);
+
+    ir.CompactPhis([](u32 p) { return p == 0 || p == 2 || p == 4; });
+    assert(ir.phiCount == 3 && inputs[3] == 5);
+    assert(ir.PhisForBlock(0).size() == 1 && ir.PhisForBlock(0)[0] == 2);
+    assert(ir.PhisForBlock(1).empty() && ir.PhisForBlock(3)[1] == 1);
+    assert(results[1] == 12 && types[1] == 3 && variables[1] == 8);
+    assert(ir.GetPhiOperandCount(1) == 2 && ir.GetPhiOperandValue(1, 0) == 103);
+    assert(ir.GetPhiOperandBlock(1, 0) == 0 && ir.GetPhiOperandValue(2, 0) == 106);
+
+    ir.CompactPhis([](u32 p) { return p != 0; });
+    assert(ir.phiCount == 2 && ir.PhisForBlock(3)[0] == 0 && ir.PhisForBlock(0)[0] == 1);
+    ir.CompactPhis([](u32) { return false; });
+    assert(ir.phiCount == 0 && inputs[0] == 0 && ir.PhisForBlock(3).empty());
+}
+
 int main() {
     TestDenseValuesAndSparseBindings();
     TestVectorStride();
@@ -488,6 +530,7 @@ int main() {
     TestSpareRegisterCapacity();
     TestBoundedExpressionDepth();
     TestSSAInitializesNewMetadata();
+    TestPhiBlockIndexSurvivesCompaction();
     TestGraphicsInterfaces();
     TestInvalidGraphicsInterfaces();
     TestTextureArrayElements();

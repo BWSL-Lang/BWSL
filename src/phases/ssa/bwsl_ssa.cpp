@@ -495,6 +495,9 @@ void SSAConstructor::Rename() {
     
     if (phiCount > 0) {
         ir->phiBlockIndices = (u32*)arena->Allocate(phiCount * sizeof(u32), 64);
+        ir->phiBlockCount = cfg->blockCount;
+        ir->blockPhiOffsets = (u32*)arena->Allocate((cfg->blockCount + 1) * sizeof(u32), 64);
+        ir->blockPhis = (u32*)arena->Allocate(phiCount * sizeof(u32), 64);
         ir->phiResultRegs = (u16*)arena->Allocate(phiCount * sizeof(u16), 64);
         ir->phiTypes = (u16*)arena->Allocate(phiCount * sizeof(u16), 64);
         ir->phiVariables = (u16*)arena->Allocate(phiCount * sizeof(u16), 64);
@@ -503,26 +506,6 @@ void SSAConstructor::Rename() {
         if (totalPhiOperands > 0) {
             ir->phiOperandValues = (u16*)arena->Allocate(totalPhiOperands * sizeof(u16), 64);
             ir->phiOperandBlocks = (u32*)arena->Allocate(totalPhiOperands * sizeof(u32), 64);
-        }
-    }
-    
-    // Build block -> PHI mapping for fast lookup during rename
-    u32* blockFirstPhi = (u32*)arena->Allocate(cfg->blockCount * sizeof(u32), 64);
-    u32* blockPhiCount = (u32*)arena->Allocate(cfg->blockCount * sizeof(u32), 64);
-    memset(blockFirstPhi, 0xFF, cfg->blockCount * sizeof(u32));
-    memset(blockPhiCount, 0, cfg->blockCount * sizeof(u32));
-    
-    // First pass: count PHIs per block
-    for (u32 p = 0; p < phiCount; p++) {
-        blockPhiCount[phiBlocks[p]]++;
-    }
-    
-    // Compute first PHI index per block
-    u32 currentPhi = 0;
-    for (u32 b = 0; b < cfg->blockCount; b++) {
-        if (blockPhiCount[b] > 0) {
-            blockFirstPhi[b] = currentPhi;
-            currentPhi += blockPhiCount[b];
         }
     }
     
@@ -546,6 +529,7 @@ void SSAConstructor::Rename() {
     }
     if (phiCount > 0) {
         ir->phiOperandOffsets[phiCount] = phiOpIdx;
+        ir->RebuildPhiIndex();
     }
     
     // Track which blocks got visited by the dominator-tree rename.
@@ -567,7 +551,7 @@ void SSAConstructor::Rename() {
     renameVisitedCapacity = cfg->blockCount;
 
     // Traverse dominator tree starting from entry, renaming variables
-    RenameBlock(cfg->entryBlock, state, blockFirstPhi, blockPhiCount);
+    RenameBlock(cfg->entryBlock, state);
 
     renameVisited = nullptr;
     renameVisitedCapacity = 0;
@@ -704,8 +688,7 @@ void SSAConstructor::Rename() {
     ir->ssaRegisterEnd = state.nextNewReg;
 }
 
-void SSAConstructor::RenameBlock(u32 block, RenameState& state,
-                                  u32* blockFirstPhi, u32* blockPhiCount) {
+void SSAConstructor::RenameBlock(u32 block, RenameState& state) {
     if (renameVisited && block < renameVisitedCapacity) {
         renameVisited[block] = true;
     }
@@ -720,46 +703,42 @@ void SSAConstructor::RenameBlock(u32 block, RenameState& state,
     // A block can push once per instruction and once per PHI. Reserving the
     // entire function's variable count for every block made this temporary
     // arena storage quadratic for heavily inlined, branching shaders.
-    u32 pushedCapacity = instCount + blockPhiCount[block];
+    const auto phis = ir->PhisForBlock(block);
+    u32 pushedCapacity = instCount + static_cast<u32>(phis.size());
     if (pushedCapacity == 0) {
         pushedCapacity = 1;
     }
     pushedVars = (u16*)arena->Allocate(pushedCapacity * sizeof(u16), 64);  // Temp storage
     
     // 1. Process PHIs at this block (they define new registers)
-    if (blockFirstPhi[block] != 0xFFFFFFFF) {
-        // Process each PHI that belongs to this block
-        for (u32 p = 0; p < phiCount; p++) {
-            if (phiBlocks[p] != block) continue;
-            
-            u32 varIdx = phiVariables[p];
-            
-            // Allocate new register for PHI result
-            u16 newReg = state.AllocateNewRegister();
-            ir->phiResultRegs[p] = newReg;
-            ir->InheritRegisterName(newReg, variables[varIdx].originalReg);
+    for (u32 p : phis) {
+        u32 varIdx = phiVariables[p];
 
-            // Set the type for the new PHI result register
-            // Type is inherited from the variable's type
-            if (newReg < ir->registerCount && ir->registerTypes) {
-                ir->registerTypes[newReg] = variables[varIdx].type;
-            }
-            // Copy struct type hash for CUSTOM types (enums, structs)
-            if (newReg < ir->registerCount && ir->registerStructTypes) {
-                u16 origReg = variables[varIdx].originalReg;
-                if (origReg < ir->registerCount) {
-                    ir->registerStructTypes[newReg] = ir->registerStructTypes[origReg];
-                }
-            }
+        // Allocate new register for PHI result
+        u16 newReg = state.AllocateNewRegister();
+        ir->phiResultRegs[p] = newReg;
+        ir->InheritRegisterName(newReg, variables[varIdx].originalReg);
 
-            // Push this register onto the variable's stack
-            state.PushRegister(varIdx, newReg);
-            if (pushedCount < pushedCapacity) {
-                pushedVars[pushedCount++] = static_cast<u16>(varIdx);
+        // Set the type for the new PHI result register
+        // Type is inherited from the variable's type
+        if (newReg < ir->registerCount && ir->registerTypes) {
+            ir->registerTypes[newReg] = variables[varIdx].type;
+        }
+        // Copy struct type hash for CUSTOM types (enums, structs)
+        if (newReg < ir->registerCount && ir->registerStructTypes) {
+            u16 origReg = variables[varIdx].originalReg;
+            if (origReg < ir->registerCount) {
+                ir->registerStructTypes[newReg] = ir->registerStructTypes[origReg];
             }
         }
+
+        // Push this register onto the variable's stack
+        state.PushRegister(varIdx, newReg);
+        if (pushedCount < pushedCapacity) {
+            pushedVars[pushedCount++] = static_cast<u16>(varIdx);
+        }
     }
-    
+
     // 2. Process instructions in this block
     for (u32 i = firstInst; i <= lastInst; i++) {
         if (ir->sourceNodes) state.currentSourceNode = ir->sourceNodes[i];
@@ -994,9 +973,7 @@ void SSAConstructor::RenameBlock(u32 block, RenameState& state,
         if (succ == NO_BLOCK) continue;
         
         // Find PHIs in successor block
-        for (u32 p = 0; p < phiCount; p++) {
-            if (phiBlocks[p] != succ) continue;
-            
+        for (u32 p : ir->PhisForBlock(succ)) {
             u32 varIdx = phiVariables[p];
             
             // Find operand slot for edge from 'block' to 'succ'
@@ -1053,7 +1030,7 @@ void SSAConstructor::RenameBlock(u32 block, RenameState& state,
     u32 childCount = cfg->DomChildCount(block);
     for (u32 ci = 0; ci < childCount; ci++) {
         u32 child = cfg->GetDomChild(block, ci);
-        RenameBlock(child, state, blockFirstPhi, blockPhiCount);
+        RenameBlock(child, state);
     }
     
     // 5. Pop registers pushed by this block
@@ -1123,27 +1100,7 @@ void SSAConstructor::EliminateDeadPhis() {
     }
     if (workTail == ir->phiCount) return;
 
-    // Compact the phi arrays in place, keeping their order.
-    u32 keptPhis = 0;
-    u32 keptOperands = 0;
-    for (u32 p = 0; p < ir->phiCount; p++) {
-        if (!phiLive[p]) continue;
-        u32 opStart = ir->phiOperandOffsets[p];
-        u32 opEnd = ir->phiOperandOffsets[p + 1];
-        ir->phiBlockIndices[keptPhis] = ir->phiBlockIndices[p];
-        ir->phiResultRegs[keptPhis] = ir->phiResultRegs[p];
-        ir->phiTypes[keptPhis] = ir->phiTypes[p];
-        ir->phiVariables[keptPhis] = ir->phiVariables[p];
-        ir->phiOperandOffsets[keptPhis] = keptOperands;
-        for (u32 opIdx = opStart; opIdx < opEnd; opIdx++) {
-            ir->phiOperandValues[keptOperands] = ir->phiOperandValues[opIdx];
-            ir->phiOperandBlocks[keptOperands] = ir->phiOperandBlocks[opIdx];
-            keptOperands++;
-        }
-        keptPhis++;
-    }
-    ir->phiOperandOffsets[keptPhis] = keptOperands;
-    ir->phiCount = keptPhis;
+    ir->CompactPhis([&](u32 p) { return phiLive[p]; });
 }
 
 }  // namespace SSA

@@ -8,6 +8,7 @@
 #include "core/bwsl_value_bounds.h"
 #include <algorithm>
 #include <iostream>
+#include <span>
 namespace BWSL{
 
 // Forward declaration for CFG (defined in bwsl_cfg.h)
@@ -226,6 +227,12 @@ struct IRProgram {
     u32 phiCapacity;
     u32 phiOperandCapacity;
 
+    // Phi IDs stay in placement order. Group the IDs separately so every
+    // consumer sees the same order within a block, including after compaction.
+    u32* blockPhiOffsets;   // [phiBlockCount + 1]
+    u32* blockPhis;         // [phiCapacity]
+    u32 phiBlockCount;
+
     // Undefined value registers (for SSA phi operands on paths without definitions)
     alignas(64) u16* undefRegs;                 // Register IDs that are undefined
     alignas(64) u16* undefRegTypes;             // CoreType for each undef register
@@ -381,6 +388,50 @@ struct IRProgram {
     }
 
     // PHI helpers
+    void RebuildPhiIndex() {
+        if (!phiCount) return;
+        std::fill_n(blockPhiOffsets, phiBlockCount + 1, 0u);
+        for (u32 p = 0; p < phiCount; ++p) ++blockPhiOffsets[phiBlockIndices[p] + 1];
+        for (u32 b = 0; b < phiBlockCount; ++b) blockPhiOffsets[b + 1] += blockPhiOffsets[b];
+        // Use the offsets as cursors, then shift the ends back into starts.
+        for (u32 p = 0; p < phiCount; ++p) blockPhis[blockPhiOffsets[phiBlockIndices[p]]++] = p;
+        for (u32 b = phiBlockCount; b > 0; --b) blockPhiOffsets[b] = blockPhiOffsets[b - 1];
+        blockPhiOffsets[0] = 0;
+    }
+
+    std::span<const u32> PhisForBlock(u32 block) const {
+        if (!phiCount || block >= phiBlockCount) return {};
+        const u32 first = blockPhiOffsets[block];
+        return {blockPhis + first, blockPhiOffsets[block + 1] - first};
+    }
+
+    // Compact the metadata and operand lists together. Every pass that
+    // drops phis must also remove the old IDs from the block index.
+    template <typename Keep>
+    void CompactPhis(Keep keep) {
+        u32 first = 0;
+        while (first < phiCount && keep(first)) ++first;
+        if (first == phiCount) return;
+
+        u32 kept = first;
+        u32 operands = phiOperandOffsets[first];
+        for (u32 p = first + 1; p < phiCount; ++p) {
+            if (!keep(p)) continue;
+            phiBlockIndices[kept] = phiBlockIndices[p];
+            phiResultRegs[kept] = phiResultRegs[p];
+            phiTypes[kept] = phiTypes[p];
+            if (phiVariables) phiVariables[kept] = phiVariables[p];
+            phiOperandOffsets[kept++] = operands;
+            for (u32 k = phiOperandOffsets[p]; k < phiOperandOffsets[p + 1]; ++k) {
+                phiOperandValues[operands] = phiOperandValues[k];
+                phiOperandBlocks[operands++] = phiOperandBlocks[k];
+            }
+        }
+        phiOperandOffsets[kept] = operands;
+        phiCount = kept;
+        RebuildPhiIndex();
+    }
+
     u32 GetPhiOperandCount(u32 phiIdx) const {
         return phiOperandOffsets[phiIdx + 1] - phiOperandOffsets[phiIdx];
     }

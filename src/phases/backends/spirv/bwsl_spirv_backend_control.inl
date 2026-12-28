@@ -104,10 +104,13 @@ bool SPIRVBuilder::DropsPhiEdge(u32 branchInst, u32 targetInst) const {
     if (!cfg || !ir->phiBlockIndices) return false;
     u32 fromBlock = cfg->instToBlock[branchInst];
     u32 toBlock = cfg->instToBlock[targetInst];
-    for (u32 phi = 0; phi < ir->phiCount; phi++) {
-        if (ir->phiBlockIndices[phi] == toBlock) continue;
-        for (u32 op = 0; op < ir->GetPhiOperandCount(phi); op++) {
-            if (ir->GetPhiOperandBlock(phi, op) == fromBlock) return true;
+    for (u32 i = 0; i < cfg->TotalSuccessorCount(fromBlock); ++i) {
+        const u32 other = cfg->GetAnySuccessor(fromBlock, i);
+        if (other == toBlock) continue;
+        for (u32 phi : ir->PhisForBlock(other)) {
+            for (u32 op = 0; op < ir->GetPhiOperandCount(phi); ++op) {
+                if (ir->GetPhiOperandBlock(phi, op) == fromBlock) return true;
+            }
         }
     }
     return false;
@@ -433,9 +436,7 @@ void SPIRVBuilder::EmitPhiNodes(u32 blockIndex) {
       ir->phiCount == 0)
     return;
 
-  for (u32 phi_idx = 0; phi_idx < ir->phiCount; phi_idx++) {
-    if (ir->phiBlockIndices[phi_idx] != blockIndex)
-      continue;
+  for (u32 phi_idx : ir->PhisForBlock(blockIndex)) {
     // Kept in its web's variable, read where it's used (see GetSpirvId).
     if (phi_idx < phiVariableIdCount && phiVariableIds[phi_idx] != 0)
         continue;

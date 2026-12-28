@@ -497,8 +497,7 @@ void SPIRVBuilder::EmitDebugValues(u32 irIdx) {
 void SPIRVBuilder::EmitDebugPhiValues(u32 block) {
   if (!debugAst || !cfg || block >= cfg->blockCount) return;
   u32 first = cfg->firstInst[block];
-  for (u32 p = 0; p < ir->phiCount; p++) {
-    if (ir->phiBlockIndices[p] != block) continue;
+  for (u32 p : ir->PhisForBlock(block)) {
     EmitDebugValue(ir->phiResultRegs[p], first);
   }
 }

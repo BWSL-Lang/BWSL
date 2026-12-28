@@ -888,8 +888,7 @@ static bool IterateRanges(ConstantPropagationData* data) {
         for (u32 k = cfg->blockCount; k-- > 0;) {
             u32 block = cfg->postorder[k];
             if (block >= cfg->blockCount || !data->blockExecutable[block]) continue;
-            for (u32 p = data->blockPhiOffsets[block]; p < data->blockPhiOffsets[block + 1]; p++) {
-                u32 phi = data->blockPhis[p];
+            for (u32 phi : ir->PhisForBlock(block)) {
                 u16 result = ir->phiResultRegs[phi];
                 if (!HasRange(data, result)) continue;
                 u32 count = data->bitOffsets[result + 1] - data->bitOffsets[result];

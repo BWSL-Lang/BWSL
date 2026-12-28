@@ -89,8 +89,6 @@ struct ConstantPropagationData {
 
     bool* blockExecutable;  // [blockCount]
     bool* edgeExecutable;   // [predecessorDataCount], parallel to cfg->predecessorData
-    u32* blockPhiOffsets;   // [blockCount + 1] CSR: phis by block
-    u32* blockPhis;
     bool* phiRemoved;       // [phiCount] phis left with no incoming edge
 
     u32* blockWork;         // A block is queued once, when it first becomes executable
@@ -1458,8 +1456,8 @@ static void MarkEdgeExecutable(ConstantPropagationData* data, u32 from, u32 to) 
         return;
     }
     // A new incoming edge can change the phis of a block already visited.
-    for (u32 k = data->blockPhiOffsets[to]; k < data->blockPhiOffsets[to + 1]; k++) {
-        EvaluatePhi(data, data->blockPhis[k]);
+    for (u32 phi : data->ir->PhisForBlock(to)) {
+        EvaluatePhi(data, phi);
     }
 }
 
@@ -1528,8 +1526,8 @@ static void VisitInstruction(ConstantPropagationData* data, u32 inst) {
 
 static void VisitBlock(ConstantPropagationData* data, u32 block) {
     const CFG* cfg = data->cfg;
-    for (u32 k = data->blockPhiOffsets[block]; k < data->blockPhiOffsets[block + 1]; k++) {
-        EvaluatePhi(data, data->blockPhis[k]);
+    for (u32 phi : data->ir->PhisForBlock(block)) {
+        EvaluatePhi(data, phi);
     }
     for (u32 i = cfg->firstInst[block]; i <= cfg->lastInst[block]; i++) {
         u16 op = data->ir->opcodes[i];
@@ -1636,8 +1634,8 @@ static bool IsPureLoop(const ConstantPropagationData* data) {
     const CFG* cfg = data->cfg;
     for (u32 block = 0; block < cfg->blockCount; block++) {
         if (!data->inLoop[block]) continue;
-        for (u32 k = data->blockPhiOffsets[block]; k < data->blockPhiOffsets[block + 1]; k++) {
-            if (!data->tracked[ir->phiResultRegs[data->blockPhis[k]]]) return false;
+        for (u32 phi : data->ir->PhisForBlock(block)) {
+            if (!data->tracked[ir->phiResultRegs[phi]]) return false;
         }
         for (u32 i = cfg->firstInst[block]; i <= cfg->lastInst[block]; i++) {
             u16 op = ir->opcodes[i];
@@ -1690,8 +1688,8 @@ static bool RunLoop(ConstantPropagationData* data, u32 header, u32 entry) {
     const CFG* cfg = data->cfg;
     for (u32 block = 0; block < cfg->blockCount; block++) {
         if (!data->inLoop[block]) continue;
-        for (u32 k = data->blockPhiOffsets[block]; k < data->blockPhiOffsets[block + 1]; k++) {
-            SetRegisterValue(data, ir->phiResultRegs[data->blockPhis[k]], UNDEFINED_VALUE);
+        for (u32 phi : data->ir->PhisForBlock(block)) {
+            SetRegisterValue(data, ir->phiResultRegs[phi], UNDEFINED_VALUE);
         }
         for (u32 i = cfg->firstInst[block]; i <= cfg->lastInst[block]; i++) {
             u16 dest = ir->destinations[i];
@@ -1706,22 +1704,22 @@ static bool RunLoop(ConstantPropagationData* data, u32 header, u32 entry) {
     u32 from = entry, block = header;
     while (true) {
         // Phis read their operands before any of them is assigned.
-        u32 phiStart = data->blockPhiOffsets[block], phiEnd = data->blockPhiOffsets[block + 1];
-        if (phiEnd - phiStart > 64) return false;
-        for (u32 k = phiStart; k < phiEnd; k++) {
-            u32 phi = data->blockPhis[k];
-            phiValues[k - phiStart] = UNDEFINED_VALUE;
+        const auto phis = ir->PhisForBlock(block);
+        if (phis.size() > std::size(phiValues)) return false;
+        for (u32 k = 0; k < phis.size(); k++) {
+            u32 phi = phis[k];
+            phiValues[k] = UNDEFINED_VALUE;
             for (u32 j = 0; j < ir->GetPhiOperandCount(phi); j++) {
                 if (ir->GetPhiOperandBlock(phi, j) != from) continue;
                 u16 operand = ir->GetPhiOperandValue(phi, j);
                 if (IsRegisterOperand(data, operand) && data->undef[operand]) break;
-                phiValues[k - phiStart] = GetValue(data, operand);
-                if (phiValues[k - phiStart].state == ValueState::OVERDEFINED) return false;
+                phiValues[k] = GetValue(data, operand);
+                if (phiValues[k].state == ValueState::OVERDEFINED) return false;
                 break;
             }
         }
-        for (u32 k = phiStart; k < phiEnd; k++) {
-            SetRegisterValue(data, ir->phiResultRegs[data->blockPhis[k]], phiValues[k - phiStart]);
+        for (u32 k = 0; k < phis.size(); k++) {
+            SetRegisterValue(data, ir->phiResultRegs[phis[k]], phiValues[k]);
         }
 
         for (u32 i = cfg->firstInst[block]; i <= cfg->lastInst[block]; i++) {
@@ -1776,9 +1774,9 @@ static bool FoldLoop(ConstantPropagationData* data, u32 header) {
     memcpy(data->savedKnown, data->known, data->regCount * sizeof(u16));
     bool folded = RunLoop(data, header, entry);
 
-    u32 phiStart = data->blockPhiOffsets[header], phiEnd = data->blockPhiOffsets[header + 1];
-    for (u32 k = phiStart; k < phiEnd && folded; k++) {
-        u32 phi = data->blockPhis[k];
+    const auto headerPhis = ir->PhisForBlock(header);
+    for (u32 phi : headerPhis) {
+        if (!folded) break;
         u16 result = ir->phiResultRegs[phi];
         ConstantValue exitValue = GetRegisterValue(data, result);
         if (exitValue.state != ValueState::CONSTANT) continue;
@@ -1807,8 +1805,8 @@ static bool FoldLoop(ConstantPropagationData* data, u32 header) {
     }
     if (folded) {
         // Phis left undefined were never assigned, so nothing reads them.
-        for (u32 k = phiStart; k < phiEnd; k++) {
-            u16 result = ir->phiResultRegs[data->blockPhis[k]];
+        for (u32 phi : headerPhis) {
+            u16 result = ir->phiResultRegs[phi];
             if (data->states[result] != ValueState::CONSTANT) continue;
             data->pinned[result] = true;
             u32 count = data->bitOffsets[result + 1] - data->bitOffsets[result];
@@ -1816,7 +1814,7 @@ static bool FoldLoop(ConstantPropagationData* data, u32 header) {
                    count * sizeof(u32));
         }
     } else {
-        for (u32 k = phiStart; k < phiEnd; k++) data->pinnedPhiOperand[data->blockPhis[k]] = 0xFFFF;
+        for (u32 phi : headerPhis) data->pinnedPhiOperand[phi] = 0xFFFF;
     }
 
     memcpy(data->states, data->savedStates, data->regCount * sizeof(ValueState));
@@ -2842,8 +2840,7 @@ static void DropFoldedBranchEdges(ConstantPropagationData* data, BWSL_Arena* are
         for (u32 s = 0; s < cfg->TotalSuccessorCount(block); s++) {
             u32 skippedBlock = cfg->GetAnySuccessor(block, s);
             if (skippedBlock == takenBlock || skippedBlock >= cfg->blockCount) continue;
-            for (u32 k = data->blockPhiOffsets[skippedBlock]; k < data->blockPhiOffsets[skippedBlock + 1]; k++) {
-                u32 phi = data->blockPhis[k];
+            for (u32 phi : data->ir->PhisForBlock(skippedBlock)) {
                 for (u32 j = ir->phiOperandOffsets[phi]; j < ir->phiOperandOffsets[phi + 1]; j++) {
                     if (ir->phiOperandBlocks[j] != block) continue;
                     dropped[j] = true;
@@ -3372,29 +3369,7 @@ static void RemoveDeadValues(ConstantPropagationData* data, BWSL_Arena* arena) {
         }
     }
 
-    // Compact the phi arrays in place, keeping their order.
-    u32 keptPhis = 0;
-    u32 keptOperands = 0;
-    for (u32 p = 0; p < ir->phiCount; p++) {
-        if (phiDead[p]) continue;
-        u32 opStart = ir->phiOperandOffsets[p];
-        u32 opEnd = ir->phiOperandOffsets[p + 1];
-        ir->phiBlockIndices[keptPhis] = ir->phiBlockIndices[p];
-        ir->phiResultRegs[keptPhis] = ir->phiResultRegs[p];
-        ir->phiTypes[keptPhis] = ir->phiTypes[p];
-        if (ir->phiVariables) ir->phiVariables[keptPhis] = ir->phiVariables[p];
-        ir->phiOperandOffsets[keptPhis] = keptOperands;
-        for (u32 k = opStart; k < opEnd; k++) {
-            ir->phiOperandValues[keptOperands] = ir->phiOperandValues[k];
-            ir->phiOperandBlocks[keptOperands] = ir->phiOperandBlocks[k];
-            keptOperands++;
-        }
-        keptPhis++;
-    }
-    if (ir->phiCount > 0) {
-        ir->phiOperandOffsets[keptPhis] = keptOperands;
-        ir->phiCount = keptPhis;
-    }
+    ir->CompactPhis([&](u32 p) { return !phiDead[p]; });
 }
 
 // A straight-line stage assigns a variable's register more than once, so
@@ -3540,22 +3515,6 @@ static void FindReads(ConstantPropagationData* data) {
     }
 }
 
-static void GroupPhisByBlock(ConstantPropagationData* data) {
-    const IRProgram* ir = data->ir;
-    u32 blockCount = data->cfg->blockCount;
-    u32* offsets = data->blockPhiOffsets;
-    for (u32 p = 0; p < ir->phiCount; p++) {
-        if (ir->phiBlockIndices[p] < blockCount) offsets[ir->phiBlockIndices[p] + 1]++;
-    }
-    for (u32 b = 0; b < blockCount; b++) offsets[b + 1] += offsets[b];
-    for (u32 p = 0; p < ir->phiCount; p++) {
-        u32 block = ir->phiBlockIndices[p];
-        if (block < blockCount) data->blockPhis[offsets[block]++] = p;
-    }
-    for (u32 b = blockCount; b > 0; b--) offsets[b] = offsets[b - 1];
-    offsets[0] = 0;
-}
-
 void PropagateConstants(IR::IRBuilder* builder, CFG* cfg, OptimizationSet optimizations) {
     IRProgram* ir = builder->program;
     if (ir->instructionCount == 0 || !ir->registerTypes) return;
@@ -3584,9 +3543,9 @@ void PropagateConstants(IR::IRBuilder* builder, CFG* cfg, OptimizationSet optimi
                    size_t(regCount) * sizeof(u16) * 2 +  // known, savedKnown
                    size_t(regCount) * sizeof(bool) + 64 +  // RemoveUnreadAssignments
                    size_t(regCount + 1) * sizeof(u32) + size_t(maxUses) * sizeof(u32) +
-                   size_t(blockCount) * (sizeof(bool) * 2 + sizeof(u32) * 3) + 2 * sizeof(u32) +
+                   size_t(blockCount) * (sizeof(bool) * 2 + sizeof(u32) * 2) + sizeof(u32) +
                    size_t(edgeCount) * sizeof(bool) * 2 + size_t(phiOperandCount) * sizeof(bool) +
-                   size_t(ir->phiCount) * (sizeof(u32) + sizeof(bool) * 2) +
+                   size_t(ir->phiCount) * (sizeof(bool) * 2) +
                    size_t(regCount + 1 + bitCount) * sizeof(u32) +
                    // Loops: pinned, readAnywhere, savedStates; pinnedBits, savedBits;
                    // pinnedPhiOperand; loopFolded, inLoop, blockStack.
@@ -3634,8 +3593,6 @@ void PropagateConstants(IR::IRBuilder* builder, CFG* cfg, OptimizationSet optimi
     data.rangesReady = straightLine && IsEnabled(&data, OptimizationId::VALUE_RANGES);
     data.blockExecutable = (bool*)AllocateZeroed(&arena, blockCount * sizeof(bool));
     data.edgeExecutable = (bool*)AllocateZeroed(&arena, edgeCount * sizeof(bool));
-    data.blockPhiOffsets = (u32*)AllocateZeroed(&arena, (blockCount + 1) * sizeof(u32));
-    data.blockPhis = (u32*)AllocateZeroed(&arena, ir->phiCount * sizeof(u32));
     data.phiRemoved = (bool*)AllocateZeroed(&arena, ir->phiCount * sizeof(bool));
     data.blockWork = (u32*)AllocateZeroed(&arena, blockCount * sizeof(u32));
     data.pinned = (bool*)AllocateZeroed(&arena, regCount * sizeof(bool));
@@ -3649,8 +3606,8 @@ void PropagateConstants(IR::IRBuilder* builder, CFG* cfg, OptimizationSet optimi
     data.savedBits = (u32*)AllocateZeroed(&arena, bitCount * sizeof(u32));
     if (!data.states || !data.bitOffsets || !data.bits || !data.tracked || !data.undef || !data.definitions ||
         !data.definitionCounts || !data.useOffsets || !data.useData || !data.regWork ||
-        !data.blockExecutable || !data.edgeExecutable || !data.blockPhiOffsets ||
-        !data.blockPhis || !data.phiRemoved || !data.blockWork || !data.pinned || !data.pinnedBits ||
+        !data.blockExecutable || !data.edgeExecutable || !data.phiRemoved ||
+        !data.blockWork || !data.pinned || !data.pinnedBits ||
         !data.pinnedPhiOperand || !data.readAnywhere || !data.loopFolded || !data.inLoop ||
         !data.blockStack || !data.savedStates || !data.savedBits || !data.known || !data.savedKnown ||
         !data.ranges || !data.rangeChanges || !data.blockConstraints || !data.constraints) {
@@ -3670,7 +3627,6 @@ void PropagateConstants(IR::IRBuilder* builder, CFG* cfg, OptimizationSet optimi
     } else {
         BuildUseLists(&data);
         FindReads(&data);
-        GroupPhisByBlock(&data);
         PropagateWithLoops(&data);
         RecordVaryingRanges(&data);
         RewriteConstants(&data);

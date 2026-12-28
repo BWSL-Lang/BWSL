@@ -166,7 +166,7 @@ struct SSAConstructor {
 private:
     void ComputeIDF(u32 varIdx);
     void InsertPhi(u32 block, u32 varIdx);
-    void RenameBlock(u32 block, RenameState& state, u32* blockFirstPhi, u32* blockPhiCount);
+    void RenameBlock(u32 block, RenameState& state);
 };
 
 //==============================================================================

@@ -259,6 +259,9 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
 
   // PHI fields (will be populated by SSA if needed)
   program.phiBlockIndices = nullptr;
+  program.blockPhiOffsets = nullptr;
+  program.blockPhis = nullptr;
+  program.phiBlockCount = 0;
   program.phiResultRegs = nullptr;
   program.phiTypes = nullptr;
     program.phiVariables = nullptr;
