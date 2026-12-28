@@ -2032,8 +2032,8 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
 
 inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
   const ArrayAccessData &access = ast->GetArrayAccess(ref);
-  if (FindTextureArrayResource(access.array))
-    return LowerTextureArrayElement(ref);
+  if (const auto *textures = FindTextureArrayResource(access.array))
+    return LowerTextureArrayElement(ref, *textures);
 
   u16 inPlace = TryLoadLocalPlace(ref);
   if (inPlace != 0xFFFF) return inPlace;

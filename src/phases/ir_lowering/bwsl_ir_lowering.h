@@ -1090,8 +1090,14 @@ struct IRLowering {
   // handle has the same operand code as a texture or uint constant, so
   // only the argument expression can say.
   bool IsSamplerArgument(NodeRef argument, u16 reg) const;
-  u16 LowerTextureArrayElement(NodeRef ref);
-  bool TryLowerDynamicTextureArrayCall(NodeRef ref, u16* result);
+  struct TextureSelection {
+    u16 index = IR::UnusedOperand;
+    u32 count = 0;
+  };
+  u16 LowerTextureArrayElement(NodeRef ref, const ResourceData &textures,
+                               TextureSelection *selection = nullptr);
+  void EmitTextureCall(u16 dest, const FunctionCallData &call, const u16 *args,
+                       bool explicitSampler, TextureSelection selection);
 
   //==========================================================================
   // Helper functions

@@ -648,9 +648,6 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       return dest;
     }
   }
-  u16 textureArrayResult;
-  if (TryLowerDynamicTextureArrayCall(ref, &textureArrayResult))
-    return textureArrayResult;
 
   const bool methodCall = (call.flags & FunctionCallFlags::IS_METHOD_CALL) &&
                           !call.moduleObject.IsNull();
@@ -684,12 +681,23 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
   const bool textureOp = builtin && (builtin->flags & StdLib::IntrinsicFlags::TEXTURE_OP);
   const bool imageStore = textureOp &&
       static_cast<StdLib::Intrinsic>(builtin->enumIndex) == StdLib::Intrinsic::STORE;
+  TextureSelection selection;
   for (u32 i = 0; i < argCount; i++) {
     const bool alreadyDiagnosed = hadError;
     ExpressionUse use = !builtin || textureOp ? ExpressionUse::Argument : ExpressionUse::Value;
     if (imageStore && i == 0) use = ExpressionUse::ImageTarget;
-    args[i] = LowerExpression(call.arguments[i], use);
-    if (i < lastEffect) args[i] = CaptureOperand(args[i]);
+    const NodeRef argument = call.arguments[i];
+    const ResourceData *textures = textureOp && !imageStore && i == 0 &&
+        argument.Type() == ASTNodeType::ARRAY_ACCESS
+        ? FindTextureArrayResource(ast->GetArrayAccess(argument).array) : nullptr;
+    if (textures) {
+      args[i] = LowerTextureArrayElement(argument, *textures, &selection);
+      // A later argument can modify the variable that chooses the texture.
+      if (selection.count && i < lastEffect) selection.index = CaptureOperand(selection.index);
+    } else {
+      args[i] = LowerExpression(argument, use);
+      if (i < lastEffect) args[i] = CaptureOperand(args[i]);
+    }
     // The failed argument already has a diagnostic. Its missing type
     // cannot tell us whether the surrounding overload exists.
     if (!alreadyDiagnosed && hadError &&
@@ -886,6 +894,10 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       SetRegisterType(dest, CoreType::INVALID);
       return dest;
     }
+    if (textureOp && !imageStore) {
+      EmitTextureCall(dest, call, args, hasExplicitSampler, selection);
+      return dest;
+    }
     using Intrinsic = StdLib::Intrinsic;
     Intrinsic intrinsic = static_cast<Intrinsic>(builtin->enumIndex);
     OpCode op = OP_NOP;
@@ -999,52 +1011,6 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       }
       op = IntrinsicToOpcode(intrinsic);
       break;
-    }
-    // Texture operations need special handling:
-    // sample(texture, coord)
-    // sample(texture, sampler, coord)
-    // sample_lod/bias/cmp(texture, [sampler,] coord, extra)
-    // sample_*_offset(texture, [sampler,] coord, extra..., offset)
-    // sample_grad(texture, [sampler,] coord, ddx, ddy)
-    // Result type is always FLOAT4
-    case Intrinsic::SAMPLE:
-    case Intrinsic::SAMPLE_LOD:
-    case Intrinsic::SAMPLE_BIAS:
-    case Intrinsic::SAMPLE_GRAD:
-    case Intrinsic::SAMPLE_CMP:
-    case Intrinsic::SAMPLE_OFFSET:
-    case Intrinsic::SAMPLE_LOD_OFFSET:
-    case Intrinsic::SAMPLE_BIAS_OFFSET:
-    case Intrinsic::GATHER:
-    case Intrinsic::GATHER_OFFSET:
-    case Intrinsic::LOAD:
-    case Intrinsic::LOAD_OFFSET: {
-      // The texture is followed by up to three numeric operands. The
-      // optional sampler lives in metadata. Unused argument slots are
-      // initialized to IR::UnusedOperand above.
-      const u32 first = hasExplicitSampler ? 2 : 1;
-      builder.EmitInstruction(IntrinsicToOpcode(intrinsic), dest, args[0],
-                              args[first], args[first + 1], args[first + 2]);
-      if (hasExplicitSampler) {
-        BWSL::SetTextureOpExplicitSamplerMetadata(program, builder.currentInstruction - 1,
-                                                  static_cast<u16>(IR::ResourceHandleSlot(args[1])));
-      }
-      SetRegisterType(dest, CoreType::FLOAT4);
-      return dest;
-    }
-    case Intrinsic::TEXTURE_SIZE: {
-      u16 texReg = args[0];
-      u16 lodReg = (argCount >= 2) ? args[1] : EmitConstantInt(0);
-      builder.EmitInstruction(OP_TEX_SIZE, dest, texReg, lodReg);
-      SetRegisterType(dest, StdLib::TextureSizeType(
-                                GetResourceHandleType(call.arguments[0], texReg)));
-      return dest;
-    }
-    case Intrinsic::TEXTURE_LEVELS: {
-      u16 texReg = args[0];
-      builder.EmitInstruction(OP_TEX_LEVELS, dest, texReg);
-      SetRegisterType(dest, CoreType::INT);
-      return dest;
     }
     case Intrinsic::RCP: {
       u16 one = builder.EmitConstant(1.0f);
@@ -2497,77 +2463,82 @@ inline bool IRLowering::IsSamplerArgument(NodeRef argument, u16 reg) const {
     return GetResourceHandleType(argument, reg) == CoreType::SAMPLER;
 }
 
-inline u16 IRLowering::LowerTextureArrayElement(NodeRef ref) {
+inline u16 IRLowering::LowerTextureArrayElement(NodeRef ref, const ResourceData &textures,
+                                                  TextureSelection *selection) {
   const ArrayAccessData &access = ast->GetArrayAccess(ref);
-  const ResourceData *textures = FindTextureArrayResource(access.array);
-  const std::string name = ast->GetMemberAccess(access.array).member.ToString();
-  if (textures->bindingIndex >= 32) {
-    ReportErrorAt(ref, ("Error: texture array 'resources." + name +
+  const auto name = [&] { return ast->GetMemberAccess(access.array).member.ToString(); };
+  if (textures.bindingIndex >= 32) {
+    ReportErrorAt(ref, ("Error: texture array 'resources." + name() +
                         "' has no binding slot; list it in the pass's 'use resources'\n").c_str());
-    return 0;
+    return InvalidValue();
+  }
+  const u16 indexReg = LowerExpression(access.index);
+  const CoreType indexType = GetRegisterType(indexReg);
+  if (indexType != CoreType::INT && indexType != CoreType::UINT) {
+    if (!hadError) ReportErrorAt(access.index, "Error: texture array index must be an int or uint scalar\n");
+    return InvalidValue();
   }
   s64 index = 0;
-  if (!TryGetConstIndex(LowerExpression(access.index), access.index, &index)) {
-    // TryLowerDynamicTextureArrayCall handles the supported dynamic case
-    // before the argument is lowered.
-    ReportErrorAt(ref, ("Error: texture array 'resources." + name +
-                        "' indexed with a non-constant index can only be passed directly "
-                        "to a texture function, e.g. sample(resources." + name + "[i], uv)\n").c_str());
-    return 0;
+  if (!TryGetConstIndex(indexReg, access.index, &index)) {
+    if (!selection) {
+      ReportErrorAt(ref, ("Error: texture array 'resources." + name() +
+                          "' indexed with a non-constant index can only be passed directly "
+                          "to a texture function, e.g. sample(resources." + name() + "[i], uv)\n").c_str());
+      return InvalidValue();
+    }
+    *selection = {indexReg, textures.arraySize};
+    return IR::MakeResourceHandle(textures.bindingIndex);
   }
-  if (index < 0 || index >= static_cast<s64>(textures->arraySize)) {
+  if (index < 0 || index >= static_cast<s64>(textures.arraySize)) {
     ReportErrorAt(ref, ("Error: index " + std::to_string(index) + " is out of bounds for texture array 'resources." +
-                        name + "' of length " + std::to_string(textures->arraySize) + "\n").c_str());
-    return 0;
+                        name() + "' of length " + std::to_string(textures.arraySize) + "\n").c_str());
+    return InvalidValue();
   }
-  u16 texture = IR::MakeResourceHandle(static_cast<u32>(textures->bindingIndex + index));
-  SetRegisterType(texture, static_cast<CoreType>(textures->coreType));
-  return texture;
+  return IR::MakeResourceHandle(static_cast<u32>(textures.bindingIndex + index));
 }
 
-// GLSL ES 3.00 only indexes sampler arrays with constants, and Vulkan needs
-// a dynamically uniform index, so a dynamic index becomes an if/else chain
-// with one constant-index call per element, like a hand-written switch.
-// Out-of-range indices take the last element.
-inline bool IRLowering::TryLowerDynamicTextureArrayCall(NodeRef ref, u16 *result) {
-  const FunctionCallData &call = ast->GetFunctionCall(ref);
-  if (!(call.flags & FunctionCallFlags::IS_INTRINSIC) || call.arguments.count == 0 ||
-      !(StdLib::INTRINSICS[call.intrinsicIndex].flags & StdLib::IntrinsicFlags::TEXTURE_OP))
-    return false;
-  NodeRef element = call.arguments[0];
-  if (element.IsNull() || element.Type() != ASTNodeType::ARRAY_ACCESS ||
-      nodeRegisters.Get(element.packed) != 0xFFFF)  // already inside an element's branch
-    return false;
-  const ArrayAccessData &access = ast->GetArrayAccess(element);
-  const ResourceData *textures = FindTextureArrayResource(access.array);
-  if (!textures || textures->bindingIndex >= 32)
-    return false;
-  u16 indexReg = LowerExpression(access.index);
-  s64 constIndex;
-  if (TryGetConstIndex(indexReg, access.index, &constIndex))
-    return false;
-  CoreType indexType = GetRegisterType(indexReg);
-  if (indexType != CoreType::INT && indexType != CoreType::UINT) {
-    ReportErrorAt(access.index, "Error: texture array index must be an int or uint scalar\n");
-    *result = 0;
-    return true;
+inline void IRLowering::EmitTextureCall(u16 dest, const FunctionCallData &call, const u16 *args,
+                                         bool explicitSampler, TextureSelection selection) {
+  using Intrinsic = StdLib::Intrinsic;
+  const auto intrinsic = static_cast<Intrinsic>(StdLib::INTRINSICS[call.intrinsicIndex].enumIndex);
+  const OpCode op = IntrinsicToOpcode(intrinsic);
+  CoreType resultType = CoreType::FLOAT4;
+  if (intrinsic == Intrinsic::TEXTURE_SIZE)
+    resultType = StdLib::TextureSizeType(GetResourceHandleType(call.arguments[0], args[0]));
+  else if (intrinsic == Intrinsic::TEXTURE_LEVELS)
+    resultType = CoreType::INT;
+  SetRegisterType(dest, resultType);
+
+  // The optional sampler lives in metadata. Numeric arguments are already
+  // evaluated and checked; absent arguments occupy unused operand slots.
+  const u32 first = explicitSampler ? 2 : 1;
+  const u16 coordinate = intrinsic == Intrinsic::TEXTURE_SIZE && call.arguments.count == 1
+                             ? EmitConstantInt(0) : args[first];
+  auto emit = [&](u16 result, u16 texture) {
+    builder.EmitInstruction(op, result, texture, coordinate, args[first + 1], args[first + 2]);
+    if (explicitSampler) {
+      BWSL::SetTextureOpExplicitSamplerMetadata(program, builder.currentInstruction - 1,
+                                                static_cast<u16>(IR::ResourceHandleSlot(args[1])));
+    }
+  };
+  if (selection.count <= 1) {
+    emit(dest, args[0]);
+    return;
   }
 
-  // Lower the other arguments once, ahead of the branches, so every
-  // element's call reuses them.
-  for (u32 i = 1; i < call.arguments.count; i++)
-    LowerExpression(call.arguments[i], ExpressionUse::Argument);
-
-  u16 selected = AllocateRegister();
+  // GLSL ES 3.00 needs constant sampler indices, and Vulkan requires
+  // dynamically uniform indexing. Emit one instruction per element and
+  // select the last for indices outside the array, as before.
+  const u16 indexReg = selection.index;
+  const CoreType indexType = GetRegisterType(indexReg);
   auto lowerElement = [&](u32 elementIndex) {
-    ExpressionScope expressions(nodeRegisters);
-    nodeRegisters.Set(element.packed, IR::MakeResourceHandle(textures->bindingIndex + elementIndex));
-    u16 value = LowerFunctionCall(ref);
-    SetRegisterType(selected, GetRegisterType(value));
-    builder.EmitInstruction(OP_STORE_REG, selected, value);
+    const u16 value = AllocateRegister();
+    SetRegisterType(value, resultType);
+    emit(value, IR::MakeResourceHandle(IR::ResourceHandleSlot(args[0]) + elementIndex));
+    builder.EmitInstruction(OP_STORE_REG, dest, value);
   };
   auto lowerFrom = [&](auto &&self, u32 elementIndex) -> void {
-    if (elementIndex + 1 == textures->arraySize) {
+    if (elementIndex + 1 == selection.count) {
       lowerElement(elementIndex);
       return;
     }
@@ -2591,8 +2562,6 @@ inline bool IRLowering::TryLowerDynamicTextureArrayCall(NodeRef ref, u16 *result
     program.metadata[jump] = merge;
   };
   lowerFrom(lowerFrom, 0);
-  *result = selected;
-  return true;
 }
 
 inline OpCode IRLowering::IntrinsicToOpcode(StdLib::Intrinsic intrinsic) {
@@ -2817,6 +2786,8 @@ inline OpCode IRLowering::IntrinsicToOpcode(StdLib::Intrinsic intrinsic) {
     return OP_PACK_HALF2X16;
   case Intrinsic::UNPACK_HALF2X16:
     return OP_UNPACK_HALF2X16;
+  case Intrinsic::TEXTURE_SIZE:
+    return OP_TEX_SIZE;
   case Intrinsic::TEXTURE_LEVELS:
     return OP_TEX_LEVELS;
   case Intrinsic::AS_FLOAT:
