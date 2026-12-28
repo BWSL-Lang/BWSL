@@ -1141,33 +1141,31 @@ inline bool IRLowering::LowerGridIndex(const ArrayAccessData &access,
 
 inline bool IRLowering::LowerSubscript(const ArrayAccessData &access,
                                        u16 &base, u16 &index) {
-  if (!localArrayDimensions.empty()) {
-    NodeRef root = access.array;
-    u32 depth = 1;
-    while (root.Type() == ASTNodeType::ARRAY_ACCESS) {
-      root = ast->GetArrayAccess(root).array;
-      ++depth;
-    }
-    if (root.Type() == ASTNodeType::IDENTIFIER) {
-      u32 binding = ast->identifierConstBindingHashes[root.Index()];
-      if (!binding) binding = ast->GetIdentifier(root).name.nameHash;
-      auto variable = variableRegisters.find(binding);
-      if (variable != variableRegisters.end()) {
-        base = variable->second;
-        if (const auto *dims = ArrayDimensions(base)) {
-          if (depth < dims->count) {
-            ReportErrorAt(access.index, "Error: expected one index for each array dimension\n");
-            return false;
-          }
-          if (depth == dims->count)
-            return LowerGridIndex(access, *dims, depth - 1, index);
-          // Further subscripts select components of the loaded element.
-        }
-      }
-    }
+  NodeRef root = access.array;
+  u32 depth = 1;
+  while (root.Type() == ASTNodeType::ARRAY_ACCESS) {
+    root = ast->GetArrayAccess(root).array;
+    ++depth;
   }
 
-  base = LowerExpression(access.array);
+  // The root may be a qualified module constant, an alias or a local.
+  // Lower it through normal name resolution so a lazy binding also has
+  // its declared dimensions by the time we inspect the register.
+  if (depth == 1 || root.Type() == ASTNodeType::IDENTIFIER ||
+      (root.Type() == ASTNodeType::MEMBER_ACCESS &&
+       ast->GetMemberAccess(root).isModuleQualified)) {
+    base = LowerExpression(root);
+    if (const auto *dims = ArrayDimensions(base)) {
+      if (depth < dims->count) {
+        ReportErrorAt(access.index, "Error: expected one index for each array dimension\n");
+        return false;
+      }
+      if (depth == dims->count)
+        return LowerGridIndex(access, *dims, depth - 1, index);
+      // Further subscripts select components of the loaded element.
+    }
+  }
+  if (depth > 1) base = LowerExpression(access.array);
   index = LowerIndexExpression(access.index);
   const u32 local = IR::LocalArrayIndex(&program, base);
   if (local < program.localArrayCount)

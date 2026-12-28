@@ -409,6 +409,8 @@ ERROR_CASE_TESTS = {
     "grid_folded_column.bwsl": "array index 3 is out of bounds for array of length 3",
     "grid_negative_column.bwsl": "array index -1 is out of bounds for array of length 3",
     "grid_address.bwsl": "array index -2 is out of bounds for array of length 3",
+    "grid_module_column.bwsl": "array index 3 is out of bounds for array of length 3",
+    "grid_module_partial.bwsl": "expected one index for each array dimension",
     "grid_parameter.bwsl": "array index 3 is out of bounds for array of length 3",
     "grid_shared.bwsl": "array index 3 is out of bounds for array of length 3",
     "grid_partial.bwsl": "expected one index for each array dimension",

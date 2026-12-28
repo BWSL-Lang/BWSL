@@ -1,0 +1,24 @@
+module GridTable {
+    const int[2][3] VALUES = {10, 11, 12, 20, 21, 22};
+    lookup :: (uint i) -> int { return VALUES[i][1]; }
+}
+
+pipeline GridConstants {
+    import GridTable as T
+    resources { output: buffer<int> }
+    const int[3][2] VALUES = {1, 2, 3, 4, 5, 6};
+
+    pass "P" {
+        use resources { output }
+        const int[2][3] WEIGHTS = {7, 8, 9, 10, 11, 12};
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint base = i * 5u;
+            resources.output[base] = T::VALUES[i][2];
+            resources.output[base + 1u] = T::lookup(i);
+            resources.output[base + 2u] = VALUES[2][i];
+            resources.output[base + 3u] = WEIGHTS[i][0];
+            resources.output[base + 4u] = int(T::VALUES.length * 10u + T::VALUES[i].length);
+        }
+    }
+}

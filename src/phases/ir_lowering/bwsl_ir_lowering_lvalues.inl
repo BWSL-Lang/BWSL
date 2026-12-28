@@ -2097,7 +2097,9 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
   }
 
   u16 baseReg, indexReg;
-  if (!LowerSubscript(access, baseReg, indexReg)) return 0;
+  // Register 0 may itself be an array. A neutral scalar prevents a bad
+  // coordinate from producing a second whole-array diagnostic at the use.
+  if (!LowerSubscript(access, baseReg, indexReg)) return EmitConstantInt(0);
   u16 dest = AllocateRegister();
 
   auto structArrayIt = structArrayValueRegs.find(baseReg);
