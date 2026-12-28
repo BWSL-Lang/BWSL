@@ -776,7 +776,7 @@ NodeRef Parser::ParseMemberAccess(NodeRef object) {
                     bool requireUseResources = currentPass.IsValid() &&
                         ((currentPipeline.IsValid() && ast->GetPipeline(currentPipeline).resources.count > 0) ||
                          ast->GetPass(currentPass).usedResources.count > 0);
-                    if (requireUseResources && !ValidateResourceInUse(memberName)) {
+                    if (requireUseResources && !passUses.resources.Find(memberName.nameHash)) {
                         ErrorAtPrevious("Resource not declared in 'use resources' for this pass");
                     } else if (!parsingModuleTemplate &&
                                !SymbolTable::ValidateResourceAccess(&symbolTable, memberName, currentShaderStage, sourceBase())) {
@@ -792,7 +792,7 @@ NodeRef Parser::ParseMemberAccess(NodeRef object) {
                     ErrorAtPrevious("Vertex attributes cannot be read in a fragment stage; "
                                     "write the value to 'output' in the vertex stage and read it "
                                     "through 'input' in the fragment stage");
-                } else if (inShaderStage && !ValidateAttributeInUse(memberName)) {
+                } else if (inShaderStage && (!currentPass.IsValid() || !passUses.attributes.Find(memberName.nameHash))) {
                     ErrorAtPrevious("Attribute not declared in 'use attributes' for this pass");
                 }
                 break;

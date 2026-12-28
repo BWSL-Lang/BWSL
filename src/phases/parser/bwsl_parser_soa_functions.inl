@@ -16,39 +16,6 @@ namespace BWSL {
 static constexpr const char* EVAL_POINTER_PARAMETER_ERROR =
     "Compile-time (eval) functions cannot take pointer parameters";
 
-bool Parser::ValidateAttributeInUse(const ArenaString& attrName) {
-    if (!currentPass.IsValid()) return false;
-
-    const PassData& pass = ast->GetPass(currentPass);
-    for (u32 i = 0; i < pass.usedAttributes.count; i++) {
-        ArenaString usedAttr = pass.usedAttributes[i];
-        if (usedAttr.nameLength > 0) {
-            std::string_view usedView = usedAttr.view(sourceBase());
-            if (!usedView.empty() && usedView.back() == '?') {
-                usedView.remove_suffix(1);
-                if (Utils::HashStr(usedView.data(), static_cast<u16>(usedView.size())) == attrName.nameHash) {
-                    return true;
-                }
-            } else if (Utils::HashStr(usedView.data(), static_cast<u16>(usedView.size())) == attrName.nameHash) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-bool Parser::ValidateResourceInUse(const ArenaString& resourceName) {
-    if (!currentPass.IsValid()) return false;
-
-    const PassData& pass = ast->GetPass(currentPass);
-    for (u32 i = 0; i < pass.usedResources.count; i++) {
-        if (pass.usedResources[i].nameHash == resourceName.nameHash) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool Parser::PipelineDeclaresResources() const {
     return currentPipeline.IsValid() &&
            ast->GetPipeline(currentPipeline).resources.count > 0;

@@ -1593,7 +1593,8 @@ void Parser::ParsePassBlockBindingList(ArenaArray<PassBlockBindingData>& binding
 void Parser::ParsePassBody(NodeRef pass) {
     // A depth-only "fragment = null" still declares the fragment slot.
     bool hasVertex = false, hasFragment = false, hasCompute = false;
-    U32Map usedAttributes, usedResources;
+    const auto outerUses = passUses;
+    passUses = {};
     while (!Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
         ProgressGuard _pg_(this);
         if (Match(TokenType::USE)) {
@@ -1601,9 +1602,9 @@ void Parser::ParsePassBody(NodeRef pass) {
                 if (!ast->GetPass(pass).computeShader.IsNull()) {
                     Error("Compute passes cannot use attributes");
                 }
-                ParseUseList(pass, usedAttributes);
+                ParseUseList(pass, passUses.attributes);
             } else if (Check(TokenType::RESOURCES)) {
-                ParseUseList(pass, usedResources);
+                ParseUseList(pass, passUses.resources);
             } else {
                 Error("Expected 'attributes' or 'resources' after 'use'");
             }
@@ -1757,6 +1758,7 @@ void Parser::ParsePassBody(NodeRef pass) {
             Advance();
         }
     }
+    passUses = outerUses;
 }
 
 void Parser::ParsePassOutputs(NodeRef pass) {

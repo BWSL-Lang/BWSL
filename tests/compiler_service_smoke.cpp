@@ -159,14 +159,15 @@ static void CompileVertexDraws(const std::filesystem::path& dir) {
         using Words = uint4
         using Flags = Words
         attributes { position: float3 unused: float2 }
-        attributes { delta: int2 flags: Flags }
+        // These names share a hash. Each must fetch its own type and stream.
+        attributes { costarring: int2 liquid: Flags }
         attributes { weight: float }
         pass "Main" {
-            use attributes { weight, flags, position, delta }
+            use attributes { weight, liquid, position, costarring }
             vertex {
                 output.position = float4(attributes.position, 1.0);
-                int2 d = attributes.delta;
-                uint4 f = attributes.flags;
+                int2 d = attributes.costarring;
+                uint4 f = attributes.liquid;
                 uint code = (f.x >> 31u) + f.y + 2u * f.z + 4u * f.w;
                 output.channels = float4(float(d.x - d.y), float(code), attributes.weight, 1.0);
             }

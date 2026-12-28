@@ -171,6 +171,31 @@ pipeline E {
         result = _run([compiler, source, "-check", "-errors-json"], root)
         check("distinct_owners", result.returncode == 0, result.stdout)
 
+        # These spellings share a hash. Only the second attribute is in
+        # scope, and reflection must keep its original declaration location.
+        for first, second in (("costarring", "liquid"), ("liquid", "costarring")):
+            for access in (first, second):
+                name = f"pass_use_{second}_{access}"
+                source = _write_lf(root / f"{name}.bwsl", f"""pipeline Names {{
+    attributes {{ position:float2 {first}:float {second}:float }}
+    pass "P" {{
+        use attributes {{ position, {second} }}
+        vertex {{ output.position = float4(attributes.position, attributes.{access}, 1.0); }}
+    }}
+}}
+""")
+                out = root / name
+                result = _run([compiler, source, "-metal", "-bindings", "-errors-json", "-o", out], root)
+                if access == first:
+                    check(name, result.returncode != 0 and
+                          "Attribute not declared in 'use attributes'" in result.stdout, result.stdout)
+                else:
+                    reflection = out / f"{name}.bindings.json"
+                    attrs = json.loads(reflection.read_text())["attributes"] if reflection.exists() else []
+                    check(name, result.returncode == 0 and
+                          [(a["name"], a["location"]) for a in attrs] == [("position", 0), (second, 2)],
+                          result.stdout + repr(attrs))
+
         # A new block continues location numbering. The alias denotes the
         # physical input type in both the generated shader and reflection.
         source = _write_lf(root / "locations.bwsl", """pipeline Locations {
