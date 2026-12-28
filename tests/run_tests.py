@@ -504,6 +504,7 @@ ERROR_CASE_TESTS = {
     "eval_function_recursion.bwsl": "Eval function call depth exceeded",
     "eval_function_missing_return.bwsl": "Non-void function must return a value on every reachable path",
     "eval_function_return_type.bwsl": "Type mismatch in eval function return",
+    "eval_runtime_shadow.bwsl": "Compile-time declaration initializer is not a compile-time value",
     "shader_function_missing_arguments.bwsl": "Not enough arguments for shader function call",
     "shader_function_zero_parameters.bwsl": "Too many arguments for shader function call",
     "shader_function_excess_arguments.bwsl": "Too many arguments for shader function call",

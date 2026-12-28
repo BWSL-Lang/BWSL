@@ -48,6 +48,10 @@ struct EvalCache {
     }
 };
 
+// A runtime shadow prevents a lookup from falling through to a same-named
+// pipeline constant. Missing names still consult the parser symbol table.
+enum class ComptimeLookup : u8 { Missing, Runtime, Value };
+
 // SoA-specific eval state
 struct EvalStateSoA {
     BWSL_Arena* arena;
@@ -76,7 +80,7 @@ struct EvalStateSoA {
     // path remains the default; the comptime interpreter installs this hook
     // while executing expanded scopes.
     void* comptimeUser;
-    bool (*lookupComptimeBinding)(void* user, u32 nameHash, LiteralValue* outValue);
+    ComptimeLookup (*lookupComptimeBinding)(void* user, u32 nameHash, LiteralValue* outValue);
     bool (*updateComptimeBinding)(void* user, u32 nameHash, const LiteralValue& value);
     bool (*evaluateComptimeFunction)(void* user, NodeRef call, const LiteralValue* args,
                                     u32 argCount, LiteralValue* outValue);

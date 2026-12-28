@@ -1,0 +1,6 @@
+{
+    "output_type": "float",
+    "output_size": 20,
+    "expected_values": [6.0, 9.0, 3.0, 45.0, 4.0],
+    "tolerance": 0.0
+}
