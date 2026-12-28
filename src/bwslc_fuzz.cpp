@@ -145,7 +145,7 @@ static void CompileOneStage(CompilationContext& context, Parser& parser,
                                    &cfgArena)) return;
         }
     }
-    Optimization::PropagateConstants(&lowering.builder, cfgPtr);
+    if (Optimization::PropagateConstants(&lowering.builder, cfgPtr).message) return;
     if (stage == ShaderStage::Fragment) {
         // The BWSL1302 analysis, fuzzed as bwslc runs it; its findings are dropped.
         QuadDivergenceData divergence;

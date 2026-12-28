@@ -2592,7 +2592,15 @@ CompileResult CompileShaderStage(
         }
     }
 
-    Optimization::PropagateConstants(&lowering.builder, cfgPtr, optimizations);
+    auto constantError = Optimization::PropagateConstants(&lowering.builder, cfgPtr, optimizations);
+    if (constantError.message) {
+        NodeRef node;
+        node.packed = constantError.sourceNode;
+        lowering.ReportErrorAt(node, constantError.message);
+        result.error = lowering.diagnostics.back();
+        result.diagnosticsAlreadyReported = diagnosticStream != nullptr;
+        return result;
+    }
     if (stage == ShaderStage::Fragment) {
         WarnAboutDivergentDerivatives(lowering, cfgPtr, &cfgArena);
     }

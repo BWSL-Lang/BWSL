@@ -493,12 +493,15 @@ bool WGSLBuilder::WriteTextureOffset(TextWriter& writer, u16 operand, u32 width)
         const u16 alias = values.aliasOperands[registerToValue[operand]];
         const u32 producer = IR::IsConstant(alias) ? InvalidId
             : values.producerInstructions[registerToValue[alias]];
-        if (producer == InvalidId || ir->opcodes[producer] != IR::OP_VEC_CONSTRUCT ||
-            VectorArgumentCount(producer) != width) {
+        if (producer == InvalidId || ir->opcodes[producer] != IR::OP_VEC_CONSTRUCT) {
+            return Fail("WGSL texel offsets must be constant");
+        }
+        const u32 count = VectorArgumentCount(producer);
+        if (count != 1 && count != width) {
             return Fail("WGSL texel offsets must be constant");
         }
         for (u32 component = 0; component < width; ++component) {
-            components[component] = ir->GetOperand(producer, component);
+            components[component] = ir->GetOperand(producer, count == 1 ? 0 : component);
         }
     }
     WriteType(writer, type);

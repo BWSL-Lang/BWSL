@@ -274,3 +274,11 @@ assert.equal(divergent.file, '/Divergence.bwsl');
 assert.equal(divergent.line, 8);
 assert.match(divergent.message, /^sample\(\) runs in control flow that can differ .*\(the branch at line 8\)/);
 console.log('BWSL1302 reaches the WASM diagnostics with the parser notes: PASS');
+
+const dynamicOffset = JSON.parse(compile(divergenceSource.replace(
+  'sample(resources.tex, input.uv)', 'sample_offset(resources.tex, input.uv, int2(input.uv))'),
+  '', '-source-file /Offset.bwsl -spv'));
+assert.equal(dynamicOffset.success, false);
+assert.equal(dynamicOffset.errors.length, 1);
+assert.match(dynamicOffset.errors[0], /Fragment shader: line 8:\d+: Error: .*offsets must be constant integer vectors/);
+console.log('A nonconstant texel offset reports its source call in WASM: PASS');

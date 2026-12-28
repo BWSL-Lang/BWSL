@@ -86,6 +86,12 @@ and the offset describe only the spatial dimensions. A gather component
 must be a constant integer from 0 through 3. Depth comparisons require a
 2D, 2D array or cube texture.
 
+Sampling and load offsets must be constant integer vectors. The compiler
+checks this even with `--optimizations off`. For example, `int2(1, 0)` moves
+one texel along x. For portability, use constant offsets from -8 through
+7 per axis, including for `gather_offset`. Vulkan also allows a dynamic
+gather offset when the extended gather capability is available.
+
 Sampling levels, bias and comparison values accept a numeric scalar and
 convert it to `float`. A mip level passed to `load` or `texture_size` must be
 an `int` or `uint`. A storage image write takes the form

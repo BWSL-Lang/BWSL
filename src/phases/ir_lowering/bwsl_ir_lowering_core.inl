@@ -125,6 +125,7 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
     program.sourceNodes = (u32*)pool->Allocate(initialSize * sizeof(u32), 64);
     program.sourceScopes = (u32*)pool->Allocate(initialSize * sizeof(u32), 64);
     program.ssaFailureSourceNode = 0xFFFFFFFF;
+  program.hasTextureOffsets = false;
     // Scope 0: the stage's own body.
     program.debugScopeFunctions = program.debugScopeCalls = program.debugScopeParents = nullptr;
     program.debugScopeCount = program.debugScopeCapacity = 0;

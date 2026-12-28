@@ -7,6 +7,11 @@
 namespace BWSL {
 namespace Optimization {
 
+struct ConstantError {
+    u32 sourceNode = 0xFFFFFFFF;
+    const char* message = nullptr;
+};
+
 // Sparse conditional constant propagation (Wegman & Zadeck) over the IR
 // after SSA. It folds instructions whose operands are constant, scalars,
 // vectors and matrices alike, intrinsics included, and tracks the constant
@@ -27,9 +32,10 @@ namespace Optimization {
 // there can be assigned more than once.
 //
 // `optimizations` turns parts off (see core/bwsl_optimizations.h). Without
-// CONSTANT_PROPAGATION only COMMON_SUBEXPRESSIONS can still run.
-void PropagateConstants(IR::IRBuilder* builder, CFG* cfg,
-                        OptimizationSet optimizations = Optimizations::Default());
+// CONSTANT_PROPAGATION we still resolve required constant texture operands
+// and run expression numbering. A diagnostic names the original call.
+ConstantError PropagateConstants(IR::IRBuilder* builder, CFG* cfg,
+                                 OptimizationSet optimizations = Optimizations::Default());
 
 }  // namespace Optimization
 }  // namespace BWSL
