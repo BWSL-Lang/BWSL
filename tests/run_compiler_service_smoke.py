@@ -12,7 +12,7 @@ from register_namespace_tests import lowering_overflow_shader, overflow_shader
 ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, default=ROOT / 'build/compiler-service-smoke')
-parser.add_argument('--runner', type=Path, help='Run vertex stream draws with this equiv_runner')
+parser.add_argument('--runner', type=Path, help='Run vertex draws and compute dispatches with this equiv_runner')
 args = parser.parse_args()
 output = args.output.resolve()
 output.mkdir(parents=True, exist_ok=True)
@@ -87,5 +87,22 @@ def check_vertex_draws(runner, fixtures):
             print(f'Compiler service {name} vertex draw: PASS')
 
 
+def check_compute_dispatches(runner, fixtures):
+    values = tuple(5 + i * 7 for i in range(32))
+    inputs = fixtures / 'compute-in.bin'
+    inputs.write_bytes(struct.pack('<32I', *values))
+    for opt in ('on', 'off'):
+        output = fixtures / f'compute-{opt}.bin'
+        subprocess.run([runner, '--spirv', fixtures / f'compute-{opt}.spv', '--groups', '2', '1', '1',
+                        '--set', '1', '--input', inputs, '--input-binding', '0',
+                        '--output', output, '--output-binding', '1', '--output-size', '128'],
+                       check=True, timeout=30)
+        actual = struct.unpack('<32I', output.read_bytes())
+        expected = tuple(3 * value + i for i, value in enumerate(values))
+        assert actual == expected, (opt, actual, expected)
+        print(f'Compiler service compute-{opt} dispatch: PASS')
+
+
 if args.runner:
     check_vertex_draws(args.runner.resolve(), fixtures)
+    check_compute_dispatches(args.runner.resolve(), fixtures)

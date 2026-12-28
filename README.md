@@ -536,6 +536,15 @@ binding. The order of names in `use attributes` does not change locations.
 The [runtime draw test](tests/run_compiler_service_smoke.py) builds both buffer
 layouts for the same triangle and checks the resulting pixels.
 
+### Runtime compute passes
+
+Call `BWSLCompilerServiceCore::GetOrCompileVariant(pipeline, pass, 0)` for a
+compute pass. A successful variant provides `computeSpirv`, the live resource
+bindings in `resources`, and the declared `workgroupSizeX`, `workgroupSizeY`
+and `workgroupSizeZ`. These dimensions describe a single workgroup. The host
+chooses how many workgroups to dispatch. Compute passes reserve no vertex
+streams. An invalid pass or one with no executable stage returns `nullptr`.
+
 ## Syntax Highlighting
 
 The [VS Code extension](tools/vscode-bwsl) provides BWSL syntax highlighting and
