@@ -118,12 +118,11 @@ struct SPIRVBuilder {
     u32 workgroupSizeY = 1;
     u32 workgroupSizeZ = 1;
 
-    // ============= Constant Pools (parallel to IR) =============
-    alignas(64) u32* floatConstantIds;  // SPIR-V IDs for float constants
-    alignas(64) u32* intConstantIds;    // SPIR-V IDs for signed int constants
-    alignas(64) u32* uintConstantIds;   // SPIR-V IDs for unsigned int constants
-    alignas(64) u32* constantHashes;     // For deduplication
-    u32 constantCount;
+    // SPIR-V also synthesizes constants for array lengths, indices and
+    // memory scopes that may not be present in any IR constant pool.
+    U32Map floatConstantIds;
+    U32Map intConstantIds;
+    U32Map uintConstantIds;
     u32 boolTrueId = 0;                  // Cached OpConstantTrue ID
     u32 boolFalseId = 0;                 // Cached OpConstantFalse ID
     
@@ -286,7 +285,6 @@ struct SPIRVBuilder {
     std::vector<u32> debugScopeIds;     // Per IR debug scope: its DebugFunction, 0 until used
     std::vector<u32> debugInlinedAtIds; // Per IR debug scope: its DebugInlinedAt, 0 until used
     std::vector<std::pair<u32, u32>> debugFunctionIds;  // FUNCTION node -> DebugFunction
-    std::vector<std::pair<u32, u32>> debugConstants;    // Value -> its 32-bit OpConstant
     std::vector<u32> debugTypeIds;      // Per CoreType: its debug type, 0 until used
     std::vector<std::pair<u32, u32>> debugStructTypes;  // Struct hash -> DebugTypeComposite (0: not described)
     struct DebugArrayType {
@@ -407,6 +405,7 @@ struct SPIRVBuilder {
     u32 GetStorageImageTypeId();        // Get OpTypeImage ID for 2D storage image (read/write)
 
     // Constant management
+    u32 GetNumericConstantId(CoreType type, u32 bits);
     u32 GetFloatConstantId(float value);
     u32 GetIntConstantId(u32 value, bool isUnsigned = false);
     u32 GetBoolConstantId(bool value);  // Returns OpConstantTrue or OpConstantFalse

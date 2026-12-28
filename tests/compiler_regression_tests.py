@@ -187,10 +187,47 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         res = _run([compiler, src, "-spv", "-gles", "-validation", "strict", "-o", out], root)
         check("struct_over_32_fields", res.returncode == 0, res.stdout)
 
+        from local_debug_names_tests import instructions
+
+        # Check both signednesses and all-ones keys after several table
+        # growths. Synthesized SPIR-V constants must also be interned.
+        ops = "\n".join(f"a += {i}u; b += {i}; a ^= 100000u;" for i in range(1, 300))
+        src = _write_lf(root / "pool.bwsl", """pipeline Pool {
+    resources { output: buffer<uint> }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            uint a = input.global_id.x;
+            int b = int(a);
+""" + ops + """
+            a ^= 0xffffffffu;
+            resources.output[0] = a + uint(b);
+            resources.output[1] = a & 0xffffffffu;
+        }
+    }
+}
+""")
+        out = root / "pool"
+        res = _run([compiler, src, "-spv", "-debug-info", "--optimizations", "off",
+                    "-validation", "strict", "-o", out], root)
+        if res.returncode:
+            check("typed_scalar_constant_pool", False, res.stdout)
+        else:
+            code = list(instructions(out / "pool.comp.spv"))
+            # OpTypeInt carries the signedness. OpConstant carries the bits.
+            types = {args[0]: args[2] for op, args in code if op == 21}
+            constants = [(types[args[0]], args[2]) for op, args in code
+                         if op == 43 and args[0] in types]
+            expected = {(sign, i) for sign in (0, 1) for i in range(1, 300)}
+            expected.add((0, 100000))
+            expected.add((0, 0xFFFFFFFF))
+            check("typed_scalar_constant_pool", expected <= set(constants) and
+                  len(constants) == len(set(constants)), f"{len(constants)} constants, "
+                  f"{len(set(constants))} unique, {len(expected - set(constants))} missing")
+
         # Both dimensions of the struct metadata can outgrow their old
         # capacities. Registering nested types also grows the tables while
         # the outer struct's layout is still being computed.
-        from local_debug_names_tests import instructions
         for nested in (False, True):
             name = "many_nested_structs" if nested else "wide_uniform"
             count = 80 if nested else 300

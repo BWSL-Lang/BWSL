@@ -269,9 +269,8 @@ static u32 FloatToBits(float value) {
     return bits;
 }
 
-// Folding stays away from values a device may compute differently: NaN and
-// infinities, denormals (which GPUs may flush to zero) and -0.0 (which the
-// constant pool merges with +0.0).
+// Leave exceptional values and denormals to the device. Keep -0.0 out of
+// the lattice since branch simplification tests constant bits for zero.
 static bool IsFoldableFloat(float value) {
     return std::isfinite(value) && std::fpclassify(value) != FP_SUBNORMAL &&
            !(value == 0.0f && std::signbit(value));
