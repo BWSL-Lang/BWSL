@@ -177,6 +177,36 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             check(name, result.returncode != 0 and len(diagnostics) == 1 and
                   diagnostics[0]["phase"] == "parse" and expected in diagnostics[0]["message"], result.stdout)
 
+        # A compound store needs a read and a write, but a bad subscript
+        # must be reported just once at the original index.
+        indexed = """pipeline Indices {
+    struct Pair { float x; float y; }
+    enum Mode { Idle, Active(float x) }
+    resources { data: buffer<Pair> numbers: buffer<float> }
+    pass "P" { use resources { data, numbers } compute "C" [1, 1, 1] {
+        float2 v = float2(1.0, 2.0);
+        mat2 m = mat2(1.0);
+        BODY
+    } }
+}
+"""
+        for name, body, expected in (
+            ("negative_load", "float x = resources.numbers[-1];", "storage buffer index cannot be negative"),
+            ("negative_store", "resources.numbers[0 - 1] = 2.0;", "storage buffer index cannot be negative"),
+            ("negative_field", "resources.data[-1].x++;", "storage buffer index cannot be negative"),
+            ("negative_field_read", "float x = resources.data[-1].y;", "storage buffer index cannot be negative"),
+            ("pointer_load", "float^ p = ^v.x; float x = p[0];", "cannot index a pointer"),
+            ("pointer_store", "float^ p = ^v.x; p[0] = 1.0;", "cannot index a pointer"),
+            ("struct", "Pair p; p[1] = p;", "cannot index a struct"),
+            ("struct_read", "Pair p; Pair q = p[1];", "cannot index a struct"),
+            ("enum", "Mode m0 = Mode::Active(1.0); Mode n = m0[0];", "cannot index a struct or enum"),
+            ("vector_update", "v[0xffffffffu] += 1.0;", "index 4294967295 is out of bounds"),
+            ("matrix_column", "m[2][0] = 1.0;", "index 2 is out of bounds for mat2"),
+            ("matrix_type", "m[true][0] = 1.0;", "index must be an int or uint"),
+            ("mixed_shift", "float x = v[2 << 1u];", "index 4 is out of bounds"),
+        ):
+            check_lowering_error(f"index_{name}", indexed, body, expected)
+
         # A known name with the wrong arguments used to fall through to an
         # invalid constructor or an unlocated "Function not found" message.
         overload_shader = """pipeline Calls {

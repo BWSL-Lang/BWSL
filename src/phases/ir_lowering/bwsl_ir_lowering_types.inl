@@ -1032,9 +1032,10 @@ inline bool TryFoldArrayIndex(AST* ast, NodeRef ref, s64* value, bool* isUnsigne
     *value = left != 0; *isUnsigned = false; return true;
   }
   if (!TryFoldArrayIndex(ast, op.right, &right, &rightUnsigned, depth + 1)) return false;
-  // Mixed signedness follows normal lowering, which can change with overloads;
-  // leave those cases to runtime rather than guessing a conversion here.
-  if (leftUnsigned != rightUnsigned) return false;
+  // Match the left operand's signedness, as in ordinary binary lowering.
+  if (leftUnsigned != rightUnsigned)
+    right = leftUnsigned ? static_cast<s64>(static_cast<u32>(right))
+                         : static_cast<s64>(static_cast<s32>(right));
   *isUnsigned = leftUnsigned;
   switch (op.op) {
   case BinaryOpType::ADD: *value = left + right; break;
@@ -1132,6 +1133,7 @@ inline bool IRLowering::LowerGridIndex(const ArrayAccessData &access,
 
 inline bool IRLowering::LowerSubscript(const ArrayAccessData &access,
                                        u16 &base, u16 &index) {
+  const auto errorsBefore = diagnostics.size();
   NodeRef root = access.array;
   u32 depth = 1;
   while (root.Type() == ASTNodeType::ARRAY_ACCESS) {
@@ -1159,6 +1161,9 @@ inline bool IRLowering::LowerSubscript(const ArrayAccessData &access,
   }
   if (depth > 1) base = LowerExpression(access.array);
   index = LowerIndexExpression(access.index);
+  // A failed inner projection cannot be the base of another access or
+  // the read-modify-write used to store a component.
+  if (diagnostics.size() != errorsBefore) return false;
   const u32 local = IR::LocalArrayIndex(&program, base);
   if (local < program.localArrayCount)
     return CheckConstIndexInBounds(index, access.index, program.localArraySizes[local]);
@@ -1171,13 +1176,35 @@ inline bool IRLowering::LowerSubscript(const ArrayAccessData &access,
       return CheckConstIndexInBounds(index, access.index, program.sharedArraySizes[binding]);
     if ((storage & IRProgram::STORAGE_IS_UNIFORM_ARRAY) && binding < 32)
       return CheckConstIndexInBounds(index, access.index, program.uniformArrayLengths[binding]);
-    if (storage & IRProgram::STORAGE_IS_PTR) return true;
+    if (IsPointerValue(base)) {
+      ReportErrorAt(access.index, "Error: cannot index a pointer, dereference it with postfix ^\n");
+      return false;
+    }
+    if (storage & IRProgram::STORAGE_IS_PTR) {
+      CheckStorageIndex(index, access.index);
+      return true;
+    }
   }
-  if (mask(GetRegisterType(base)) & TypeMasks::SCALAR_TYPES) {
+  const auto baseType = GetRegisterType(base);
+  if (baseType == CoreType::CUSTOM || baseType == CoreType::ENUM) {
+    ReportErrorAt(access.index, "Error: cannot index a struct or enum value\n");
+    return false;
+  }
+  if (mask(baseType) & TypeMasks::SCALAR_TYPES) {
     ReportErrorAt(access.index, "Error: cannot index a scalar value\n");
     return false;
   }
   return true;
+}
+
+// A storage buffer has a run-time length, but still starts at zero.
+// Retain the element's type for diagnostics on a following field access.
+inline void IRLowering::CheckStorageIndex(u16 indexReg, NodeRef indexExpr) {
+  s64 value;
+  if (GetRegisterType(indexReg) == CoreType::INT &&
+      TryGetConstIndex(indexReg, indexExpr, &value) && value < 0) {
+    ReportErrorAt(indexExpr, "Error: storage buffer index cannot be negative\n");
+  }
 }
 
 // Reads the value of an index that is a constant register or folds to one.

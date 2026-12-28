@@ -611,6 +611,7 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
       if (!emit) return true;
       u16 base = LowerExpression(access.array, ExpressionUse::Collection);
       u16 index = LowerIndexExpression(access.index);
+      CheckStorageIndex(index, access.index);
       out->reg = pointer(*out, (buffer->bindingIndex << IRProgram::STORAGE_BINDING_SHIFT) |
                                    IRProgram::STORAGE_IS_PTR);
       if (out->reg == 0xFFFF) return false;
@@ -1145,9 +1146,11 @@ inline void IRLowering::LowerAssignment(NodeRef ref) {
   if (assign.isCompound && assign.value.Type() == ASTNodeType::BINARY_OP) {
     // Resolve a compound assignment's lvalue exactly once. AST cloning may
     // give the desugared binary operand a different node from the target.
+    const auto errorsBefore = diagnostics.size();
     CaptureTargetIndices(assign.target);
     u16 oldValue = LowerExpression(assign.target);
-    if (hadError && (oldValue == IR::UnusedOperand || GetRegisterType(oldValue) == CoreType::INVALID)) return;
+    if (diagnostics.size() != errorsBefore || oldValue == IR::UnusedOperand ||
+        GetRegisterType(oldValue) == CoreType::INVALID) return;
     nodeRegisters.Set(ast->GetBinaryOp(assign.value).left.packed, oldValue);
   }
   u16 valueReg = LowerExpression(assign.value);
@@ -2069,7 +2072,7 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
     if (ResolveDirectStructArrayFieldAccess(this, access.array, &direct)) {
       u16 idxReg = LowerIndexExpression(access.index);
       u32 length = program.structFieldArraySizes[direct.fieldOffset + direct.fieldIndex];
-      if (!CheckConstIndexInBounds(idxReg, access.index, length)) return 0;
+      if (!CheckConstIndexInBounds(idxReg, access.index, length)) return InvalidValue();
       u16 elemReg = AllocateRegister();
       builder.EmitInstruction(OP_STRUCT_ARRAY_EXTRACT, elemReg,
                               direct.objectReg, direct.fieldIndex, idxReg);
@@ -2090,9 +2093,8 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
   }
 
   u16 baseReg, indexReg;
-  // Register 0 may itself be an array. A neutral scalar prevents a bad
-  // coordinate from producing a second whole-array diagnostic at the use.
-  if (!LowerSubscript(access, baseReg, indexReg)) return EmitConstantInt(0);
+  // Neither register 0 nor an invented scalar has the element's type.
+  if (!LowerSubscript(access, baseReg, indexReg)) return InvalidValue();
   return EmitIndexedLoad(baseReg, indexReg, access.index);
 }
 

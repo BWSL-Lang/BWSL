@@ -1120,6 +1120,7 @@ struct IRLowering {
   bool LowerGridIndex(const ArrayAccessData &access, const ArenaArray<u32> &dims,
                       u32 dimension, u16 &index);
   bool CheckConstIndexInBounds(u16 indexReg, NodeRef indexExpr, u32 length);
+  void CheckStorageIndex(u16 indexReg, NodeRef indexExpr);
   bool TryGetConstIndex(u16 indexReg, NodeRef indexExpr, s64* value);
 
   u16 EmitConstantUint(u32 value);
