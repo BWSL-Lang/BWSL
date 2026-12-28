@@ -253,9 +253,7 @@ static void VisitInstruction(CseData* data, u32 inst) {
 
 static void VisitBlock(CseData* data, u32 block) {
     const IRProgram* ir = data->ir;
-    for (u32 p = 0; p < ir->phiCount; p++) {
-        if (ir->phiBlockIndices[p] == block) AssignValue(data, ir->phiResultRegs[p], NO_VALUE);
-    }
+    for (u32 p : ir->PhisForBlock(block)) AssignValue(data, ir->phiResultRegs[p], NO_VALUE);
     for (u32 i = data->cfg->firstInst[block]; i <= data->cfg->lastInst[block]; i++) VisitInstruction(data, i);
 }
 
