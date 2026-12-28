@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 from equivalence_common import compare_bytes, ordered_compute_outputs
-from raster_reference import raster_reference
+from raster_reference import compare_raster_colors, raster_reference
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -111,7 +111,7 @@ def run_raster(name: str, directory: Path, config: dict, oracle: Path) -> tuple[
         stages.append(files[0])
     try:
         colors, depth = raster_reference(config, webgpu=True)
-        if colors is None or (config.get("check_depth", config.get("depth")) and depth is None):
+        if not colors or (config.get("check_depth", config.get("depth")) and depth is None):
             return name, "fail", ["missing independent raster reference"]
         case = {"width": config["width"], "height": config["height"], "mrt": config.get("mrt", 1),
                 "depth": config.get("depth", False), "bindings": raster_bindings(stages, config)}
@@ -126,7 +126,9 @@ def run_raster(name: str, directory: Path, config: dict, oracle: Path) -> tuple[
         return name, "fail", ["WGSL render failed", (result.stdout + result.stderr).strip()[-1000:]]
     output = json.loads(result.stdout)
     tolerance = config.get("tolerance", 0.0)
-    errors = ["color " + note for note in compare(output["color"], words(colors, "float"), "float", tolerance)]
+    raw = struct.pack(f"<{len(output['color'])}I", *output["color"])
+    ok, detail = compare_raster_colors(colors, raw, config)
+    errors = [] if ok else ["color " + detail]
     if depth is not None:
         errors += ["depth " + note for note in compare(output["depth"], words(depth, "float"), "float",
                                                         config.get("depth_tolerance", tolerance))]
