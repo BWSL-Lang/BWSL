@@ -42,6 +42,14 @@ Current intended model:
   output. That reflection is the authoritative ABI for set, binding, stage, and
   access information.
 
+Texture and sampler handles come from resource bindings. They can be passed
+to matching helper parameters and texture operations. Arithmetic, numeric
+conversions and aggregate fields cannot use a handle as a number. For a
+sampling, gather or load call with a separate sampler, pass the sampler
+immediately after the texture. For example, both
+`sample_lod(tex, uv, lod)` and `sample_lod(tex, samp, uv, lod)` are valid.
+`store(image, coords, value)` requires an `image2D` target.
+
 Texture/sampler pairs that are used one-to-one may use a combined sampled-image
 descriptor. Reusing a texture with different samplers, or sharing a sampler
 between textures, preserves each sampler's identity through separate image and

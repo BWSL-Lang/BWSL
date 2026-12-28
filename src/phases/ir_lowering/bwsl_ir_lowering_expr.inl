@@ -254,6 +254,14 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, ExpressionUse use) {
     break;
   }
 
+  // A handle shares its operand encoding with uint constants. Only the
+  // argument resolver may interpret it, using the source expression's type.
+  if (use != ExpressionUse::Argument && use != ExpressionUse::ImageTarget &&
+      IR::IsResourceHandle(result) &&
+      GetResourceHandleType(ref, result) != CoreType::INVALID) {
+    ReportErrorAt(ref, "Error: a texture or sampler requires a matching resource parameter\n");
+    result = InvalidValue();
+  }
   if (result != 0xFFFF) {
     nodeRegisters.Set(ref.packed, result);
   }
@@ -666,6 +674,8 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
 
   u16 operand = unop.op == UnaryOpType::DEREFERENCE
                     ? LowerExpression(unop.operand) : LowerNonArrayExpression(unop.operand);
+  if (hadError && (operand == IR::UnusedOperand || GetRegisterType(operand) == CoreType::INVALID))
+    return operand;
   u16 dest = AllocateRegister();
 
   OpCode op = OP_NOP;

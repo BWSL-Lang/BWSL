@@ -687,9 +687,9 @@ struct IRLowering {
     ~LowerDepthGuard() { --d; }
   };
 
-  // A buffer or fixed uniform array can provide elements, but cannot be
-  // used as a single value even though its register has the element type.
-  enum class ExpressionUse { Value, Statement, Collection };
+  // Collection roots and resource handles share the operand encoding of
+  // ordinary values. Keep their allowed uses explicit at the call site.
+  enum class ExpressionUse { Value, Statement, Collection, Argument, ImageTarget };
   u16 LowerExpression(NodeRef ref, ExpressionUse use = ExpressionUse::Value);
   u16 LowerNonArrayExpression(NodeRef ref);
   bool IsArrayValue(u16 reg) const {
@@ -1073,7 +1073,8 @@ struct IRLowering {
                                  const OverloadTypeMask *arguments);
   NodeRef SpecializeFunction(NodeRef function, const OverloadTypeMask *arguments);
 
-  u16 LowerTextureSample(NodeRef ref);
+  bool CheckTextureArguments(NodeRef ref, const FunctionCallData &call, const u16 *args,
+                             const StdLib::IntrinsicData &data, bool &explicitSampler);
 
   const ResourceData* FindResource(NodeRef expr) const;
   // Texture arrays ("textures: texture2D[4]") bind element i at slot
@@ -1111,6 +1112,13 @@ struct IRLowering {
   u16 CombineLoopCondition(u16 condReg);
 
   u16 AllocateRegister();
+  // Cache an invalid value after diagnosing an expression. The unused
+  // operand marker is also a cache miss and would cause repeated errors.
+  u16 InvalidValue() {
+    const u16 reg = AllocateRegister();
+    SetRegisterType(reg, CoreType::INVALID);
+    return reg;
+  }
 
   u16 EmitConstantInt(u32 value);
   // Reports a constant index past a vector's components or a matrix's

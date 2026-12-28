@@ -1144,6 +1144,7 @@ inline void IRLowering::LowerAssignment(NodeRef ref) {
     // give the desugared binary operand a different node from the target.
     CaptureTargetIndices(assign.target);
     u16 oldValue = LowerExpression(assign.target);
+    if (hadError && (oldValue == IR::UnusedOperand || GetRegisterType(oldValue) == CoreType::INVALID)) return;
     nodeRegisters.Set(ast->GetBinaryOp(assign.value).left.packed, oldValue);
   }
   u16 valueReg = LowerExpression(assign.value);
@@ -2419,6 +2420,7 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
       access.object.Type() == ASTNodeType::ARRAY_ACCESS) {
     // First, lower the object (e.g., attributes.normal -> float3 register)
     u16 objectReg = LowerExpression(access.object);
+    if (hadError && GetRegisterType(objectReg) == CoreType::INVALID) return objectReg;
 
     // Check if the object register has a struct type (e.g., resources.lights
     // -> LightSourcesSoA)
@@ -2781,7 +2783,7 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
          (resData.type == ResourceBinding::UniformBuffer && resData.arraySize))) {
       ReportErrorAt(ref, ("Error: index resources." + access.member.ToString() +
                           " to access an individual element\n").c_str());
-      return EmitConstantInt(0);
+      return InvalidValue();
     }
     // GLSL, Metal and WGSL have no empty structs to lay out in a buffer.
     if ((resData.type == ResourceBinding::StorageBuffer ||
@@ -2869,7 +2871,10 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
         break;
 
     case ResourceBinding::StorageImage:
-        // Storage image (read/write texture) - encode slot same as texture
+        if (use != ExpressionUse::ImageTarget) {
+          ReportErrorAt(ref, "Error: an image2D resource must be the target of store()\n");
+          return InvalidValue();
+        }
         dest = IR::MakeResourceHandle(resData.bindingIndex);
         break;
 
