@@ -397,7 +397,14 @@ C-style `for` loops are not supported inside eval contexts.
 
 `eval loop (count)` requires a compile-time integer count. `eval loop { ... }
 until (condition)` requires `condition` to be a compile-time value on each
-iteration. Infinite eval loops without an `until` condition are rejected.
+iteration. An uncounted eval loop must have an `until` condition.
+
+Range, collection, counted and while loops executed at compile time support
+`break`, `skip`, and their conditional forms. They target the innermost loop
+in the current function. A `skip` still checks the `until` condition. A
+`break` or an eval function return bypasses it. Runtime statements emitted
+before the exit remain in the expanded code. Counts may use the full `uint`
+range, subject to the same execution budgets.
 
 The pass enforces expansion budgets for executed statements, emitted
 statements, loop iterations, cloned nodes, and clone depth.

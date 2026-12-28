@@ -1,0 +1,73 @@
+pipeline EvalLoopExits {
+    resources { output: buffer<int> }
+
+    eval nested :: (int limit) -> int {
+        int score = 0;
+        for (i in 0..5) {
+            break if (i == limit);
+            for (j in 0..4) {
+                skip if (j == 1);
+                if (j == 3) { break; }
+                score += 10 * i + j;
+            }
+        }
+        return score;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            eval int i = 0;
+            eval int checks = 0;
+            eval int sum = 0;
+            eval loop (4) {
+                ++i;
+                skip if (i == 1);
+                break if (i == 3);
+                sum += i;
+            } until (++checks == 3);
+            resources.output[0] = 100 * i + 10 * checks + sum;
+
+            i = 0;
+            checks = 0;
+            eval loop {
+                ++i;
+                skip;
+                i += 100;
+            } until (++checks == 2);
+            resources.output[1] = 10 * i + checks;
+
+            i = 0;
+            sum = 0;
+            eval while (i < 9) {
+                i++;
+                skip if (i == 2);
+                break if (i == 5);
+                sum += i;
+            }
+            resources.output[2] = sum;
+
+            const int[4] values = {2, 3, 7, 9};
+            sum = 0;
+            eval for (v in values) {
+                skip if (v == 3);
+                break if (v == 9);
+                sum += v;
+            }
+            resources.output[3] = sum;
+
+            int emitted = 0;
+            eval for (k in 0..6) {
+                skip if (k == 1);
+                break if (k == 4);
+                emitted += nested(k);
+            }
+            resources.output[4] = emitted;
+            eval loop (0xffffffffu) {
+                sum++;
+                break;
+            }
+            resources.output[5] = sum;
+        }
+    }
+}
