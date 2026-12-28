@@ -67,7 +67,6 @@ void Parser::RecordMemberSources(NodeRef container) {
 NodeRef Parser::RecordFoldedConstant(NodeRef literal, NodeRef qualifier, TokenRef nameToken) {
     if (literal.IsNull()) return literal;
     FoldedConstantData data{};
-    data.literal = literal.packed;
     data.qualifier = qualifier;
     data.name = ArenaString::Make(sourceBase(), stream->GetOffset(nameToken),
                                   stream->GetLength(nameToken));
@@ -79,7 +78,7 @@ NodeRef Parser::RecordFoldedConstant(NodeRef literal, NodeRef qualifier, TokenRe
             data.moduleNameHash = symbolTable.modules[moduleIdx].name.nameHash;
         }
     }
-    ast->foldedConstants.Push(arena, data);
+    ast->AddFoldedConstant(literal, data);
     return literal;
 }
 

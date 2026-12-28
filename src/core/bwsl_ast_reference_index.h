@@ -252,9 +252,6 @@ public:
         : ast_(ast), errors_(errors), shadowNotes_(shadowNotes) {}
 
     Index Build() {
-        for (u32 i = 0; i < ast_.foldedConstants.count; i++) {
-            foldedConstants_[ast_.foldedConstants[i].literal] = &ast_.foldedConstants[i];
-        }
         Predeclare();
 
         for (u32 i = 0; i < ast_.modules.count; i++) {
@@ -451,7 +448,6 @@ private:
     std::unordered_map<std::string, Binding> interfaces_;
     // Module- and pipeline-level constants, keyed by ScopedKey(owner, name).
     std::unordered_map<std::string, Binding> consts_;
-    std::unordered_map<u32, const FoldedConstantData*> foldedConstants_;
 
     std::vector<std::unordered_map<std::string, Binding>> scopes_;
     std::unordered_set<u32> visitedFunctions_;
@@ -1685,9 +1681,8 @@ private:
                 return {binding.type, binding.id};
             }
             case ASTNodeType::LITERAL: {
-                auto folded = foldedConstants_.find(ref.packed);
-                if (folded != foldedConstants_.end()) {
-                    ExprInfo constant = VisitFoldedConstant(ref, *folded->second);
+                if (const auto* folded = ast_.FindFoldedConstant(ref)) {
+                    ExprInfo constant = VisitFoldedConstant(ref, *folded);
                     if (!constant.type.empty()) return constant;
                 }
                 const LiteralValue& value = ast_.GetLiteral(ref).value;
@@ -1748,9 +1743,8 @@ private:
             case ASTNodeType::FUNCTION_CALL: {
                 // A folded vector constant is a synthesized constructor call;
                 // index the constant it was written as, not the constructor.
-                auto folded = foldedConstants_.find(ref.packed);
-                if (folded != foldedConstants_.end()) {
-                    ExprInfo constant = VisitFoldedConstant(ref, *folded->second);
+                if (const auto* folded = ast_.FindFoldedConstant(ref)) {
+                    ExprInfo constant = VisitFoldedConstant(ref, *folded);
                     if (!constant.type.empty()) return constant;
                 }
                 return VisitCall(ref);
