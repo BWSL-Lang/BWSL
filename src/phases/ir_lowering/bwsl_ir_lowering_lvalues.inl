@@ -377,9 +377,15 @@ inline bool IRLowering::ResolveLocalFieldAt(
 
   u16 dest = AllocateRegister();
   if (dest >= MAX_REGISTERS) return false;
-  builder.EmitInstruction(OP_LOCAL_FIELD_PTR, dest, base.reg,
-                          static_cast<u16>(index));
+  builder.EmitInstruction(base.inStorage ? OP_STORAGE_FIELD : OP_LOCAL_FIELD_PTR,
+                          dest, base.reg, static_cast<u16>(index));
   program.metadata[builder.currentInstruction - 1] = base.structHash;
+  if (base.inStorage) {
+    SetRegisterType(dest, fieldType);
+    program.registerStructTypes[dest] = out->structHash;
+    out->reg = dest;
+    return true;
+  }
   SetRegisterType(dest, CoreType::CUSTOM);
   program.registerStorageInfo[dest] =
       (static_cast<u32>(base.reg) << 16) |
@@ -406,10 +412,11 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
     }
     if (const auto *var = FindBinding(ident.name.nameHash)) {
       const bool indirect = ident.identifierKind == SpecialIdentifier::SELF &&
-                            IsPointerValue(var->reg);
+                            (var->storageReceiver || IsPointerValue(var->reg));
       if (!indirect && !IsInPlaceStructVariable(var->reg)) return false;
       *out = {};
       out->isPointer = indirect;
+      out->inStorage = var->storageReceiver;
       out->reg = out->rootReg = var->reg;
       out->type = CoreType::CUSTOM;
       out->structHash = program.registerStructTypes[var->reg];
@@ -419,7 +426,9 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
     // A receiver field named without `self.` inside a struct method.
     if (currentStructMethodTypeHash == 0) return false;
     LocalPlace self;
-    self.isPointer = IsPointerValue(currentStructMethodSelfReg);
+    const auto *binding = FindBinding(Utils::HashStr("self"));
+    self.inStorage = binding && binding->storageReceiver;
+    self.isPointer = self.inStorage || IsPointerValue(currentStructMethodSelfReg);
     if (!self.isPointer && !IsInPlaceStructVariable(currentStructMethodSelfReg)) return false;
     self.reg = self.rootReg = currentStructMethodSelfReg;
     self.type = CoreType::CUSTOM;
@@ -502,12 +511,15 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
 inline bool IRLowering::EmitLocalElementPointer(LocalPlace *place, u16 index) {
   u16 dest = AllocateRegister();
   if (dest >= MAX_REGISTERS) return false;
-  builder.EmitInstruction(OP_LOCAL_INDEX_PTR, dest, place->reg, index);
-  SetRegisterType(dest, CoreType::CUSTOM);
-  program.registerStorageInfo[dest] =
-      (static_cast<u32>(place->reg) << 16) |
-      (static_cast<u32>(place->type) << 8) | IRProgram::STORAGE_IS_PTR |
-      IRProgram::STORAGE_IS_FIELD_PTR;
+  builder.EmitInstruction(place->inStorage ? OP_STORAGE_INDEX : OP_LOCAL_INDEX_PTR,
+                          dest, place->reg, index);
+  SetRegisterType(dest, place->inStorage ? place->type : CoreType::CUSTOM);
+  if (!place->inStorage) {
+    program.registerStorageInfo[dest] =
+        (static_cast<u32>(place->reg) << 16) |
+        (static_cast<u32>(place->type) << 8) | IRProgram::STORAGE_IS_PTR |
+        IRProgram::STORAGE_IS_FIELD_PTR;
+  }
   program.registerStructTypes[dest] = place->structHash;
   place->reg = dest;
   place->arrayLength = 0;
@@ -520,9 +532,9 @@ inline u16 IRLowering::TryLoadLocalPlace(NodeRef expr) {
       place.arrayLength != 0) {
     return 0xFFFF;
   }
-  ResolveLocalPlace(expr, true, &place);
+  if (!ResolveLocalPlace(expr, true, &place)) return IR::UnusedOperand;
   u16 dest = AllocateRegister();
-  builder.EmitInstruction(OP_LOCAL_LOAD, dest, place.reg);
+  builder.EmitInstruction(place.inStorage ? OP_STORAGE_LOAD : OP_LOCAL_LOAD, dest, place.reg);
   SetRegisterType(dest, place.type);
   RecordEnumField(dest, place.fieldOwnerHash, place.fieldIndex);
   if (dest < MAX_REGISTERS) program.registerStructTypes[dest] = place.structHash;
@@ -551,6 +563,10 @@ inline bool IRLowering::TryStoreLocalPlace(NodeRef target, u16 valueReg) {
     root.initialized = true;
   }
   if (place.arrayLength != 0) {
+    if (place.inStorage) {
+      ReportErrorAt(target, "Error: assign a storage buffer's array field one element at a time\n");
+      return true;
+    }
     if (ResolveLocalPlace(target, true, &place))
       StoreArrayValue(target, place.rootReg, valueReg, &place);
     return true;
