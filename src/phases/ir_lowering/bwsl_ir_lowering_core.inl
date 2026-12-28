@@ -305,6 +305,8 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   controlDepth = 0;
   variableDepth.clear();
   // Their blocks were in the previous stage's pool.
+  loopExitStarts = {};
+  loopExits = {};
   pointerEvents = {};
   pointerEventArguments = {};
   pointerLoopDepths = {};

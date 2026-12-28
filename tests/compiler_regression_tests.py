@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for structs >32 fields, >16 parameters, module constants
-used above their declaration, module pass blocks, nested uniform struct array
-indexing, and attribute reflection locations."""
+"""Generated regressions for control flow, types, modules and reflection."""
 from __future__ import annotations
 
 import json
@@ -48,6 +46,33 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         root = Path(tmp)
         mods = root / "mods"
         mods.mkdir()
+
+        # An unpatched exit used to branch back to the shader entry block
+        # after 32 exits of either kind. Nested loops must also preserve the
+        # exit sites that the outer loop emitted before entering the inner one.
+        for name, body in (
+            ("many_breaks", "loop (2) { " + "".join(
+                f"break if (i == {v}u); " for v in range(64)) + "result++; }"),
+            ("many_skips", "loop (2) { " + "".join(
+                f"skip if (i == {v}u); " for v in range(64)) + "result++; }"),
+            ("nested_exits", "loop (1) { result++; break if (i == 1u); " * 24 +
+             "result += 2; " + "skip if (i == 0u); } " * 24),
+        ):
+            src = _write_lf(root / f"{name}.bwsl", f"""pipeline Exits {{
+    resources {{ output: buffer<int> }}
+    pass "P" {{
+        use resources {{ output }}
+        compute "C" [2, 1, 1] {{
+            uint i = input.global_id.x;
+            int result = 0;
+            {body}
+            resources.output[i] = result;
+        }}
+    }}
+}}
+""")
+            res = _run([compiler, src, "-spv", "-validation", "strict", "-o", root / name], root)
+            check(name, res.returncode == 0, res.stdout)
 
         # A long alias chain used to stop at 16 in lowering and at 32 in
         # reference indexing. Keep the chain in the source for both passes.
