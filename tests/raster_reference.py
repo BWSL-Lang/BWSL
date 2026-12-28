@@ -4,15 +4,17 @@ from __future__ import annotations
 import math
 import struct
 
+from equivalence_common import compare_bytes
 
-def _texture_color(kind: str, spec: dict, u: float, v: float) -> tuple:
+
+def _texture_color(kind: str, spec: dict, u: float, v: float, scale: float) -> tuple:
     # Each texture covers the viewport exactly, with one sample per texel.
     def sample(index):
         tex = spec["textures"][index]
         x, y = int(u * tex["width"]), int(v * tex["height"])
         # Round the sample to binary32 before any shader arithmetic.
         pixel = tex["pixels"][y * tex["width"] + x]
-        return struct.unpack("<4f", struct.pack("<4f", *(channel / 255 for channel in pixel)))
+        return struct.unpack("<4f", struct.pack("<4f", *(channel * scale for channel in pixel)))
 
     r, g, b, a = color = sample(0)
     if kind in ("tex_read", "tex_param"):
@@ -24,8 +26,8 @@ def _texture_color(kind: str, spec: dict, u: float, v: float) -> tuple:
     if kind == "tex_swizzle":
         return b, g, r, a
     if kind == "tex_scale_ubo":
-        scale = spec["resources"][0]["values"][0]
-        return r * scale, g * scale, b * scale, a
+        gain = spec["resources"][0]["values"][0]
+        return r * gain, g * gain, b * gain, a
     raise ValueError(f"unknown texture reference {kind!r}")
 
 
@@ -76,8 +78,6 @@ def _color(kind: str, spec: dict, x: int, y: int, u: float, v: float, target: in
         dot = sum(p * q for p, q in zip(a, b)) / scale
         cross_z = (a[0] * b[1] - a[1] * b[0]) / scale
         return (dot + 1) / 2, math.sqrt(max(0, 1 - dot * dot)), (cross_z + 1) / 2, 1
-    if kind.startswith("tex_"):
-        return _texture_color(kind, spec, u, v)
     if kind == "ubo_matrix":
         # Invert the diagonal scale. The fixture's original triangle in UV
         # space is (0,0), (2,0), (0,2). The far edge is excluded by rasterization.
@@ -96,13 +96,33 @@ def _color(kind: str, spec: dict, x: int, y: int, u: float, v: float, target: in
     raise ValueError(f"unknown raster reference {kind!r}")
 
 
-def raster_reference(spec: dict, *, webgpu: bool = False) -> tuple[list | None, list | None]:
-    """Return attachment-major colors and, for depth fixtures, a depth image."""
+def compare_raster_colors(images: list[list], actual: bytes, spec: dict) -> tuple[bool, str]:
+    """Require one conversion rule to match every RGBA32Float pixel."""
+    if not images:
+        return False, "no reference image"
+    for colors in images:
+        expected = struct.pack(f"<{len(colors)}f", *colors)
+        ok, detail = compare_bytes(expected, actual, spec)
+        if ok:
+            return True, ""
+    return False, detail
+
+
+def raster_reference(spec: dict, *, webgpu: bool = False) -> tuple[list[list], list | None]:
+    """Return complete candidate color images and, for depth fixtures, a depth image."""
     kind = spec.get("raster_reference")
     if not kind:
-        return spec.get("expected_values"), spec.get("expected_depth")
+        images = [spec["expected_values"]] if "expected_values" in spec else []
+        return images, spec.get("expected_depth")
     width, height = spec["width"], spec["height"]
-    colors, depths = [], []
+    # Metal and Lavapipe round UNORM8 samples differently. One divides
+    # directly by 255, the other multiplies by a binary32 reciprocal.
+    # Model both with exact image comparisons, keeping the original tolerance.
+    scales = ()
+    if kind.startswith("tex_"):
+        scales = (1 / 255, struct.unpack("<f", struct.pack("<f", 1 / 255))[0])
+    images = [[], []] if scales else [[]]
+    depths = []
     for target in range(spec.get("mrt", 1)):
         for y in range(height):
             # Both readbacks start at framebuffer row zero. Vulkan uses a
@@ -112,7 +132,11 @@ def raster_reference(spec: dict, *, webgpu: bool = False) -> tuple[list | None, 
                 v = 1 - v
             for x in range(width):
                 u = (x + 0.5) / width
-                colors.extend(_color(kind, spec, x, y, u, v, target))
+                if scales:
+                    for image, scale in zip(images, scales):
+                        image.extend(_texture_color(kind, spec, u, v, scale))
+                else:
+                    images[0].extend(_color(kind, spec, x, y, u, v, target))
                 if kind == "depth_constant":
                     depths.append(0.75)
                 elif kind == "depth_interp":
@@ -120,4 +144,4 @@ def raster_reference(spec: dict, *, webgpu: bool = False) -> tuple[list | None, 
                     depths.append(0.1 + 0.4 * u + 0.2 * v)
                 elif kind == "depth_write":
                     depths.append(0.25 + 0.5 * u)
-    return colors, depths or None
+    return images, depths or None
