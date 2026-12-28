@@ -1183,7 +1183,7 @@ NodeRef Parser::ParseTypePatternMatch() {
 // Struct parsing
 //==============================================================================
 
-NodeRef Parser::ParseStructMethod(u32 ownerStructTypeHash, bool isCompileTime) {
+NodeRef Parser::ParseStructMethodSignature(u32 ownerStructTypeHash, bool isCompileTime) {
     TokenRef declToken = current;  // Method name token; AttachDocComment walks back over `eval`
     SourceLocation loc = getLocation(stream->GetOffset(current));
     u32 line = loc.line;
@@ -1253,16 +1253,6 @@ NodeRef Parser::ParseStructMethod(u32 ownerStructTypeHash, bool isCompileTime) {
     }
     RejectPointerReturnType();
 
-    Consume(TokenType::LEFT_BRACE, "Expected '{' before method body");
-    SymbolTable::EnterScope(&symbolTable);
-    BindFunctionParameters(method);
-    NodeRef body = ParseBlock();
-    SymbolTable::ExitScope(&symbolTable);
-    ast->GetFunction(method).body = body;
-    if (body.IsValid() && ast->GetEndLine(body) != 0) {
-        MarkNodeEndAtPreviousToken(method);
-    }
-    ValidateFunctionReturns(method);
     return method;
 }
 
@@ -1325,6 +1315,11 @@ NodeRef Parser::ParseStruct() {
     structData.methodIndices.Init(arena, 4);
     structData.isIndexable = false;
 
+    // A method can refer to fields declared below it. Parse the signature
+    // now, but defer the body until the complete receiver scope is known.
+    struct MethodBody { NodeRef method; TokenRef brace; };
+    std::vector<MethodBody> bodies;
+
     // Progress guard against malformed struct bodies that could otherwise
     // trap the parser in an allocation-bomb infinite loop (e.g. a field
     // with an embedded `.` like `float3 a.b = ...;`). Same pattern as the
@@ -1335,8 +1330,14 @@ NodeRef Parser::ParseStruct() {
         bool isCompileTime = Match(TokenType::EVAL);
 
         if (IsFunctionDeclStart()) {
-            NodeRef method = ParseStructMethod(structData.name.nameHash, isCompileTime);
+            NodeRef method = ParseStructMethodSignature(structData.name.nameHash, isCompileTime);
             if (method.IsValid()) {
+                if (Check(TokenType::LEFT_BRACE)) {
+                    bodies.push_back({method, current});
+                    SkipBracedDeclaration(true);
+                } else {
+                    ErrorAtCurrent("Expected '{' before method body");
+                }
                 const FunctionDeclData& decl = ast->GetFunction(method);
                 std::vector<OverloadTypeMask> paramMasks;
                 BuildParamMasks(decl, paramMasks);
@@ -1502,6 +1503,39 @@ NodeRef Parser::ParseStruct() {
 
     if (Consume(TokenType::RIGHT_BRACE, "Expected '}'")) {
         MarkNodeEndAtPreviousToken(structNode);
+    }
+
+    if (!bodies.empty()) {
+        const TokenRef resume = current;
+        const TokenRef last = previous;
+        SymbolTable::EnterScope(&symbolTable);
+        for (u32 i = 0; i < structData.fields.count; ++i) {
+            const auto& field = structData.fields[i];
+            Symbol* symbol = SymbolTable::AddSymbol(&symbolTable, field.name, SymbolKind::VARIABLE);
+            if (!symbol) continue;
+            TypeInfo& type = symbolTable.variables[symbol->index].typeInfo;
+            type = field.type;
+            if (field.arraySize) {
+                type.arrayDimensions = 1;
+                type.arrayLength = field.arraySize;
+            }
+        }
+        for (const auto& [method, brace] : bodies) {
+            current = brace;
+            Advance(); // Opening brace
+            SymbolTable::EnterScope(&symbolTable);
+            BindFunctionParameters(method);
+            NodeRef body = ParseBlock();
+            SymbolTable::ExitScope(&symbolTable);
+            ast->GetFunction(method).body = body;
+            if (body.IsValid() && ast->GetEndLine(body) != 0) {
+                MarkNodeEndAtPreviousToken(method);
+            }
+            ValidateFunctionReturns(method);
+        }
+        SymbolTable::ExitScope(&symbolTable);
+        current = resume;
+        previous = last;
     }
 
     // NOTE: Do NOT register with g_customTypes here - we need to use the pointer

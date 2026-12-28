@@ -1,0 +1,41 @@
+pipeline ReceiverFieldLookup {
+    const int value = 99;
+    resources { output: buffer<int> }
+
+    outer :: () -> int { return value; }
+
+    struct Box {
+        classify :: () const -> int {
+            switch (value) {
+                case 2: return 10;
+                default: return 20;
+            }
+        }
+
+        int value;
+        add :: (int delta) -> int {
+            value += delta;
+            return value;
+        }
+        sum :: (int value) const -> int { return value + self.value; }
+        read :: () const -> int {
+            int n = value;
+            { int value = 5; n += value; }
+            return n + value + outer();
+        }
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            Box b = Box(2 + int(i));
+            uint base = i * 5u;
+            resources.output[base] = b.classify();
+            resources.output[base + 1u] = b.add(3);
+            resources.output[base + 2u] = b.sum(8);
+            resources.output[base + 3u] = b.read();
+            resources.output[base + 4u] = value;
+        }
+    }
+}

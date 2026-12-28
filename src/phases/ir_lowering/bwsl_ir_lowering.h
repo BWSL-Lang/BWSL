@@ -276,12 +276,32 @@ struct IRLowering {
   std::unordered_map<u32, LocalBinding> localBindings;
   std::vector<BindingChange> bindingChanges;
 
+  // The receiver is registered before entering a method. Its implicit
+  // fields sit between the method's lexical bindings and stage constants.
+  u32 ReceiverFieldOffset(u32 name) const {
+    if (!currentStructMethodTypeHash) return INVALID_INDEX;
+    auto type = structTypeMap.find(currentStructMethodTypeHash);
+    if (type == structTypeMap.end()) return INVALID_INDEX;
+    const auto &info = program.structTypes[type->second];
+    for (u32 i = 0; i < info.fieldCount; ++i) {
+      const u32 offset = info.fieldOffset + i;
+      if (program.structFieldNameHashes[offset] == name) return offset;
+    }
+    return INVALID_INDEX;
+  }
+
   const LocalBinding *FindBinding(u32 name) const {
     auto it = localBindings.find(name);
     if (it == localBindings.end()) return nullptr;
     if (it->second.callDepth == inlineDepth) return &it->second;
     auto global = stageConstants.find(name);
-    return global != stageConstants.end() ? &global->second : nullptr;
+    if (global == stageConstants.end() || ReceiverFieldOffset(name) != INVALID_INDEX)
+      return nullptr;
+    return &global->second;
+  }
+
+  bool HasValueBinding(u32 name) const {
+    return FindBinding(name) || ReceiverFieldOffset(name) != INVALID_INDEX;
   }
 
   LocalBinding &BindVariable(u32 name, u16 reg) {

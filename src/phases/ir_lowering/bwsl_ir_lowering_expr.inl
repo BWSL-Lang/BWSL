@@ -310,12 +310,7 @@ inline bool IRLowering::IsFunctionLocalPlace(NodeRef expr) {
       if (ident.identifierKind != SpecialIdentifier::NONE) return false;
       const auto *var = FindBinding(ident.name.nameHash);
       if (!var) {
-        // A receiver field named without `self.` inside a struct method.
-        u32 fieldIndex = 0, fieldTypeHash = 0;
-        CoreType fieldType = CoreType::INVALID;
-        return currentStructMethodTypeHash != 0 &&
-               FindStructField(currentStructMethodTypeHash, ident.name.nameHash,
-                               &fieldIndex, &fieldType, &fieldTypeHash);
+        return ReceiverFieldOffset(ident.name.nameHash) != INVALID_INDEX;
       }
       u16 reg = var->reg;
       if (!IR::IsRegister(reg) || reg >= program.registerCount ||

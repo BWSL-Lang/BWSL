@@ -1,0 +1,14 @@
+pipeline ConstReceiver {
+    const int[2] items = {7, 8};
+    struct Row {
+        change :: () const -> void { items[0] = 3; }
+        int[2] items;
+    }
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            int[2] values = {1, 2};
+            Row row = Row(values);
+            row.change();
+        }
+    }
+}
