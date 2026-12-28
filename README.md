@@ -300,6 +300,7 @@ On Windows, the repo now also includes `build.bat` and `make.bat`. `build.bat` b
 | `-debug-info` | Emit source-level debug info for GPU debuggers (implies `-debug-names`); see [Source debugging](#source-debugging) |
 | `-validation auto\|strict\|off` | Control SPIR-V validation (`auto` is default; linked native builds validate in-process) |
 | `-no-validate` | Alias for `-validation off` |
+| `--list-optimizations` | Print the optimization catalog as JSON. Use this flag alone |
 | `--optimizations <list>` | Choose optimizations: at most one group (`off`, `default`, `amd`, `nvidia`, `intel`) plus names to enable, or to disable with `no-` (e.g. `amd,no-dead-values`). Names override the group; `default` applies when no group is given. See below |
 | `-internals` | Output SPIR-V disassembly and IR to JSON |
 
@@ -340,6 +341,21 @@ before 1.3. Optimizations move, merge and remove code, so for stepping that
 follows the source closely, combine it with `--optimizations off`.
 
 ### Optimizations
+
+Run `bwslc --list-optimizations` on its own to read the compiler's catalog.
+It writes a single JSON object to standard output. Editors can use the two
+arrays to populate a picker and show which options each preset enables.
+
+- Each `optimizations` entry has a `key` accepted by `--optimizations`, a
+  plain text `description`, a list of group names in `groups`, and an HTML
+  `longDescription` with an example.
+- Each `groups` entry has a `name` and an `optimizations` array of enabled
+  keys. The `off` group has an empty list. An option with no groups can
+  still be enabled by key.
+
+For example, `bwslc --list-optimizations | jq '.groups[] | select(.name == "default")'`
+shows the default set. Combining the flag with another argument produces
+diagnostic `BWSL0105`.
 
 `--optimizations` takes a comma-separated list. A group picks a starting
 set; names then enable optimizations (`dead-values`) or disable them

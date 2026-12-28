@@ -2801,9 +2801,9 @@ def run_optimization_flag_tests(bwslc: Path, root: Path, script_dir: Path,
     shader = script_dir / "equivalence" / "test_common_subexpressions.bwsl"
     out_root = output_dir / "optimization_flags"
 
-    def run(args: list[str]) -> subprocess.CompletedProcess[str]:
+    def run(args: list[str], standalone: bool = False) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [str(bwslc), *args, "-modules", str(modules_dir)],
+            [str(bwslc), *args, *([] if standalone else ["-modules", str(modules_dir)])],
             cwd=root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -2838,8 +2838,8 @@ def run_optimization_flag_tests(bwslc: Path, root: Path, script_dir: Path,
         report(name, result.returncode != 0 and "BWSL0104" in output and expected in output,
                f"exit={result.returncode} output={output[-300:]!r}")
 
-    def spirv(value: str | None) -> bytes | None:
-        out = out_root / (value or "none").replace(",", "_")
+    def spirv(value: str | None, folder: str | None = None) -> bytes | None:
+        out = out_root / (folder or value or "none").replace(",", "_")
         args = [str(shader), "-spv", "-o", str(out)]
         if value is not None:
             args += [f"--optimizations={value}"]
@@ -2854,6 +2854,59 @@ def run_optimization_flag_tests(bwslc: Path, root: Path, script_dir: Path,
     # A name overrides the group, wherever it is in the list.
     report("name_overrides_group", spirv("common-subexpressions,off") not in (None, off))
     report("no_prefix_disables", spirv("no-common-subexpressions") not in (None, default))
+
+    flag = "--list-optimizations"
+    catalog = run([flag], standalone=True)
+    again = run([flag], standalone=True)
+    report("list_stable", catalog.returncode == again.returncode == 0 and
+           not catalog.stderr and catalog.stdout == again.stdout, catalog.stderr[-300:])
+    try:
+        data = json.loads(catalog.stdout)
+        opts, groups = data["optimizations"], data["groups"]
+        keys = [opt["key"] for opt in opts]
+        names = [group["name"] for group in groups]
+        membership = {g["name"]: g["optimizations"] for g in groups}
+        help_text = run(["--help"]).stdout
+        report("list_keys", len(keys) == len(set(keys)) and
+               {"dead-values", "phi-variables", "loop-unrolling"}.issubset(keys) and
+               ", ".join(keys) in help_text)
+        report("list_groups", len(names) == len(set(names)) and
+               {"off", "default", "amd", "intel", "nvidia"}.issubset(names) and
+               not membership["off"] and "constant-propagation" in membership["default"] and
+               ", ".join(names) in help_text)
+        report("list_descriptions", all(
+            opt["description"].strip() and "<" not in opt["description"] and
+            re.search(r"<code>.+?</code>", opt["longDescription"])
+            for opt in opts))
+        report("list_membership", all(
+            opt["groups"] == [name for name in names if opt["key"] in membership[name]]
+            for opt in opts) and all(
+            group["optimizations"] == [opt["key"] for opt in opts if group["name"] in opt["groups"]]
+            for group in groups))
+        for name, members in membership.items():
+            # The group and the explicit list starting from off must compile
+            # to the same module. Use a short directory name for long lists.
+            configured = spirv(name)
+            explicit = spirv(",".join(["off", *members]), "listed_" + name)
+            report("list_matches_" + name, configured is not None and configured == explicit)
+        enabled = run([str(shader), "-check", "--optimizations", ",".join(["off", *keys])])
+        report("listed_names_parse", enabled.returncode == 0, enabled.stderr[-300:])
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        report("list_schema", False, str(error))
+
+    for name, args in (
+        ("file_first", [str(shader), flag]),
+        ("file_last", [flag, str(shader)]),
+        ("repeated", [flag, flag]),
+        ("help_first", ["--help", flag]),
+        ("help_last", [flag, "--help"]),
+        ("option_value", ["-modules", flag]),
+        ("json_errors", [flag, "--errors-json"]),
+    ):
+        result = run(args, standalone=True)
+        text = result.stdout + result.stderr
+        report("list_rejects_" + name, result.returncode != 0 and "BWSL0105" in text and
+               "must be used alone" in text and '"optimizations": [' not in text, text[-300:])
     return passed, failed
 
 
