@@ -69,6 +69,7 @@ enum class DiagnosticMessageId : u16 {
     CompilerMemoryExhausted,
     InvalidOptimizations,
     DerivativeInDivergentControlFlow,
+    ListOptimizationsAlone,
 };
 
 enum class DiagnosticArgKind : u8 {
@@ -341,6 +342,7 @@ public:
             case DiagnosticMessageId::MaxUserVaryingsExceeded: return "MaxUserVaryingsExceeded";
             case DiagnosticMessageId::ComputeGraphValidationFailed: return "ComputeGraphValidationFailed";
             case DiagnosticMessageId::CompilerMemoryExhausted: return "CompilerMemoryExhausted";
+            case DiagnosticMessageId::ListOptimizationsAlone: return "ListOptimizationsAlone";
             case DiagnosticMessageId::InvalidOptimizations: return "InvalidOptimizations";
             case DiagnosticMessageId::DerivativeInDivergentControlFlow: return "DerivativeInDivergentControlFlow";
             default: return "Raw";
@@ -519,6 +521,8 @@ private:
                 return "-validation expects auto, strict, or off";
             case DiagnosticMessageId::UnknownOption:
                 return "Unknown option: {0}";
+            case DiagnosticMessageId::ListOptimizationsAlone:
+                return "--list-optimizations must be used alone";
             case DiagnosticMessageId::InvalidOptimizations:
                 return "--optimizations: {0}";
             case DiagnosticMessageId::CouldNotReadFile:
@@ -576,6 +580,7 @@ private:
             case DiagnosticMessageId::ValidationModeExpected: return "BWSL0102";
             case DiagnosticMessageId::UnknownOption: return "BWSL0103";
             case DiagnosticMessageId::InvalidOptimizations: return "BWSL0104";
+            case DiagnosticMessageId::ListOptimizationsAlone: return "BWSL0105";
             case DiagnosticMessageId::CouldNotReadFile: return "BWSL0200";
             case DiagnosticMessageId::CouldNotWriteSpirv: return "BWSL0201";
             case DiagnosticMessageId::ParseError: return "BWSL1000";
