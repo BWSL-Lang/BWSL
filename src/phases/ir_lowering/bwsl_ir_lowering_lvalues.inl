@@ -3093,10 +3093,8 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
       // they give) can change along edges once a clamp is removed.
       if (varyingIndex < currentPassVaryings->count &&
           currentPassVaryings->bounds[varyingIndex].count != 0) {
-        CoreType varyingType = currentPassVaryings->varyings[varyingIndex].type;
         if (currentPassVaryings->GetInterpolation(varyingIndex) == InterpolationMode::Flat ||
-            currentPassVaryings->GetSampling(varyingIndex) == InterpolationSampling::Centroid ||
-            CoreTypeScalarType(varyingType) != CoreType::FLOAT) {
+            currentPassVaryings->GetSampling(varyingIndex) == InterpolationSampling::Centroid) {
           program.inputBounds[inputSlot] = &currentPassVaryings->bounds[varyingIndex];
         }
       }
@@ -3353,12 +3351,18 @@ inline u32 IRLowering::ResolveOutputSlotForStore(
   }
   if (interpolation == InterpolationMode::NoPerspective &&
       !IsPerspectiveInterpolationType(valueType)) {
-    ReportError("Error: @noperspective can only be used on floating-point varyings\n");
+    ReportErrorAt(diagnosticNode, "Error: @noperspective can only be used on floating-point varyings\n");
   }
   // Integer varyings are always flat, so centroid sampling has nothing to move.
   if (sampling == InterpolationSampling::Centroid &&
       !IsPerspectiveInterpolationType(valueType)) {
-    ReportError("Error: @centroid can only be used on floating-point varyings\n");
+    ReportErrorAt(diagnosticNode, "Error: @centroid can only be used on floating-point varyings\n");
+  }
+  // Both ends of the interface must agree, including when @flat is
+  // omitted. Record the effective qualifiers before publishing the slot.
+  if (mask(valueType) & (TypeMasks::INT_TYPES | TypeMasks::UINT_TYPES)) {
+    interpolation = InterpolationMode::Flat;
+    sampling = InterpolationSampling::Center;
   }
   if (decorated &&
       (currentStage != ShaderStage::Vertex || !currentPassVaryings)) {

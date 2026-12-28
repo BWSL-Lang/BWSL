@@ -333,6 +333,8 @@ Current rules:
   output such as `output.position`.
 - Later writes to the same varying may omit the qualifiers, but a write that
   specifies qualifiers must specify the same set as earlier decorated writes.
+- Integer scalars and vectors always use flat interpolation. The compiler
+  applies it at both stages even when `@flat` is omitted.
 - `@noperspective` and `@centroid` are only valid for floating-point
   scalar/vector varyings.
 - `@centroid` may be combined with `@noperspective`, but not with `@flat`.

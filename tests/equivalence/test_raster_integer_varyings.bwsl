@@ -1,0 +1,22 @@
+// Flat interpolation must select all the components from one vertex.
+// Check relations that hold for every vertex, independent of which one
+// the platform uses as its provoking vertex.
+pipeline RasterIntegerVaryings {
+    pass "P" {
+        vertex {
+            float2[3] points = {float2(-1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
+            output.position = float4(points[input.vertex_id], 0.0, 1.0);
+            int x = int(input.vertex_id) - 1;
+            output.pair = int2(x, x * x + 5);
+            output.id = uint(x + 2);
+            output.factor = 0.5;
+        }
+        fragment {
+            int2 pair = input.pair;
+            uint id = input.id;
+            int a = pair.y - pair.x * pair.x;
+            int b = int(id) - pair.x;
+            output.color = float4(float(a), float(b), input.factor, 1.0);
+        }
+    }
+}
