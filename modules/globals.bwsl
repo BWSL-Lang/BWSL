@@ -39,32 +39,32 @@ enum VertexAttribute : uint {
     BoneWeights = 0b10000000,
     
     // Check if a specific attribute is present
-    eval has :: (self, VertexAttribute flag) -> bool {
-        return (self & flag) != 0;
+    eval has :: (VertexAttribute flag) -> bool {
+        return (self & flag) != 0u;
     }
     
     // Count how many attributes are set
-    eval count :: (self) -> int {
+    eval count :: () -> int {
         int c = 0;
-        eval if (self & Position) { c++; }
-        eval if (self & Normal) { c++; }
-        eval if (self & TexCoord) { c++; }
-        eval if (self & Color) { c++; }
-        eval if (self & Tangent) { c++; }
-        eval if (self & Bitangent) { c++; }
-        eval if (self & BoneIndices) { c++; }
-        eval if (self & BoneWeights) { c++; }
+        if ((self & VertexAttribute::Position) != 0u) { c++; }
+        if ((self & VertexAttribute::Normal) != 0u) { c++; }
+        if ((self & VertexAttribute::TexCoord) != 0u) { c++; }
+        if ((self & VertexAttribute::Color) != 0u) { c++; }
+        if ((self & VertexAttribute::Tangent) != 0u) { c++; }
+        if ((self & VertexAttribute::Bitangent) != 0u) { c++; }
+        if ((self & VertexAttribute::BoneIndices) != 0u) { c++; }
+        if ((self & VertexAttribute::BoneWeights) != 0u) { c++; }
         return c;
     }
     
     // Check if skinning data is available
-    eval hasSkinning :: (self) -> bool {
-        return (self & BoneIndices) != 0 && (self & BoneWeights) != 0;
+    eval hasSkinning :: () -> bool {
+        return (self & VertexAttribute::BoneIndices) != 0u && (self & VertexAttribute::BoneWeights) != 0u;
     }
     
     // Check if tangent space is complete
-    eval hasTangentSpace :: (self) -> bool {
-        return (self & Normal) != 0 && (self & Tangent) != 0 && (self & Bitangent) != 0;
+    eval hasTangentSpace :: () -> bool {
+        return (self & VertexAttribute::Normal) != 0u && (self & VertexAttribute::Tangent) != 0u && (self & VertexAttribute::Bitangent) != 0u;
     }
 }
 
@@ -175,7 +175,7 @@ struct ShadowData {
 
 hasAttribute :: (MeshDescriptor desc, VertexAttribute attr) -> bool {
     // Simplified - direct bitwise check instead of method call
-    return (desc.attributeFlags & attr) != 0;
+    return (desc.attributeFlags & attr) != 0u;
 }
 
 // ============================================
