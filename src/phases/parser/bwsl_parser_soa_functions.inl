@@ -846,9 +846,12 @@ void Parser::ValidateEnumPattern(NodeRef body, const EnumData& patternEnum) {
                     Error("Pattern binding count does not match enum variant payload");
             }
         }
-        if (arm.body.Type() == ASTNodeType::BLOCK &&
-            (AnalyzeFunctionExits(ast, arm.body) & (FunctionFallsThrough | FunctionReturnsWithoutValue)))
-            Error("Pattern arm must return a value on every path");
+        if (arm.body.Type() == ASTNodeType::BLOCK) {
+            u32 exits = AnalyzeFunctionExits(ast, arm.body);
+            if ((exits & FunctionReturnsWithoutValue) ||
+                ((exits & FunctionFallsThrough) && ast->GetBlock(arm.body).PatternArmResult().IsNull()))
+                Error("Pattern arm must return a value on every path");
+        }
     }
     if (!hasDefault && std::find(covered.begin(), covered.end(), false) != covered.end())
         Error("Pattern function must cover every enum variant or provide default");
