@@ -1073,7 +1073,7 @@ struct IRLowering {
                                  const OverloadTypeMask *arguments);
   NodeRef SpecializeFunction(NodeRef function, const OverloadTypeMask *arguments);
 
-  bool CheckTextureArguments(NodeRef ref, const FunctionCallData &call, const u16 *args,
+  bool CheckTextureArguments(NodeRef ref, const FunctionCallData &call, u16 *args,
                              const StdLib::IntrinsicData &data, bool &explicitSampler);
 
   const ResourceData* FindResource(NodeRef expr) const;

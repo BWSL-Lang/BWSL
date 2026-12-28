@@ -70,9 +70,26 @@ are handled during target emission rather than accepted as source-level aliases.
 The parser validates intrinsic argument counts using the metadata in
 `core/bwsl_stdlib.h`.
 
-Some texture intrinsics also support multiple call shapes. For example, the
-current implementation supports both combined and split texture/sampler forms
-for some sampling operations.
+Sampling, gather and load operations accept an optional sampler immediately
+after the texture. Coordinate, gradient and texel offset types follow the
+texture dimension.
+
+| Texture | Sampling or gather | Load | Gradients | Offset |
+|---|---|---|---|---|
+| `texture2D` | `float2` | `int2` | `float2` | `int2` |
+| `texture2DArray` | `float3` | `int3` | `float2` | `int2` |
+| `texture3D` | `float3` (sampling only) | `int3` | `float3` | `int3` |
+| `textureCube` | `float3` | unavailable | `float3` | unavailable |
+
+For a 2D array, the last coordinate selects the layer. The two gradients
+and the offset describe only the spatial dimensions. A gather component
+must be a constant integer from 0 through 3. Depth comparisons require a
+2D, 2D array or cube texture.
+
+Sampling levels, bias and comparison values accept a numeric scalar and
+convert it to `float`. A mip level passed to `load` or `texture_size` must be
+an `int` or `uint`. A storage image write takes the form
+`store(image, int2(x, y), float4(r, g, b, a))`.
 
 ## Stage Restrictions
 

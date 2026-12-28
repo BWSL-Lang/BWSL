@@ -52,19 +52,23 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         handle_shader = """pipeline Handles {
     struct Pair { float a; float b; }
     enum Item { Empty, Value(uint x) }
-    resources { tex: texture2D samp: sampler img: image2D result: buffer<float4> tiles: texture2D[4] }
+    resources {
+        tex: texture2D samp: sampler img: image2D result: buffer<float4>
+        tiles: texture2D[4] volume: texture3D layers: texture2DArray sky: textureCube
+    }
     fetch :: (texture2D t, sampler s, uint i) -> float4 {
         BODY
         return sample_lod(t, s, float2(0.5), 0.0);
     }
     pass "P" {
-        use resources { tex, samp, img, result, tiles }
+        use resources { tex, samp, img, result, tiles, volume, layers, sky }
         compute "C" [1, 1, 1] {
             resources.result[0] = fetch(resources.tex, resources.samp, input.global_id.x);
         }
     }
 }
 """
+        body_line = handle_shader.splitlines().index("        BODY") + 1
         for name, body, expected in (
             ("texture_arithmetic", "float x = t + 1.0;", "matching resource parameter"),
             ("sampler_bitcast", "uint x = asuint(s);", "matching resource parameter"),
@@ -84,6 +88,22 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             ("array_sample_argument", "sample_lod(resources.tiles[i], s, 0.0);", "expects 4 arguments"),
             ("array_sample_index", "texture_size(resources.tiles[1.0]);", "index must be an int or uint"),
             ("numeric_image", "store(1u, int2(0), float4(1.0));", "writes to a storage image"),
+            ("image_dimensions", "store(resources.img, int3(0), float4(1.0));", "requires int2"),
+            ("image_texel", "store(resources.img, int2(0), 1.0);", "requires float4"),
+            ("sample_width", "sample_lod(t, s, float3(0.5), 1.0);", "requires float2"),
+            ("sample_kind", "sample_lod(t, int2(0), 1.0);", "requires float2"),
+            ("sample_level", "sample_lod(t, s, float2(0.5), true);", "requires a numeric scalar"),
+            ("sample_gradient", "sample_grad(t, float2(0.5), float2(0.0), float3(0.0));", "requires float2"),
+            ("texture_offset", "sample_lod_offset(t, s, float2(0.5), 0, int3(0));", "requires int2"),
+            ("texture_mip", "texture_size(t, 0.0);", "requires an int or uint mip level"),
+            ("load_coordinate", "load(t, s, float2(0.0), 0);", "requires int2"),
+            ("load_level", "load(t, int2(0), int2(0));", "requires an int or uint mip level"),
+            ("gather_component", "gather(t, float2(0.5), 4);", "constant integer from 0 through 3"),
+            ("gather_dynamic", "gather(t, s, float2(0.5), i);", "constant integer from 0 through 3"),
+            ("gather_volume", "gather(resources.volume, float3(0.5), 1);", "3D textures do not support"),
+            ("array_gradient", "sample_grad(resources.layers, float3(0.5), float3(0.0), float3(0.0));",
+             "requires float2"),
+            ("cube_load", "load(resources.sky, int3(0), 0);", "cube textures do not support"),
         ):
             source = _write_lf(root / f"{name}.bwsl", handle_shader.replace("BODY", body))
             result = _run([compiler, source, "-check", "-errors-json"], root)
@@ -92,7 +112,7 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             except (ValueError, KeyError):
                 errors = []
             check(name, result.returncode != 0 and len(errors) == 1 and
-                  errors[0]["line"] == 6 and expected in errors[0]["message"], result.stdout)
+                  errors[0]["line"] == body_line and expected in errors[0]["message"], result.stdout)
 
         # A long chain of constants needs just the final value at runtime.
         # Lowering each arithmetic tree used to run out of uint operands.
