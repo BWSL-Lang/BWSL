@@ -42,18 +42,6 @@ struct ComptimeScope {
     u32 parentScope;
 };
 
-struct ComptimeFrame {
-    NodeRef node;
-    u32 scopeId;
-    u32 cursor;
-    u8 kind;
-};
-
-struct ComptimeEmitList {
-    u32 firstStatement;
-    u32 statementCount;
-};
-
 struct ComptimeDiagnostic {
     NodeRef node;
     u32 line;

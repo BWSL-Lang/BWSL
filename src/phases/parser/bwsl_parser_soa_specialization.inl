@@ -386,22 +386,9 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
 
         case ASTNodeType::BLOCK:
         case ASTNodeType::EVAL_BLOCK: {
-            const BlockData& src = ast->GetBlock(node);
-            std::vector<NodeRef> statements;
-            statements.reserve(src.statements.count);
-            for (u32 i = 0; i < src.statements.count; i++) {
-                statements.push_back(src.statements[i]);
-            }
-            NodeRef newBlock = node.Type() == ASTNodeType::EVAL_BLOCK
-                ? ASTFactory::MakeEvalBlock(ast, line, col)
-                : ASTFactory::MakeBlock(ast, line, col);
-            for (NodeRef stmt : statements) {
-                NodeRef cloned = CloneNodeWithParams(stmt, subs, subCount);
-                if (cloned.IsValid()) {
-                    ast->GetBlock(newBlock).statements.Push(arena, cloned);
-                }
-            }
-            return newBlock;
+            return ASTClone::CloneStatementList(ast, node, [&](NodeRef stmt) {
+                return CloneNodeWithParams(stmt, subs, subCount);
+            });
         }
 
         case ASTNodeType::VARIABLE_DECL: {
@@ -425,34 +412,9 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
         }
 
         case ASTNodeType::FUNCTION_CALL: {
-            const FunctionCallData& src = ast->GetFunctionCall(node);
-            ArenaString name = src.name;
-            u16 intrinsicIndex = src.intrinsicIndex;
-            u8 flags = src.flags;
-            u32 moduleIndex = src.moduleIndex;
-            u32 moduleQualifiedHash = src.moduleQualifiedHash;
-            NodeRef moduleObject = src.moduleObject;
-            std::vector<NodeRef> args;
-            args.reserve(src.arguments.count);
-            for (u32 i = 0; i < src.arguments.count; i++) {
-                args.push_back(src.arguments[i]);
-            }
-            NodeRef clonedModuleObject = moduleObject.IsValid()
-                ? CloneNodeWithParams(moduleObject, subs, subCount)
-                : NodeRef::Null();
-
-            NodeRef newCall = ASTFactory::MakeFunctionCall(ast, name, line, col);
-            FunctionCallData& dst = ast->GetFunctionCall(newCall);
-            dst.intrinsicIndex = intrinsicIndex;
-            dst.flags = flags;
-            dst.moduleIndex = moduleIndex;
-            dst.moduleQualifiedHash = moduleQualifiedHash;
-            dst.moduleObject = clonedModuleObject;
-            for (NodeRef arg : args) {
-                NodeRef clonedArg = CloneNodeWithParams(arg, subs, subCount);
-                ast->GetFunctionCall(newCall).arguments.Push(arena, clonedArg);
-            }
-            return newCall;
+            return ASTClone::CloneFunctionCall(ast, node, [&](NodeRef child) {
+                return CloneNodeWithParams(child, subs, subCount);
+            });
         }
 
         case ASTNodeType::TERNARY_EXPRESSION: {
@@ -478,13 +440,8 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
         case ASTNodeType::IF_STATEMENT:
         case ASTNodeType::EVAL_IF: {
             // IF_STATEMENT uses BlockData: [condition, thenBranch, elseBranch?]
-            const BlockData& src = ast->GetBlock(node);
-            std::vector<NodeRef> statements;
-            statements.reserve(src.statements.count);
-            for (u32 i = 0; i < src.statements.count; i++) {
-                statements.push_back(src.statements[i]);
-            }
-            if (statements.empty()) {
+            const auto statements = ast->GetBlock(node).statements;
+            if (!statements.count) {
                 return ASTFactory::MakeBlock(ast, line, col);
             }
             NodeRef condition = CloneNodeWithParams(statements[0], subs, subCount);
@@ -496,10 +453,10 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
                     CompileTimeEvaluatorSoA::EvaluateNode(&evalState, condition, &condValue)) {
                     bool conditionTrue = false;
                     if (ConvertLiteralToBool(condValue, &conditionTrue)) {
-                        if (conditionTrue && statements.size() >= 2) {
+                        if (conditionTrue && statements.count >= 2) {
                             return CloneNodeWithParams(statements[1], subs, subCount);
                         }
-                        if (!conditionTrue && statements.size() >= 3) {
+                        if (!conditionTrue && statements.count >= 3) {
                             return CloneNodeWithParams(statements[2], subs, subCount);
                         }
                         return ASTFactory::MakeBlock(ast, line, col);
@@ -511,7 +468,7 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
                 : ASTFactory::MakeIfStatement(ast, line, col);
             ast->SetSelectionHint(newIf, ast->GetSelectionHint(node));
             ast->GetBlock(newIf).statements.Push(arena, condition);
-            for (u32 i = 1; i < statements.size(); i++) {
+            for (u32 i = 1; i < statements.count; i++) {
                 NodeRef cloned = CloneNodeWithParams(statements[i], subs, subCount);
                 if (cloned.IsValid()) {
                     ast->GetBlock(newIf).statements.Push(arena, cloned);
