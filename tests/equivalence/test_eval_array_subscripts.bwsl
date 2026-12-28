@@ -1,0 +1,38 @@
+module EvalLookup {
+    const int[2][3] GRID = {3, 4, 5, 6, 7, 8};
+}
+
+pipeline EvalArraySubscripts {
+    import EvalLookup as T
+    resources { output: buffer<int> }
+    const int[3] taps = {3, 5, 8};
+
+    eval total :: (int k) -> int {
+        const int[3] taps = {k, k + 2, k + 4};
+        int sum = 0;
+        for (i in 0..taps.length) { sum += taps[i]; }
+        return sum;
+    }
+
+    eval take :: (int n) -> int {
+        // Only the selected operand may evaluate its subscript.
+        return n == 0 ? taps[1] : taps[n - 1];
+    }
+
+    pass "P" {
+        use resources { output }
+        const int[2] passValues = {11, 13};
+        compute "C" [1, 1, 1] {
+            eval int i = 0;
+            eval int selected = T::GRID[i++][i++];
+            resources.output[0] = selected * 10 + i;
+            eval int shape = T::GRID.length * 10 + T::GRID[0].length;
+            resources.output[1] = shape;
+            resources.output[2] = total(4);
+            resources.output[3] = take(0);
+            eval int passSum = passValues[1];
+            eval for (v in passValues) { passSum += v; }
+            resources.output[4] = passSum;
+        }
+    }
+}

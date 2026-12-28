@@ -203,6 +203,7 @@ void CompileTimeEvaluatorSoA::Init(EvalStateSoA* state, Parser* parser, AST* ast
     state->comptimeUser = nullptr;
     state->lookupComptimeBinding = nullptr;
     state->updateComptimeBinding = nullptr;
+    state->evaluateComptimeArray = nullptr;
     state->evaluateComptimeFunction = nullptr;
 }
 
@@ -435,9 +436,14 @@ bool CompileTimeEvaluatorSoA::CanEvaluateNode(EvalStateSoA* state, NodeRef node)
             return true;
         }
 
+        case ASTNodeType::ARRAY_ACCESS:
+            return state->evaluateComptimeArray && state->evaluateComptimeArray(state, node, nullptr);
+
         case ASTNodeType::MEMBER_ACCESS: {
             // Check if this is a module-qualified constant access (e.g., Math::PI)
             const MemberAccessData& access = state->ast->GetMemberAccess(node);
+            if (!access.isModuleQualified && access.member.nameHash == Utils::HashStr("length") &&
+                state->evaluateComptimeArray) return state->evaluateComptimeArray(state, node, nullptr);
             if (access.object.Type() == ASTNodeType::IDENTIFIER) {
                 const IdentifierData& objectIdent = state->ast->GetIdentifier(access.object);
                 if (objectIdent.identifierKind == SpecialIdentifier::VARIANTS &&
@@ -760,6 +766,14 @@ bool CompileTimeEvaluatorSoA::EvaluateLaneUnaryOp(EvalStateSoA* state, UnaryOpTy
     }
     *outValue = result;
     return true;
+}
+
+LiteralValue CompileTimeEvaluatorSoA::VectorElement(const LiteralValue& vector, u32 index) {
+    LiteralValue result{};
+    const auto kind = GetLaneKind(vector.type);
+    result.type = MakeLaneType(kind, 1);
+    CopyLane(kind, vector, index, &result, 0);
+    return result;
 }
 
 bool CompileTimeEvaluatorSoA::EvaluateSwizzle(EvalStateSoA* state, NodeRef node, LiteralValue* outValue) {
@@ -1178,8 +1192,13 @@ bool CompileTimeEvaluatorSoA::EvaluateNode(EvalStateSoA* state, NodeRef node, Li
             return EvaluateNode(state, condition ? expr.trueExpr : expr.falseExpr, outValue);
         }
 
+        case ASTNodeType::ARRAY_ACCESS:
+            return state->evaluateComptimeArray && state->evaluateComptimeArray(state, node, outValue);
+
         case ASTNodeType::MEMBER_ACCESS: {
             const MemberAccessData& access = state->ast->GetMemberAccess(node);
+            if (!access.isModuleQualified && access.member.nameHash == Utils::HashStr("length") &&
+                state->evaluateComptimeArray) return state->evaluateComptimeArray(state, node, outValue);
             if (access.object.Type() == ASTNodeType::IDENTIFIER) {
                 const IdentifierData& objectIdent = state->ast->GetIdentifier(access.object);
                 if (objectIdent.identifierKind == SpecialIdentifier::VARIANTS &&
