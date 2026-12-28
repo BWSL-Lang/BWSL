@@ -97,7 +97,7 @@ jobs:
           python3 tests/wgsl_resource_tests.py --skip-gpu
 
       # Lavapipe, Mesa's CPU Vulkan driver, runs the WGSL output on wgpu.
-      - name: Compare WGSL with SPIR-V on the compute equivalence suite
+      - name: Run WGSL compute and raster equivalence on Lavapipe
         run: python3 tests/wgsl_equivalence_tests.py --require-gpu
 
       - name: Check in-process and CLI equivalence and record samples

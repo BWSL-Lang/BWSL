@@ -1,5 +1,7 @@
 //! Development-only validation and GPU oracle. The compiler never links this crate.
 
+mod render;
+
 use std::borrow::Cow;
 use std::env;
 use std::fs;
@@ -184,6 +186,33 @@ fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
+async fn request_device(
+    timing: bool,
+) -> Result<(wgpu::AdapterInfo, wgpu::Device, wgpu::Queue, bool)> {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions::default())
+        .await
+        .map_err(|error| format!("SKIP: no WebGPU adapter: {error}"))?;
+    let adapter_info = adapter.get_info();
+    let timestamps = timing && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+    let requested_features = if timestamps {
+        wgpu::Features::TIMESTAMP_QUERY
+    } else {
+        wgpu::Features::empty()
+    };
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("WGSL regression oracle"),
+            required_features: requested_features,
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    Ok((adapter_info, device, queue, timestamps))
+}
+
 async fn run_compute(path: &str, case_path: &str) -> Result<Value> {
     let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
     let case: ComputeCase =
@@ -216,27 +245,7 @@ async fn run_compute(path: &str, case_path: &str) -> Result<Value> {
         parse_module(source.as_bytes(), false).map_err(|error| format!("{name}: {error}"))?;
     }
 
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions::default())
-        .await
-        .map_err(|error| format!("SKIP: no WebGPU adapter: {error}"))?;
-    let adapter_info = adapter.get_info();
-    let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-    let requested_features = if timestamps {
-        wgpu::Features::TIMESTAMP_QUERY
-    } else {
-        wgpu::Features::empty()
-    };
-    let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("WGSL regression oracle"),
-            required_features: requested_features,
-            ..Default::default()
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let (adapter_info, device, queue, timestamps) = request_device(true).await?;
     let mut module_us = 0.0;
     let mut pipeline_us = 0.0;
     let mut pipelines = Vec::with_capacity(dispatches.len());
@@ -517,8 +526,9 @@ fn execute(args: &[String]) -> Result<Value> {
             let warmup = args.get(5).map_or(Ok(10), |value| value.parse().map_err(|_| "invalid warmup"))?;
             benchmark(&args[2], &args[3], iterations, warmup)
         }
+        Some("render") if args.len() == 5 => pollster::block_on(render::run(&args[2], &args[3], &args[4])),
         Some("run") if args.len() == 4 => pollster::block_on(run_compute(&args[2], &args[3])),
-        _ => Err("Usage: wgsl-oracle validate INPUT.wgsl | translate INPUT OUTPUT | bench INPUT MODE ITERATIONS [WARMUP] | run SHADER.wgsl CASE.json | --version".into()),
+        _ => Err("Usage: wgsl-oracle validate INPUT.wgsl | translate INPUT OUTPUT | bench INPUT MODE ITERATIONS [WARMUP] | run SHADER.wgsl CASE.json | render VERT.wgsl FRAG.wgsl CASE.json | --version".into()),
     }
 }
 

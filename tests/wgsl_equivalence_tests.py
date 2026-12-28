@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Runs the compute equivalence suite through the WGSL backend on the GPU.
+"""Runs the compute and raster equivalence suite through the WGSL backend on the GPU.
 
 Each compute test in tests/equivalence is compiled with -wgsl and with
 SPIR-V. The WGSL runs through the wgsl-oracle (wgpu) and its output buffer
 is compared with the test's expected_values when it has them, otherwise with
 the same shader's SPIR-V, which Naga translates to WGSL and runs alongside.
 Multi-pass cases share their buffers and use the explicit pass order in the
-test JSON. Raster tests are covered separately.
+test JSON. Raster tests render a vertex-indexed triangle and check every
+color and depth attachment against independent pixel values.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import subprocess
 import sys
 
 from equivalence_common import compare_bytes, ordered_compute_outputs
+from raster_reference import raster_reference
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -64,18 +66,87 @@ def compare(actual: list[int], reference: list[int], kind: str, tolerance: float
     return [] if ok else [detail]
 
 
+def raster_bindings(shaders: list[Path], config: dict) -> list[dict]:
+    """Resolve logical slots through the reflection emitted for both stages."""
+    buffers = {item["binding"]: item for item in config.get("resources", [])}
+    textures = {item["binding"]: item for item in config.get("textures", [])}
+    entries = {}
+    for shader in shaders:
+        reflection = json.loads(shader.with_suffix(".wgsl.bindings.json").read_text())
+        for resource in reflection["resources"]:
+            group, binding = resource["group"], resource["binding"]
+            kind = resource["type"]
+            slot = resource.get("logicalSlot", binding)
+            entry = {"group": group, "binding": binding}
+            if kind in ("uniform_buffer", "storage_buffer"):
+                spec = buffers[slot]
+                uniform = kind == "uniform_buffer"
+                if spec.get("kind", "ssbo") != ("ubo" if uniform else "ssbo"):
+                    raise ValueError(f"unexpected buffer kind at slot {slot}")
+                data = words(spec["values"], spec.get("type", "float"))
+                if uniform:
+                    # WGSL exposes std140 data as whole vec4<u32> words.
+                    data.extend([0] * (resource["byteSize"] // 4 - len(data)))
+                entry.update(kind="buffer", uniform=uniform, data=data)
+            elif kind == "texture" and resource["viewDimension"] == "2d":
+                tex = textures[slot]
+                entry.update(kind="texture", width=tex["width"], height=tex["height"], pixels=tex["pixels"])
+            elif kind == "sampler" and not resource["comparison"]:
+                entry.update(kind="sampler")
+            else:
+                raise ValueError(f"unsupported raster resource {resource['name']}")
+            if entries.setdefault((group, binding), entry) != entry:
+                raise ValueError(f"stages disagree on group {group} binding {binding}")
+    return list(entries.values())
+
+
+def run_raster(name: str, directory: Path, config: dict, oracle: Path) -> tuple[str, str, list[str]]:
+    if "vertices" in config:
+        return name, "fail", ["WebGPU raster cases require a vertex-indexed triangle"]
+    stages = []
+    for stage in ("vert", "frag"):
+        files = list((directory / "wgsl").glob(f"*.{stage}.wgsl"))
+        if len(files) != 1:
+            return name, "fail", [f"expected one {stage} shader, got {len(files)}"]
+        stages.append(files[0])
+    try:
+        colors, depth = raster_reference(config, webgpu=True)
+        if colors is None or (config.get("check_depth", config.get("depth")) and depth is None):
+            return name, "fail", ["missing independent raster reference"]
+        case = {"width": config["width"], "height": config["height"], "mrt": config.get("mrt", 1),
+                "depth": config.get("depth", False), "bindings": raster_bindings(stages, config)}
+    except (ValueError, KeyError, IndexError, OSError) as error:
+        return name, "fail", [f"invalid raster input: {error}"]
+    path = directory / "render.json"
+    path.write_text(json.dumps(case, indent=2) + "\n")
+    result = command([oracle, "render", *stages, path])
+    if result.returncode == GPU_UNAVAILABLE:
+        return name, "skip", ["no WebGPU adapter"]
+    if result.returncode != 0:
+        return name, "fail", ["WGSL render failed", (result.stdout + result.stderr).strip()[-1000:]]
+    output = json.loads(result.stdout)
+    tolerance = config.get("tolerance", 0.0)
+    errors = ["color " + note for note in compare(output["color"], words(colors, "float"), "float", tolerance)]
+    if depth is not None:
+        errors += ["depth " + note for note in compare(output["depth"], words(depth, "float"), "float",
+                                                        config.get("depth_tolerance", tolerance))]
+    return name, "fail" if errors else "pass", errors
+
+
 def run_test(source: Path, args: argparse.Namespace) -> tuple[str, str, list[str]]:
     name = source.stem
     config = json.loads(source.with_suffix(".json").read_text())
-    if config.get("mode") == "raster" or any(key in config for key in ("resources", "textures")):
-        return name, "skip", ["raster test"]
+    raster = config.get("mode") == "raster"
     directory = args.output / name
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
     compile_args = [args.compiler, source, "-modules", ROOT / "modules", *config.get("bwslc_args", [])]
-    wgsl = command([*compile_args, "-wgsl", "-o", directory / "wgsl"])
+    options = ["-bindings"] if raster else []
+    wgsl = command([*compile_args, "-wgsl", *options, "-o", directory / "wgsl"])
     if wgsl.returncode != 0:
         return name, "fail", ["WGSL compilation failed", (wgsl.stdout + wgsl.stderr).strip()[-600:]]
+    if raster:
+        return run_raster(name, directory, config, args.oracle)
     try:
         shaders = ordered_compute_outputs(list((directory / "wgsl").glob("*.comp.wgsl")), name, config)
     except ValueError as error:
@@ -168,7 +239,7 @@ def main() -> int:
     counts = {"pass": 0, "fail": 0, "skip": 0}
     for name, status, notes in results:
         counts[status] += 1
-        if status == "fail" or (status == "skip" and notes[0] != "raster test"):
+        if status != "pass":
             print(f"[{status.upper()}] {name}")
             for note in notes:
                 print(f"  {note}")
