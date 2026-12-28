@@ -66,6 +66,11 @@ The service smoke test can run without `--runner` for compilation and reflection
 checks. With the runner it also draws a triangle in both vertex pulling modes
 and checks the pixels with optimizations on and off.
 
+On a Mac with a Metal device, run `python3 tests/run_metal_service_smoke.py`
+to check native library creation, pipeline setup, pixel readback and hot reload.
+Use `--compile-only` for macOS hosts without a GPU. The test links the same
+vendored SPIRV-Cross object as the CLI using `USE_SPIRV_CROSS_LIB`.
+
 The [engine examples](tests/from_engine/README.md) run in the regular shader
 suite and in `tests/wgsl_render_tests.py`. Keep the expected pass names in
 `tests/engine_shaders.py` current when adding or renaming a pass. These checks

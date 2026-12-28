@@ -22,19 +22,19 @@
 #include "bwsl_compiler_service_core.h"
 #include "middleware/bwsl_middleware_interface.h"
 #include "middleware/bwsl_metal_middleware.h"
-#include "../file_watcher.h"
-#include "../pipeline_builder.h"
-#include "../render_config.h"
 
 #ifdef __APPLE__
 #import <Metal/Metal.h>
 
 // Metal-specific compiled variant with MTLLibrary handles
 struct MetalCompiledVariant {
-    std::string variantKey;      // e.g. "Character.OpaquePass.0x0F"
+    std::string variantKey;
+    std::string pipelineName;
+    std::string passName;
+    BWSL::VertexInputMode vertexMode = BWSL::VertexInputMode::SeparateBuffers;
     std::string vertexSource;    // Generated MSL source
     std::string fragmentSource;
-    std::string functionName;    // Entry point function name (default: "main")
+    std::string functionName;    // Actual entry point exported by the Metal libraries
     id<MTLLibrary> vertexLib;
     id<MTLLibrary> fragmentLib;
     u32 attributeMask;           // Which attribute streams are enabled
@@ -50,11 +50,18 @@ public:
     // Initialization
     // ========================================================================
     
-    void Initialize(id<MTLDevice> mtlDevice, const RenderConfig& config) {
+    BWSLCompilerService() = default;
+    BWSLCompilerService(const BWSLCompilerService&) = delete;
+    BWSLCompilerService& operator=(const BWSLCompilerService&) = delete;
+    ~BWSLCompilerService() { Shutdown(); }
+
+    void Initialize(id<MTLDevice> mtlDevice, const RenderConfig& config,
+                    const std::string& shaderPath = "shaders/") {
+        Shutdown();
         device_ = mtlDevice;
         
         // Initialize platform-agnostic core
-        coreService_.Initialize(config);
+        coreService_.Initialize(config, 32 * 1024 * 1024, shaderPath);
         
         // Initialize Metal middleware
         metalMiddleware_ = BWSL::CreateMetalMiddleware(mtlDevice);
@@ -72,6 +79,7 @@ public:
             metalMiddleware_ = nullptr;
         }
         coreService_.Shutdown();
+        device_ = nil;
     }
     
     // ========================================================================
@@ -86,15 +94,6 @@ public:
         u16 attributeMask,
         BWSL::VertexInputMode vertexMode = BWSL::VertexInputMode::SeparateBuffers
     ) {
-        // Create variant key
-        std::string variantKey = MakeVariantKey(pipelineName, passName, attributeMask);
-        
-        // Check Metal cache first
-        auto it = metalVariants_.find(variantKey);
-        if (it != metalVariants_.end()) {
-            return &it->second;
-        }
-        
         // Configure compilation
         BWSL::CompilationConfig config;
         config.targetBackend = BWSL::TargetBackend::Metal;
@@ -108,6 +107,11 @@ public:
         if (!coreVariant || !metalMiddleware_) {
             return nullptr;
         }
+
+        // The core owns the request key and tracks hits for hot reload.
+        auto cached = metalVariants_.find(coreVariant->variantKey);
+        if (cached != metalVariants_.end() && cached->second.coreVariant == coreVariant)
+            return &cached->second;
         
         // Compile to Metal via middleware 
         BWSL::MiddlewareCompilationResult result = metalMiddleware_->CompileVariant(*coreVariant);
@@ -117,17 +121,26 @@ public:
         }
         
         // Store in Metal cache
-        MetalCompiledVariant& metalVariant = metalVariants_[variantKey];
-        metalVariant.variantKey = variantKey;
+        MetalCompiledVariant metalVariant;
+        metalVariant.variantKey = coreVariant->variantKey;
+        metalVariant.pipelineName = pipelineName;
+        metalVariant.passName = passName;
+        metalVariant.vertexMode = vertexMode;
         metalVariant.vertexSource = result.vertexSource;
         metalVariant.fragmentSource = result.fragmentSource;
-        metalVariant.functionName = "main";  // Default entry point for SPIR-V compiled shaders
         metalVariant.vertexLib = (__bridge_transfer id<MTLLibrary>)result.handle.vertexShader;
         metalVariant.fragmentLib = (__bridge_transfer id<MTLLibrary>)result.handle.fragmentShader;
+        // SPIRV-Cross renames the reserved SPIR-V entry point "main" in MSL.
+        NSString* entry = metalVariant.vertexLib.functionNames.firstObject;
+        if (!entry) entry = metalVariant.fragmentLib.functionNames.firstObject;
+        if (!entry || (metalVariant.fragmentLib &&
+                       ![metalVariant.fragmentLib.functionNames containsObject:entry]))
+            return nullptr;
+        metalVariant.functionName = entry.UTF8String;
         metalVariant.attributeMask = attributeMask;
         metalVariant.coreVariant = coreVariant;
         
-        return &metalVariant;
+        return &metalVariants_.insert_or_assign(coreVariant->variantKey, std::move(metalVariant)).first->second;
     }
     
     // Convenience: Get variant using attribute name list
@@ -198,12 +211,6 @@ private:
     // Metal-specific variant cache
     std::unordered_map<std::string, MetalCompiledVariant> metalVariants_;
     
-    static std::string MakeVariantKey(const std::string& pipeline, const std::string& pass, u16 mask) {
-        char buffer[128];
-        snprintf(buffer, sizeof(buffer), "%s.%s.0x%02X", pipeline.c_str(), pass.c_str(), mask);
-        return buffer;
-    }
-    
     static u16 CalculateAttributeMask(const std::vector<std::string>& attributes) {
         static const std::unordered_map<std::string, u8> attributeBits = {
             {"position", 0}, {"normal", 1}, {"texcoord", 2}, {"color", 3},
@@ -220,22 +227,32 @@ private:
         return mask;
     }
     
-    void HandlePipelineRecompiled(const std::string& pipelineName) {
-        // Clear Metal cache for this pipeline
+    void HandlePipelineRecompiled(std::string pipelineName) {
+        struct Request {
+            std::string pass;
+            u16 mask;
+            BWSL::VertexInputMode mode;
+        };
+        std::vector<Request> requests;
+        const auto callback = pipelineUpdateCallback;
+        // The old core pointers are invalid already. Invalidate all matching
+        // entries before compiling or calling user code, either can grow the map.
         for (auto it = metalVariants_.begin(); it != metalVariants_.end();) {
-            if (it->second.variantKey.find(pipelineName) == 0) {
-                // Release Metal resources
-                it->second.vertexLib = nil;
-                it->second.fragmentLib = nil;
+            auto& variant = it->second;
+            if (variant.pipelineName != pipelineName) {
+                ++it;
+            } else if (!callback) {
                 it = metalVariants_.erase(it);
             } else {
+                // Keep the request on failure so a subsequent edit can retry.
+                variant.coreVariant = nullptr;
+                requests.push_back({variant.passName, static_cast<u16>(variant.attributeMask), variant.vertexMode});
                 ++it;
             }
         }
-        
-        // Notify listeners
-        if (pipelineUpdateCallback) {
-            // Note: Specific variant info would need to be tracked for full callback
+        for (const auto& request : requests) {
+            auto* variant = GetOrCompileVariant(pipelineName, request.pass, request.mask, request.mode);
+            if (variant) callback(pipelineName, request.pass, variant->vertexLib, variant->fragmentLib);
         }
     }
 };

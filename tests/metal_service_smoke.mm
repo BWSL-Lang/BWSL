@@ -1,0 +1,136 @@
+#include "core/bwsl_compiler_service.h"
+#include <cassert>
+#include <cstring>
+
+using Mode = BWSL::VertexInputMode;
+
+static void WriteShader(const std::filesystem::path& dir, const std::string& name, int gain) {
+    std::ofstream(dir / (name + ".bwsl")) << "pipeline " << name << R"( {
+        resources { tint: float4 }
+        attributes { position: float2 unused: float weight: float }
+        pass "Main" {
+            use attributes { position, unused, weight }
+            use resources { tint }
+            vertex {
+                output.position = float4(attributes.position, 0.0, 1.0);
+                output.shade = attributes.weight;
+            }
+            fragment { output.color = resources.tint * input.shade * )" << gain << R"(.0; }
+        }
+    })";
+}
+
+static void Draw(id<MTLDevice> device, const MetalCompiledVariant& variant, float gain) {
+    NSString* entry = [NSString stringWithUTF8String:variant.functionName.c_str()];
+    auto* pipeline = [MTLRenderPipelineDescriptor new];
+    pipeline.vertexFunction = [variant.vertexLib newFunctionWithName:entry];
+    pipeline.fragmentFunction = [variant.fragmentLib newFunctionWithName:entry];
+    assert(pipeline.vertexFunction && pipeline.fragmentFunction);
+    pipeline.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
+    NSError* error = nil;
+    auto state = [device newRenderPipelineStateWithDescriptor:pipeline error:&error];
+    if (!state) NSLog(@"%@", error);
+    assert(state);
+
+    auto* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
+                                                                   width:2 height:2 mipmapped:NO];
+    desc.storageMode = MTLStorageModePrivate;
+    desc.usage = MTLTextureUsageRenderTarget;
+    auto target = [device newTextureWithDescriptor:desc];
+    auto* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = target;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+    auto queue = [device newCommandQueue];
+    auto commands = [queue commandBuffer];
+    auto encoder = [commands renderCommandEncoderWithDescriptor:pass];
+    [encoder setRenderPipelineState:state];
+    const float positions[] = {-1, -1, 3, -1, -1, 3};
+    const float weights[] = {2, 2, 2};
+    const float tint[] = {0.25f, 0.5f, 0.75f, 1};
+    const auto& core = *variant.coreVariant;
+    assert(core.attributeBindings.size() == 2 && core.resources.size() == 1);
+    const auto base = core.attributeBindings[0].binding;
+    if (variant.vertexMode == Mode::SeparateBuffers) {
+        [encoder setVertexBytes:positions length:sizeof(positions) atIndex:base];
+        [encoder setVertexBytes:weights length:sizeof(weights) atIndex:core.attributeBindings[1].binding];
+    } else {
+        const u32 offsets[] = {8, 0, 40};
+        unsigned char packed[64]{};
+        std::memcpy(packed + offsets[0], positions, sizeof(positions));
+        std::memcpy(packed + offsets[2], weights, sizeof(weights));
+        [encoder setVertexBytes:packed length:sizeof(packed) atIndex:base];
+        [encoder setVertexBytes:offsets length:sizeof(offsets) atIndex:base + 1];
+    }
+    [encoder setFragmentBytes:tint length:sizeof(tint) atIndex:core.resources[0].binding];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [encoder endEncoding];
+
+    auto pixels = [device newBufferWithLength:512 options:MTLResourceStorageModeShared];
+    auto blit = [commands blitCommandEncoder];
+    [blit copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+              sourceSize:MTLSizeMake(2, 2, 1) toBuffer:pixels destinationOffset:0
+       destinationBytesPerRow:256 destinationBytesPerImage:512];
+    [blit endEncoding];
+    [commands commit];
+    [commands waitUntilCompleted];
+    assert(commands.status == MTLCommandBufferStatusCompleted);
+    for (unsigned y = 0; y < 2; ++y) {
+        auto row = static_cast<const float*>(pixels.contents) + y * 64;
+        for (unsigned i = 0; i < 8; ++i) assert(row[i] == tint[i % 4] * 2 * gain);
+    }
+}
+
+int main(int argc, char** argv) {
+    @autoreleasepool {
+        assert(argc == 2);
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        if (!device) return 77;
+        std::filesystem::path dir = argv[1];
+        RenderConfig config;
+        for (auto name : {"Stream", "StreamExtra"}) {
+            WriteShader(dir, name, 1);
+            config.passes.emplace_back().descriptor.pipelineName = name;
+        }
+        BWSLCompilerService service;
+        service.Initialize(device, config, dir.string());
+        auto get = [&](Mode mode) {
+            return service.GetOrCompileVariant("Stream", "Main", 7, mode);
+        };
+        auto* separate = get(Mode::SeparateBuffers);
+        auto* unified = get(Mode::UnifiedWithOffsets);
+        assert(separate && unified && separate != unified);
+        assert(separate == get(Mode::SeparateBuffers));
+        assert(unified->variantKey == unified->coreVariant->variantKey);
+        Draw(device, *separate, 1);
+        Draw(device, *unified, 1);
+        auto* sibling = service.GetOrCompileVariant("StreamExtra", "Main", 7);
+        assert(sibling);
+        id<MTLLibrary> other = sibling->vertexLib;
+        int callbacks = 0;
+        service.SetPipelineUpdateCallback([&](const std::string& pipeline, const std::string& pass,
+                                             id<MTLLibrary> vert, id<MTLLibrary> frag) {
+            assert(pipeline == "Stream" && pass == "Main" && vert && frag);
+            ++callbacks;
+        });
+        // A temporary edit that removes the pass must not publish stale
+        // libraries or discard the requests needed for the following edit.
+        std::ofstream(dir / "Stream.bwsl")
+            << R"(pipeline Stream { pass "Other" { vertex { output.position = float4(1.0); } } })";
+        service.HandleFileChange((dir / "Stream.bwsl").string());
+        assert(callbacks == 0 && !get(Mode::SeparateBuffers));
+        WriteShader(dir, "Stream", 3);
+        service.HandleFileChange((dir / "Stream.bwsl").string());
+        assert(callbacks == 2);
+        separate = get(Mode::SeparateBuffers);
+        unified = get(Mode::UnifiedWithOffsets);
+        assert(separate && unified);
+        Draw(device, *separate, 3);
+        Draw(device, *unified, 3);
+        assert(service.GetOrCompileVariant("StreamExtra", "Main", 7)->vertexLib == other);
+        service.Shutdown();
+        assert(!service.GetDevice());
+        std::puts("Metal service: four draws, cache separation and hot reload passed");
+    }
+}

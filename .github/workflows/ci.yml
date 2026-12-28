@@ -171,6 +171,9 @@ jobs:
       - name: Run regression tests
         run: make test
 
+      - name: Build and link the public Metal compiler service
+        run: python3 tests/run_metal_service_smoke.py --compile-only
+
   windows:
     name: windows-latest
     runs-on: windows-latest
