@@ -1,0 +1,5 @@
+{
+    "output_type": "float",
+    "output_size": 24,
+    "expected_values": [3, 3, 8, 2, 7, 4]
+}

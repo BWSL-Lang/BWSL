@@ -156,7 +156,7 @@ inline u32 ResolveStaticArrayLength(IRLowering *lowering, NodeRef expr) {
   u32 depth = 0;
   while (expr.Type() == ASTNodeType::ARRAY_ACCESS) {
     const ArrayAccessData &access = lowering->ast->GetArrayAccess(expr);
-    depth += access.indexedDimensions;
+    ++depth;
     expr = access.array;
   }
 
@@ -174,12 +174,12 @@ inline u32 ResolveStaticArrayLength(IRLowering *lowering, NodeRef expr) {
       u32 arrayIdx = info >> IRProgram::STORAGE_BINDING_SHIFT;
       if ((info & IRProgram::STORAGE_IS_LOCAL_ARRAY) &&
           arrayIdx < lowering->program.localArrayCount) {
-        auto dims = lowering->localArrayDimensions.find(arrayIdx);
-        return ArrayDimensionLength(
-            dims != lowering->localArrayDimensions.end() ? &dims->second
-                                                         : nullptr,
-            lowering->program.localArraySizes[arrayIdx], depth);
+        return ArrayDimensionLength(lowering->ArrayDimensions(local->reg),
+                                    lowering->program.localArraySizes[arrayIdx], depth);
       }
+      if ((info & IRProgram::STORAGE_IS_SHARED) && arrayIdx < lowering->program.sharedVarCount)
+        return ArrayDimensionLength(lowering->ArrayDimensions(local->reg),
+                                    lowering->program.sharedArraySizes[arrayIdx], depth);
     }
     Symbol *sym = bindingHash
         ? SymbolTable::LookupByHash(
@@ -519,7 +519,7 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
       return true;
     }
 
-    u16 index = LowerNonArrayExpression(access.index);
+    u16 index = LowerIndexExpression(access.index);
     CheckConstIndexInBounds(index, access.index, base.arrayLength);
     return EmitLocalElementPointer(out, index);
   }
@@ -630,7 +630,7 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
                       : static_cast<CoreType>(buffer->coreType);
       if (!emit) return true;
       u16 base = LowerExpression(access.array);
-      u16 index = LowerNonArrayExpression(access.index);
+      u16 index = LowerIndexExpression(access.index);
       out->reg = pointer(*out, (buffer->bindingIndex << IRProgram::STORAGE_BINDING_SHIFT) |
                                    IRProgram::STORAGE_IS_PTR);
       if (out->reg == 0xFFFF) return false;
@@ -651,7 +651,7 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
       return false;
     }
     if (!emit) return true;
-    u16 index = LowerNonArrayExpression(access.index);
+    u16 index = LowerIndexExpression(access.index);
     if (base.arrayLength != 0) {
       CheckConstIndexInBounds(index, access.index, base.arrayLength);
     } else {
@@ -905,6 +905,8 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
     program.sharedTypes[sharedIndex] = static_cast<u16>(coreType);
     program.sharedArraySizes[sharedIndex] = isArray ? arrayLength : 0;
     program.sharedRegisters[sharedIndex] = varReg;
+    if (varDecl.arraySizes.count > 1)
+      localArrayDimensions[varReg] = varDecl.arraySizes;
 
     program.registerStorageInfo[varReg] =
         (sharedIndex << IR::IRProgram::STORAGE_BINDING_SHIFT) |
@@ -962,7 +964,7 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
     RegisterLocalArray(varReg, arrayElementType, arrayElementStructHash,
                        arrayLength, nameHash);
     if (varDecl.arraySizes.count > 1) {
-      localArrayDimensions[program.localArrayCount - 1] = varDecl.arraySizes;
+      localArrayDimensions[varReg] = varDecl.arraySizes;
     }
   }
 
@@ -1331,8 +1333,9 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
           if (!CheckSwizzleInRange(this, target, objectType, indices, length))
               return;
           CoreType component = GetScalarComponentType(objectType);
-          if (!CheckStoreShape(target, valueReg, GetVectorType(component, length)))
-            return;
+          CoreType swizzleType = GetVectorType(component, length);
+          if (!CheckStoreShape(target, valueReg, swizzleType)) return;
+          valueReg = ConvertRegisterToType(valueReg, swizzleType);
           for (u32 j = 0; j < length; ++j) {
             for (u32 k = 0; k < j; ++k) {
               if (indices[j] == indices[k]) {
@@ -1764,7 +1767,9 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
               return;
             valueReg = ConvertRegisterToType(valueReg, memberType);
 
-            u16 indexReg = LowerNonArrayExpression(arrAccess.index);
+            u16 indexReg = LowerIndexExpression(arrAccess.index);
+            u32 length = program.structFieldArraySizes[direct.fieldOffset + direct.fieldIndex];
+            if (!CheckConstIndexInBounds(indexReg, arrAccess.index, length)) return;
             u16 elemReg = AllocateRegister();
             SetRegisterType(elemReg, direct.elemType);
             if (elemStructHash != 0 && elemReg < MAX_REGISTERS) {
@@ -1800,8 +1805,8 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
         }
       }
 
-      u16 arrayReg = LowerExpression(arrAccess.array);
-      u16 indexReg = LowerNonArrayExpression(arrAccess.index);
+      u16 arrayReg, indexReg;
+      if (!LowerSubscript(arrAccess, arrayReg, indexReg)) return;
 
       // Get the struct type for the array elements
       u32 structTypeHash = 0;
@@ -1899,9 +1904,12 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
             u32 fieldOffset = info.fieldOffset + field;
             if (program.structFieldNameHashes[fieldOffset] != fieldAccess.member.nameHash) continue;
             if (!program.structFieldArraySizes || !program.structFieldArraySizes[fieldOffset]) break;
-            u16 indexReg = LowerNonArrayExpression(arrAccess.index);
-            u16 arrayReg = LowerExpression(arrAccess.array);
-            if (!CheckConstArrayIndexBounds(arrayReg, indexReg, arrAccess.index)) return;
+            CoreType elementType = static_cast<CoreType>(program.structFieldTypes[fieldOffset]);
+            u32 typeHash = program.structFieldTypeHashes[fieldOffset];
+            if (!CheckStoreShape(target, valueReg, elementType, typeHash)) return;
+            valueReg = ConvertRegisterToType(valueReg, elementType);
+            u16 indexReg = LowerIndexExpression(arrAccess.index);
+            if (!CheckConstIndexInBounds(indexReg, arrAccess.index, program.structFieldArraySizes[fieldOffset])) return;
             u16 updated = AllocateRegister();
             SetRegisterType(updated, CoreType::CUSTOM);
             program.registerStructTypes[updated] = structHash;
@@ -1914,36 +1922,21 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
       }
     }
 
-    u16 baseReg = LowerExpression(arrAccess.array);
-    u16 indexReg = LowerNonArrayExpression(arrAccess.index);
+    u16 baseReg, indexReg;
+    if (!LowerSubscript(arrAccess, baseReg, indexReg)) return;
 
-    // `v[i] = x` where `v` is a scalar vector local (not `v` declared as
-    // `float3[N]`) must go through OpVectorInsertDynamic —
-    // OpCompositeInsert can't take a runtime literal index. Distinguish
-    // the vector-component case from the array-of-vectors case by
-    // comparing the value's type against the base's type:
-    //   - vec-component write: base is a vector, value is the scalar
-    //     component type (e.g., base=float3, value=float)
-    //   - array-of-vectors element write: base tracked as FLOAT3 but
-    //     the value is the whole element (float3)
-    if (baseReg < MAX_REGISTERS) {
-      CoreType baseType =
-          static_cast<CoreType>(program.registerTypes[baseReg]);
-      CoreType valueType = GetRegisterType(valueReg);
-      TypeMask btm = mask(baseType);
-      bool baseIsVec = btm & (TypeMasks::FLOAT_VECTORS | TypeMasks::INT_VECTORS |
-                               TypeMasks::UINT_VECTORS | TypeMasks::BOOL_VECTORS);
-      bool valueIsComponent =
-          (baseType == CoreType::FLOAT2 || baseType == CoreType::FLOAT3 ||
-           baseType == CoreType::FLOAT4) ? (valueType == CoreType::FLOAT) :
-          (baseType == CoreType::INT2   || baseType == CoreType::INT3 ||
-           baseType == CoreType::INT4)  ? (valueType == CoreType::INT) :
-          (baseType == CoreType::UINT2  || baseType == CoreType::UINT3 ||
-           baseType == CoreType::UINT4) ? (valueType == CoreType::UINT) :
-          (baseType == CoreType::BOOL2  || baseType == CoreType::BOOL3 ||
-           baseType == CoreType::BOOL4) ? (valueType == CoreType::BOOL) : false;
-      if (baseIsVec && valueIsComponent) {
-        if (!CheckConstComponentIndex(indexReg, arrAccess.index, baseType)) return;
+    // A vector value, an array of vectors and a buffer of vectors can all
+    // have the same register type. The storage of the destination decides
+    // which is being updated, independently of the right-hand side.
+    const u32 storage = IR::IsRegister(baseReg) ? program.registerStorageInfo[baseReg] : 0;
+    if (!(storage & IRProgram::STORAGE_IS_PTR) && !IsArrayValue(baseReg)) {
+      CoreType baseType = GetRegisterType(baseReg);
+      if (mask(baseType) & (TypeMasks::FLOAT_VECTORS | TypeMasks::INT_VECTORS |
+                            TypeMasks::UINT_VECTORS | TypeMasks::BOOL_VECTORS)) {
+        CoreType component = GetScalarComponentType(baseType);
+        if (!CheckConstComponentIndex(indexReg, arrAccess.index, baseType) ||
+            !CheckStoreShape(target, valueReg, component)) return;
+        valueReg = ConvertRegisterToType(valueReg, component);
         u16 newVecReg = AllocateRegister();
         SetRegisterType(newVecReg, baseType);
         builder.EmitInstruction(OP_VEC_INSERT_DYNAMIC, newVecReg, baseReg,
@@ -1952,15 +1945,11 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
         return;
       }
 
-      bool localArray = (program.registerStorageInfo[baseReg] &
-                           IR::IRProgram::STORAGE_IS_LOCAL_ARRAY) != 0 ||
-                        structArrayValueRegs.count(baseReg) != 0;
-      bool baseIsMat = (mask(baseType) & TypeMasks::MATRIX_TYPES) != 0;
-      CoreType expectedCol = (baseType == CoreType::MAT4) ? CoreType::FLOAT4 :
-                            (baseType == CoreType::MAT3) ? CoreType::FLOAT3 : CoreType::FLOAT2;
-      if (!localArray && baseIsMat && valueType == expectedCol) {
-        if (!CheckConstComponentIndex(indexReg, arrAccess.index, baseType)) return;
+      if (mask(baseType) & TypeMasks::MATRIX_TYPES) {
         u32 count = baseType == CoreType::MAT4 ? 4 : baseType == CoreType::MAT3 ? 3 : 2;
+        CoreType expectedCol = GetVectorType(CoreType::FLOAT, count);
+        if (!CheckConstComponentIndex(indexReg, arrAccess.index, baseType) ||
+            !CheckStoreShape(target, valueReg, expectedCol)) return;
         u16 columns[4] = {};
         for (u32 c = 0; c < count; ++c) {
           u16 index = EmitConstantInt(static_cast<int>(c));
@@ -1983,54 +1972,23 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
         return;
       }
     }
-    if (baseReg < MAX_REGISTERS &&
-        (program.registerStorageInfo[baseReg] &
-         IR::IRProgram::STORAGE_IS_LOCAL_ARRAY)) {
-      u32 arrayIndex = program.registerStorageInfo[baseReg] >>
-                       IR::IRProgram::STORAGE_BINDING_SHIFT;
-      CoreType elementType =
-          arrayIndex < program.localArrayCount
-              ? static_cast<CoreType>(program.localArrayTypes[arrayIndex])
-              : CoreType::INVALID;
-      u32 elementStructHash = arrayIndex < program.localArrayCount
-                                  ? program.localArrayStructTypes[arrayIndex] : 0;
+    const u32 binding = storage >> IRProgram::STORAGE_BINDING_SHIFT;
+    CoreType elementType = CoreType::INVALID;
+    u32 elementStructHash = 0;
+    if ((storage & IRProgram::STORAGE_IS_LOCAL_ARRAY) && binding < program.localArrayCount) {
+      elementType = static_cast<CoreType>(program.localArrayTypes[binding]);
+      elementStructHash = program.localArrayStructTypes[binding];
+    } else if ((storage & IRProgram::STORAGE_IS_SHARED) && binding < program.sharedVarCount) {
+      elementType = static_cast<CoreType>(program.sharedTypes[binding]);
+      elementStructHash = program.registerStructTypes[baseReg];
+    } else if ((storage & IRProgram::STORAGE_IS_PTR) && binding < 32) {
+      elementStructHash = program.bufferElementStructTypes[binding];
+      elementType = elementStructHash ? CoreType::CUSTOM
+          : static_cast<CoreType>(program.bufferElementCoreTypes[binding]);
+    }
+    if (elementType != CoreType::INVALID && elementType != CoreType::VOID) {
       if (!CheckStoreShape(target, valueReg, elementType, elementStructHash)) return;
-    } else if (baseReg < MAX_REGISTERS &&
-               (program.registerStorageInfo[baseReg] & IR::IRProgram::STORAGE_IS_PTR) &&
-               !(program.registerStorageInfo[baseReg] & IR::IRProgram::STORAGE_IS_SHARED)) {
-      // `resources.buffer[i] = value` stores a whole element.
-      u32 binding = program.registerStorageInfo[baseReg] >> IR::IRProgram::STORAGE_BINDING_SHIFT;
-      u32 elementStructHash = binding < 32 ? program.bufferElementStructTypes[binding] : 0;
-      CoreType elementType = elementStructHash != 0
-          ? CoreType::CUSTOM
-          : binding < 32 ? static_cast<CoreType>(program.bufferElementCoreTypes[binding])
-                         : CoreType::INVALID;
-      if (elementType != CoreType::INVALID && elementType != CoreType::VOID) {
-        if (!CheckStoreShape(target, valueReg, elementType, elementStructHash)) return;
-        if (elementType != CoreType::CUSTOM)
-          valueReg = ConvertRegisterToType(valueReg, elementType);
-      }
-    }
-    if (baseReg < MAX_REGISTERS) {
-      CoreType baseType =
-          static_cast<CoreType>(program.registerTypes[baseReg]);
-      CoreType valueType = GetRegisterType(valueReg);
-      if (valueType != CoreType::INVALID && valueType != CoreType::VOID) {
-        if (baseType == CoreType::INVALID || baseType == CoreType::VOID ||
-            baseType != valueType) {
-          SetRegisterType(baseReg, valueType);
-        }
-        if ((valueType == CoreType::CUSTOM || valueType == CoreType::ENUM) &&
-            valueReg < MAX_REGISTERS) {
-          u32 structHash = program.registerStructTypes[valueReg];
-          if (structHash != 0) {
-            program.registerStructTypes[baseReg] = structHash;
-          }
-        }
-      }
-    }
-    if (!CheckConstArrayIndexBounds(baseReg, indexReg, arrAccess.index)) {
-      return;
+      valueReg = ConvertRegisterToType(valueReg, elementType);
     }
     builder.EmitInstruction(OP_ARRAY_STORE, baseReg, indexReg, valueReg);
   } else if (target.Type() == ASTNodeType::UNARY_OP) {
@@ -2087,7 +2045,9 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
   if (access.array.Type() == ASTNodeType::MEMBER_ACCESS) {
     DirectStructArrayFieldAccess direct;
     if (ResolveDirectStructArrayFieldAccess(this, access.array, &direct)) {
-      u16 idxReg = LowerNonArrayExpression(access.index);
+      u16 idxReg = LowerIndexExpression(access.index);
+      u32 length = program.structFieldArraySizes[direct.fieldOffset + direct.fieldIndex];
+      if (!CheckConstIndexInBounds(idxReg, access.index, length)) return 0;
       u16 elemReg = AllocateRegister();
       builder.EmitInstruction(OP_STRUCT_ARRAY_EXTRACT, elemReg,
                               direct.objectReg, direct.fieldIndex, idxReg);
@@ -2107,8 +2067,10 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
     }
   }
 
-  u16 baseReg = LowerExpression(access.array);
-  u16 indexReg = LowerNonArrayExpression(access.index);
+  u16 baseReg, indexReg;
+  // Register 0 may itself be an array. A neutral scalar prevents a bad
+  // coordinate from producing a second whole-array diagnostic at the use.
+  if (!LowerSubscript(access, baseReg, indexReg)) return EmitConstantInt(0);
   u16 dest = AllocateRegister();
 
   auto structArrayIt = structArrayValueRegs.find(baseReg);
@@ -2189,9 +2151,6 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
     }
   } else {
     // Regular array load
-    if (!CheckConstArrayIndexBounds(baseReg, indexReg, access.index)) {
-      return 0;
-    }
     builder.EmitInstruction(OP_ARRAY_LOAD, dest, baseReg, indexReg);
 
     // Compute correct element type based on base type
@@ -2232,6 +2191,9 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
         else if (baseType == CoreType::UINT2 || baseType == CoreType::UINT3 ||
                  baseType == CoreType::UINT4)
           elemType = CoreType::UINT;
+        else if (baseType == CoreType::BOOL2 || baseType == CoreType::BOOL3 ||
+                 baseType == CoreType::BOOL4)
+          elemType = CoreType::BOOL;
       }
       // For local arrays, elemType stays as baseType (the array element type)
 
@@ -2261,8 +2223,8 @@ inline u16 IRLowering::LowerStoragePointerForAtomic(NodeRef ref) {
 
   const ArrayAccessData &access = ast->GetArrayAccess(ref);
 
-  u16 baseReg = LowerExpression(access.array);
-  u16 indexReg = LowerNonArrayExpression(access.index);
+  u16 baseReg, indexReg;
+  if (!LowerSubscript(access, baseReg, indexReg)) return 0;
 
   bool isStoragePtr =
       baseReg < MAX_REGISTERS &&

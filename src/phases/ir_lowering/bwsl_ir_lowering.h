@@ -331,10 +331,9 @@ struct IRLowering {
   };
   std::unordered_map<u16, StructArrayValueInfo> structArrayValueRegs;
 
-  // Declared dimensions (outer to inner) of multi-dimensional local arrays,
-  // keyed by local array index. The array itself is flattened, so
-  // localArraySizes holds the product; `.length` needs the dimensions.
-  std::unordered_map<u32, ArenaArray<u32>> localArrayDimensions;
+  // The actual binding determines the shape, even when a nested scope
+  // shadows the name. Storage itself is a flat array of the product size.
+  std::unordered_map<u16, ArenaArray<u32>> localArrayDimensions;
 
   // Vector temporaries built from scalar constants only, mapped to the
   // OP_VEC_CONSTRUCT that defines them. These registers are written once, so
@@ -985,8 +984,10 @@ struct IRLowering {
   // columns. Returns false when it reported.
   bool CheckConstComponentIndex(u16 indexReg, NodeRef indexExpr,
                                 CoreType containerType);
-  bool CheckConstArrayIndexBounds(u16 baseReg, u16 indexReg,
-                                 NodeRef indexExpr = NodeRef::Null());
+  u16 LowerIndexExpression(NodeRef index);
+  bool LowerSubscript(const ArrayAccessData &access, u16 &base, u16 &index);
+  bool LowerGridIndex(const ArrayAccessData &access, const ArenaArray<u32> &dims,
+                      u32 dimension, u16 &index);
   bool CheckConstIndexInBounds(u16 indexReg, NodeRef indexExpr, u32 length);
   bool TryGetConstIndex(u16 indexReg, NodeRef indexExpr, s64* value);
 

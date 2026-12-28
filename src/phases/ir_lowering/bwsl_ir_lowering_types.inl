@@ -1102,18 +1102,88 @@ inline bool IRLowering::CheckConstComponentIndex(u16 indexReg, NodeRef indexExpr
   return false;
 }
 
-// Reports an error when a constant index into a local array of known length
-// is statically out of bounds (negative or >= length). Returns true when the
-// access is fine or cannot be checked statically.
-inline bool IRLowering::CheckConstArrayIndexBounds(u16 baseReg, u16 indexReg,
-                                                  NodeRef indexExpr) {
-  if (baseReg >= MAX_REGISTERS) return true;
-  u32 info = program.registerStorageInfo[baseReg];
-  if (!(info & IR::IRProgram::STORAGE_IS_LOCAL_ARRAY)) return true;
-  u32 arrayIdx = info >> IR::IRProgram::STORAGE_BINDING_SHIFT;
-  if (arrayIdx >= program.localArrayCount) return true;
-  return CheckConstIndexInBounds(indexReg, indexExpr,
-                                 program.localArraySizes[arrayIdx]);
+inline u16 IRLowering::LowerIndexExpression(NodeRef expr) {
+  u16 index = LowerNonArrayExpression(expr);
+  CoreType type = GetRegisterType(index);
+  if (type != CoreType::INT && type != CoreType::UINT) {
+    if (type != CoreType::INVALID)
+      ReportErrorAt(expr, "Error: an index must be an int or uint scalar\n");
+    return EmitConstantUint(0);
+  }
+  return index;
+}
+
+// Compute a row-major offset from the original chain of subscripts. Check
+// each coordinate before combining it with the stride, since a bad column
+// can otherwise turn into a perfectly valid offset in the following row.
+inline bool IRLowering::LowerGridIndex(const ArrayAccessData &access,
+                                       const ArenaArray<u32> &dims,
+                                       u32 dimension, u16 &index) {
+  auto arithmetic = [&](OpCode op, u16 left, u16 right) -> u16 {
+    u16 folded = TryFoldScalarArithmetic(op, left, right);
+    if (folded != IR::UnusedOperand) return folded;
+    u16 result = AllocateRegister();
+    SetRegisterType(result, CoreType::UINT);
+    builder.EmitInstruction(op, result, left, right);
+    return result;
+  };
+  if (dimension) {
+    if (!LowerGridIndex(ast->GetArrayAccess(access.array), dims, dimension - 1, index))
+      return false;
+    index = arithmetic(OP_IMUL, index, EmitConstantUint(dims[dimension]));
+  }
+  u16 coordinate = LowerIndexExpression(access.index);
+  if (!CheckConstIndexInBounds(coordinate, access.index, dims[dimension])) return false;
+  coordinate = ConvertRegisterToType(coordinate, CoreType::UINT);
+  index = dimension ? arithmetic(OP_IADD, index, coordinate) : coordinate;
+  return true;
+}
+
+inline bool IRLowering::LowerSubscript(const ArrayAccessData &access,
+                                       u16 &base, u16 &index) {
+  NodeRef root = access.array;
+  u32 depth = 1;
+  while (root.Type() == ASTNodeType::ARRAY_ACCESS) {
+    root = ast->GetArrayAccess(root).array;
+    ++depth;
+  }
+
+  // The root may be a qualified module constant, an alias or a local.
+  // Lower it through normal name resolution so a lazy binding also has
+  // its declared dimensions by the time we inspect the register.
+  if (depth == 1 || root.Type() == ASTNodeType::IDENTIFIER ||
+      (root.Type() == ASTNodeType::MEMBER_ACCESS &&
+       ast->GetMemberAccess(root).isModuleQualified)) {
+    base = LowerExpression(root);
+    if (const auto *dims = ArrayDimensions(base)) {
+      if (depth < dims->count) {
+        ReportErrorAt(access.index, "Error: expected one index for each array dimension\n");
+        return false;
+      }
+      if (depth == dims->count)
+        return LowerGridIndex(access, *dims, depth - 1, index);
+      // Further subscripts select components of the loaded element.
+    }
+  }
+  if (depth > 1) base = LowerExpression(access.array);
+  index = LowerIndexExpression(access.index);
+  const u32 local = IR::LocalArrayIndex(&program, base);
+  if (local < program.localArrayCount)
+    return CheckConstIndexInBounds(index, access.index, program.localArraySizes[local]);
+  if (auto it = structArrayValueRegs.find(base); it != structArrayValueRegs.end())
+    return CheckConstIndexInBounds(index, access.index, it->second.length);
+  if (IR::IsRegister(base)) {
+    const u32 storage = program.registerStorageInfo[base];
+    const u32 shared = storage >> IRProgram::STORAGE_BINDING_SHIFT;
+    if ((storage & IRProgram::STORAGE_IS_SHARED) && shared < program.sharedVarCount)
+      return CheckConstIndexInBounds(index, access.index, program.sharedArraySizes[shared]);
+    if (storage & IRProgram::STORAGE_IS_PTR) return true;
+  }
+  if (mask(GetRegisterType(base)) & TypeMasks::SCALAR_TYPES) {
+    ReportErrorAt(access.index, "Error: cannot index a scalar value\n");
+    return false;
+  }
+  return true;
 }
 
 // Reads the value of an index that is a constant register or folds to one.
@@ -1150,7 +1220,7 @@ inline bool IRLowering::CheckConstIndexInBounds(u16 indexReg, NodeRef indexExpr,
              "Error: array index %lld is out of bounds for array of length "
              "%u\n",
              static_cast<long long>(indexValue), length);
-    ReportError(msg);
+    ReportErrorAt(indexExpr, msg);
     return false;
   }
   return true;
