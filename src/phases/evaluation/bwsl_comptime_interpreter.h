@@ -37,7 +37,7 @@ struct ComptimeBinding {
 
 struct ComptimeScope {
     u32 firstBinding;
-    u32 bindingCount;
+    u32 firstValue;
     u32 parentScope;
 };
 

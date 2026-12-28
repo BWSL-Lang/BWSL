@@ -1,0 +1,31 @@
+// The compile-time evaluator must keep these casts attached to runtime
+// locals after the parser has left the scopes which declared them.
+pipeline RuntimeShadows {
+    resources { output: buffer<float> }
+    const int x = 70;
+    struct Box {
+        int x;
+        read :: () -> float { return float(x); }
+    }
+
+    cast :: (int x) -> float { return float(x + 1); }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            resources.output[0] = cast(5);
+            Box box = Box(9);
+            resources.output[1] = box.read();
+            int x = 2;
+            x++;
+            resources.output[2] = float(x);
+            float total = 0.0;
+            for (int x = 1; x < 4; x++) { total += float(x); }
+            for (x in 2..5) { total += float(x); }
+            int[2] values = {10, 20};
+            for (x in values) { total += float(x); }
+            resources.output[3] = total;
+            resources.output[4] = float(x + 1);
+        }
+    }
+}

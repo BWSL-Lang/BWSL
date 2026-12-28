@@ -32,6 +32,7 @@ struct ComptimeState {
     bool hadError;
     NodeRef currentPipeline;
     u32 functionDepth;
+    u32 firstFunctionBinding;
     bool hasReturn;
     LiteralValue returnValue;
 };
@@ -91,7 +92,7 @@ static void Report(ComptimeState* state, NodeRef node, const char* message, u32 
 static u32 PushScope(ComptimeState* state) {
     ComptimeScope scope{};
     scope.firstBinding = state->bindings.count;
-    scope.bindingCount = 0;
+    scope.firstValue = state->values.count;
     scope.parentScope = state->scopes.count ? state->scopes.count - 1 : INVALID_U32;
     state->scopes.Push(state->arena, scope);
     return state->scopes.count - 1;
@@ -101,11 +102,18 @@ static void PopScope(ComptimeState* state) {
     if (state->scopes.count == 0) return;
     ComptimeScope& scope = state->scopes[state->scopes.count - 1];
     state->bindings.count = scope.firstBinding;
+    state->values.count = scope.firstValue;
     state->scopes.count--;
 }
 
+struct BindingScope {
+    ComptimeState* state;
+    explicit BindingScope(ComptimeState* s) : state(s) { PushScope(state); }
+    ~BindingScope() { PopScope(state); }
+};
+
 static bool LookupBindingIndex(const ComptimeState* state, u32 nameHash, u32* outIndex) {
-    for (u32 i = state->bindings.count; i > 0; --i) {
+    for (u32 i = state->bindings.count; i > state->firstFunctionBinding; --i) {
         const ComptimeBinding& binding = state->bindings[i - 1];
         if (binding.nameHash != nameHash) continue;
         if (outIndex) *outIndex = i - 1;
@@ -114,19 +122,18 @@ static bool LookupBindingIndex(const ComptimeState* state, u32 nameHash, u32* ou
     return false;
 }
 
-static bool LookupBindingValue(const ComptimeState* state, u32 nameHash, LiteralValue* outValue) {
+static ComptimeLookup EvalLookupHook(void* user, u32 nameHash, LiteralValue* outValue) {
+    const auto* state = static_cast<const ComptimeState*>(user);
     u32 index = INVALID_U32;
-    if (!LookupBindingIndex(state, nameHash, &index)) return false;
-    const ComptimeBinding& binding = state->bindings[index];
-    if (binding.flags & BINDING_SHADOW) return false;
-    if (!(binding.flags & BINDING_HAS_VALUE)) return false;
-    if (binding.valueSlot >= state->values.count) return false;
+    if (!LookupBindingIndex(state, nameHash, &index)) return ComptimeLookup::Missing;
+    const auto& binding = state->bindings[index];
+    if (!(binding.flags & BINDING_HAS_VALUE)) return ComptimeLookup::Runtime;
     if (outValue) *outValue = state->values[binding.valueSlot].value;
-    return true;
+    return ComptimeLookup::Value;
 }
 
-static bool EvalLookupHook(void* user, u32 nameHash, LiteralValue* outValue) {
-    return LookupBindingValue(static_cast<const ComptimeState*>(user), nameHash, outValue);
+static bool LookupBindingValue(ComptimeState* state, u32 nameHash, LiteralValue* outValue) {
+    return EvalLookupHook(state, nameHash, outValue) == ComptimeLookup::Value;
 }
 
 static u32 AddValue(ComptimeState* state, const LiteralValue& value) {
@@ -144,14 +151,18 @@ static void AddBinding(ComptimeState* state, u32 nameHash, const TypeInfo& typeI
     binding.scopeDepth = state->scopes.count;
     binding.flags = BINDING_HAS_VALUE;
     state->bindings.Push(state->arena, binding);
-    if (state->scopes.count) {
-        state->scopes[state->scopes.count - 1].bindingCount++;
-    }
 }
 
 static void AddShadow(ComptimeState* state, u32 nameHash) {
-    u32 ignored = INVALID_U32;
-    if (!LookupBindingIndex(state, nameHash, &ignored)) return;
+    // Only track names for which a compile-time lookup could succeed.
+    u32 index = INVALID_U32;
+    if (LookupBindingIndex(state, nameHash, &index)) {
+        if (state->bindings[index].flags & BINDING_SHADOW) return;
+    } else {
+        const auto* symbol = SymbolTable::LookupAny(state->symbols, ArenaString::MakeHashOnly(nameHash));
+        if (!symbol || (symbol->kind != SymbolKind::EVAL_CONSTANT &&
+            (symbol->kind != SymbolKind::VARIABLE || !state->symbols->variables[symbol->index].isEval))) return;
+    }
     ComptimeBinding binding{};
     binding.nameHash = nameHash;
     binding.typeInfo = TYPE_INFO(CoreType::INVALID, 0, false);
@@ -159,21 +170,23 @@ static void AddShadow(ComptimeState* state, u32 nameHash) {
     binding.scopeDepth = state->scopes.count;
     binding.flags = BINDING_SHADOW;
     state->bindings.Push(state->arena, binding);
-    if (state->scopes.count) {
-        state->scopes[state->scopes.count - 1].bindingCount++;
+}
+
+static void ShadowIterator(ComptimeState* state, NodeRef iterator) {
+    if (iterator.Type() == ASTNodeType::IDENTIFIER) {
+        AddShadow(state, state->ast->GetIdentifier(iterator).name.nameHash);
+    } else if (iterator.Type() == ASTNodeType::VARIABLE_DECL) {
+        AddShadow(state, state->ast->GetVariableDecl(iterator).name.nameHash);
     }
 }
 
 static bool UpdateBinding(ComptimeState* state, u32 nameHash, const LiteralValue& value) {
-    for (u32 i = state->bindings.count; i > 0; --i) {
-        ComptimeBinding& binding = state->bindings[i - 1];
-        if (binding.nameHash != nameHash) continue;
-        if (binding.flags & BINDING_SHADOW) return false;
-        binding.valueSlot = AddValue(state, value);
-        binding.flags |= BINDING_HAS_VALUE;
-        return true;
-    }
-    return false;
+    u32 index = INVALID_U32;
+    if (!LookupBindingIndex(state, nameHash, &index)) return false;
+    const auto& binding = state->bindings[index];
+    if (!(binding.flags & BINDING_HAS_VALUE)) return false;
+    state->values[binding.valueSlot].value = value;
+    return true;
 }
 
 static TypeInfo TypeInfoFromTypeName(ArenaString typeName) {
@@ -329,7 +342,8 @@ static void AppendStatement(ComptimeState* state, BlockData& outBlock, NodeRef s
     state->emittedStatements.Push(state->arena, stmt);
 }
 
-static NodeRef CloneNode(ComptimeState* state, NodeRef node);
+static bool ProcessBlock(ComptimeState* state, NodeRef blockRef);
+static NodeRef CloneNode(ComptimeState* state, NodeRef node, bool statement = false);
 
 static NodeRef CloneBlockLike(ComptimeState* state, NodeRef node, bool evalBlock) {
     const BlockData& src = state->ast->GetBlock(node);
@@ -350,10 +364,10 @@ static NodeRef CloneBlockLike(ComptimeState* state, NodeRef node, bool evalBlock
     return cloned;
 }
 
-static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node);
+static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement);
 
-static NodeRef CloneNode(ComptimeState* state, NodeRef node) {
-    NodeRef cloned = CloneNodeImpl(state, node);
+static NodeRef CloneNode(ComptimeState* state, NodeRef node, bool statement) {
+    NodeRef cloned = CloneNodeImpl(state, node, statement);
     if (cloned.IsNull() || cloned == node) return cloned;
     AST& ast = *state->ast;
     const u32 namePosition = ast.GetNamePosition(node);
@@ -371,7 +385,7 @@ static NodeRef CloneNode(ComptimeState* state, NodeRef node) {
     return cloned;
 }
 
-static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node) {
+static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement) {
     if (node.IsNull()) return NodeRef::Null();
     if (state->budget.cloneDepth >= state->budget.maxCloneDepth) {
         Report(state, node, "Comptime clone depth exceeded");
@@ -450,8 +464,14 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node) {
                                               CloneNode(state, src.value), line, col,
                                               src.interpolation, src.isCompound, src.sampling);
         }
-        case ASTNodeType::BLOCK:
-            return CloneBlockLike(state, node, false);
+        case ASTNodeType::BLOCK: {
+            if (!statement) return CloneBlockLike(state, node, false);
+            // Process a fresh block once, while its locals are in scope. A
+            // second clone in the parent scope could fold shadowed names.
+            NodeRef block = ASTFactory::MakeBlock(state->ast, line, col);
+            state->ast->GetBlock(block).statements = state->ast->GetBlock(node).statements;
+            return ProcessBlock(state, block) ? block : NodeRef::Null();
+        }
         case ASTNodeType::EVAL_BLOCK:
             return CloneBlockLike(state, node, true);
         case ASTNodeType::VARIABLE_DECL: {
@@ -532,8 +552,8 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node) {
                 ? ASTFactory::MakeEvalIfStatement(state->ast, line, col)
                 : ASTFactory::MakeIfStatement(state->ast, line, col);
             state->ast->SetSelectionHint(cloned, state->ast->GetSelectionHint(node));
-            for (NodeRef stmt : statements) {
-                NodeRef child = CloneNode(state, stmt);
+            for (u32 i = 0; i < statements.size(); ++i) {
+                NodeRef child = CloneNode(state, statements[i], i != 0);
                 if (child.IsValid()) {
                     state->ast->GetBlock(cloned).statements.Push(state->arena, child);
                 }
@@ -541,34 +561,43 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node) {
             return cloned;
         }
         case ASTNodeType::FOR_CSTYLE: {
-            const ForCStyleData& src = state->ast->GetForCStyle(node);
-            return ASTFactory::MakeForCStyle(state->ast, CloneNode(state, src.init),
-                                             CloneNode(state, src.condition),
-                                             CloneNode(state, src.increment),
-                                             CloneNode(state, src.body),
+            const auto src = state->ast->GetForCStyle(node);
+            NodeRef init = CloneNode(state, src.init);
+            BindingScope scope(state);
+            if (src.init.Type() == ASTNodeType::VARIABLE_DECL) {
+                AddShadow(state, state->ast->GetVariableDecl(src.init).name.nameHash);
+            }
+            NodeRef condition = CloneNode(state, src.condition);
+            NodeRef increment = CloneNode(state, src.increment);
+            NodeRef body = CloneNode(state, src.body, true);
+            return ASTFactory::MakeForCStyle(state->ast, init, condition, increment, body,
                                              src.isEval, line, col, src.isWhile);
         }
         case ASTNodeType::FOR_RANGE: {
-            const ForRangeData& src = state->ast->GetForRange(node);
-            return ASTFactory::MakeForRange(state->ast, CloneNode(state, src.iteratorVar),
-                                            CloneNode(state, src.rangeStart),
-                                            CloneNode(state, src.rangeEnd),
-                                            CloneNode(state, src.step),
-                                            CloneNode(state, src.body),
+            const auto src = state->ast->GetForRange(node);
+            NodeRef start = CloneNode(state, src.rangeStart);
+            NodeRef end = CloneNode(state, src.rangeEnd);
+            NodeRef step = CloneNode(state, src.step);
+            BindingScope scope(state);
+            ShadowIterator(state, src.iteratorVar);
+            return ASTFactory::MakeForRange(state->ast, src.iteratorVar, start, end, step,
+                                            CloneNode(state, src.body, true),
                                             src.inclusive, src.isEval, line, col);
         }
         case ASTNodeType::FOR_COLLECTION: {
-            const ForCollectionData& src = state->ast->GetForCollection(node);
-            return ASTFactory::MakeForCollection(state->ast, CloneNode(state, src.iteratorVar),
-                                                 CloneNode(state, src.collection),
-                                                 CloneNode(state, src.body),
+            const auto src = state->ast->GetForCollection(node);
+            NodeRef collection = CloneNode(state, src.collection);
+            BindingScope scope(state);
+            ShadowIterator(state, src.iteratorVar);
+            return ASTFactory::MakeForCollection(state->ast, src.iteratorVar, collection,
+                                                 CloneNode(state, src.body, true),
                                                  src.isEval, src.length, line, col);
         }
         case ASTNodeType::LOOP: {
-            const LoopData& src = state->ast->GetLoop(node);
-            return ASTFactory::MakeLoop(state->ast, CloneNode(state, src.count),
-                                        CloneNode(state, src.body),
-                                        CloneNode(state, src.untilCondition),
+            const auto src = state->ast->GetLoop(node);
+            NodeRef count = CloneNode(state, src.count);
+            NodeRef body = CloneNode(state, src.body, true);
+            return ASTFactory::MakeLoop(state->ast, count, body, CloneNode(state, src.untilCondition),
                                         src.isEval, line, col);
         }
         case ASTNodeType::RETURN: {
@@ -580,45 +609,7 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node) {
     }
 }
 
-static bool ProcessBlock(ComptimeState* state, NodeRef blockRef);
 static bool ExecuteStatement(ComptimeState* state, NodeRef stmt, BlockData& outBlock, bool evalContext);
-
-static bool ProcessRuntimeChildren(ComptimeState* state, NodeRef stmt) {
-    if (stmt.IsNull()) return true;
-    switch (stmt.Type()) {
-        case ASTNodeType::BLOCK:
-            return ProcessBlock(state, stmt);
-        case ASTNodeType::IF_STATEMENT: {
-            BlockData& block = state->ast->GetBlock(stmt);
-            for (u32 i = 1; i < block.statements.count; i++) {
-                if (block.statements[i].Type() == ASTNodeType::BLOCK) {
-                    if (!ProcessBlock(state, block.statements[i])) return false;
-                } else if (!ProcessRuntimeChildren(state, block.statements[i])) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        case ASTNodeType::FOR_CSTYLE: {
-            ForCStyleData& loop = state->ast->GetForCStyle(stmt);
-            return loop.body.IsNull() || ProcessBlock(state, loop.body);
-        }
-        case ASTNodeType::FOR_RANGE: {
-            ForRangeData& loop = state->ast->GetForRange(stmt);
-            return loop.body.IsNull() || ProcessBlock(state, loop.body);
-        }
-        case ASTNodeType::FOR_COLLECTION: {
-            ForCollectionData& loop = state->ast->GetForCollection(stmt);
-            return loop.body.IsNull() || ProcessBlock(state, loop.body);
-        }
-        case ASTNodeType::LOOP: {
-            LoopData& loop = state->ast->GetLoop(stmt);
-            return loop.body.IsNull() || ProcessBlock(state, loop.body);
-        }
-        default:
-            return true;
-    }
-}
 
 static bool BindCompileTimeDecl(ComptimeState* state, NodeRef stmt, bool requireEvalContext) {
     const VariableDeclData& decl = state->ast->GetVariableDecl(stmt);
@@ -640,20 +631,9 @@ static bool BindCompileTimeDecl(ComptimeState* state, NodeRef stmt, bool require
         return true;
     }
 
+    // Parsing has already popped this scope. A symbol-table lookup by name
+    // here could overwrite an unrelated pipeline constant.
     AddBinding(state, decl.name.nameHash, typeInfo, value);
-
-    if (!state->functionDepth) {
-        Symbol* sym = SymbolTable::LookupByHash(state->symbols, decl.name.nameHash);
-        if (sym && sym->kind == SymbolKind::VARIABLE) {
-            VariableData& var = state->symbols->variables[sym->index];
-            var.typeInfo = typeInfo;
-            var.isConst = true;
-            var.isEval = true;
-            var.hasEvalValue = true;
-            var.evalValue = value;
-        }
-    }
-
     return true;
 }
 
@@ -738,9 +718,8 @@ static bool ExecuteEvalIf(ComptimeState* state, NodeRef stmt, BlockData& outBloc
         return ExecuteStatement(state, selected, outBlock, true);
     }
 
-    if (!ProcessRuntimeChildren(state, selected)) return false;
     if (!CheckEmitBudget(state, selected)) return false;
-    AppendStatement(state, outBlock, CloneNode(state, selected));
+    AppendStatement(state, outBlock, CloneNode(state, selected, true));
     return !state->hadError;
 }
 
@@ -991,8 +970,7 @@ static bool ExecuteStatement(ComptimeState* state, NodeRef stmt, BlockData& outB
         Report(state, stmt, "Statement cannot be executed in an eval function");
         return false;
     }
-    if (!ProcessRuntimeChildren(state, stmt)) return false;
-    NodeRef cloned = CloneNode(state, stmt);
+    NodeRef cloned = CloneNode(state, stmt, true);
     if (!cloned.IsValid()) return !state->hadError;
     if (!CheckEmitBudget(state, stmt)) return false;
     AppendStatement(state, outBlock, cloned);
@@ -1046,6 +1024,9 @@ static bool EvalFunctionHook(void* user, NodeRef call, const LiteralValue* args,
     LiteralValue savedValue = state->returnValue;
     state->hasReturn = false;
     ++state->functionDepth;
+    // Eval functions have lexical scope. Only arguments cross a call.
+    const u32 savedFirst = state->firstFunctionBinding;
+    state->firstFunctionBinding = state->bindings.count;
     PushScope(state);
     for (u32 p = 0; p < argCount; ++p) {
         const TypeInfo type = TypeInfoFromTypeName(fn.parameters[p].second);
@@ -1066,6 +1047,7 @@ static bool EvalFunctionHook(void* user, NodeRef call, const LiteralValue* args,
     LiteralValue result = state->returnValue;
     PopScope(state);
     --state->functionDepth;
+    state->firstFunctionBinding = savedFirst;
     state->hasReturn = savedReturn;
     state->returnValue = savedValue;
     if (ok && outValue) *outValue = result;
@@ -1100,12 +1082,21 @@ static bool ProcessFunction(ComptimeState* state, NodeRef functionRef) {
     FunctionDeclData& fn = state->ast->GetFunction(functionRef);
     if (fn.isEval) return true;
     if (fn.body.IsNull()) return true;
+    BindingScope scope(state);
+    for (u32 i = 0; i < fn.parameters.count; ++i) {
+        AddShadow(state, fn.parameters[i].first.nameHash);
+    }
     if (fn.body.Type() == ASTNodeType::BLOCK) return ProcessBlock(state, fn.body);
     if (fn.body.Type() == ASTNodeType::PATTERN_MATCH) {
         const PatternMatchData& match = state->ast->GetPatternMatch(fn.body);
         for (u32 a = 0; a < match.arms.count; ++a) {
             NodeRef armRef = match.arms[a];
-            NodeRef body = state->ast->GetPatternMatch(armRef).body;
+            BindingScope armScope(state);
+            const auto& arm = state->ast->GetPatternMatch(armRef);
+            for (u32 i = 0; i < arm.bindings.count; ++i) {
+                AddShadow(state, arm.bindings[i].first.nameHash);
+            }
+            NodeRef body = arm.body;
             if (body.Type() == ASTNodeType::BLOCK) {
                 if (!ProcessBlock(state, body)) return false;
             } else {
@@ -1170,6 +1161,11 @@ static bool ProcessEnum(ComptimeState* state, NodeRef enumRef) {
 
 static bool ProcessStruct(ComptimeState* state, NodeRef structRef) {
     const StructDeclData& structDecl = state->ast->GetStructDecl(structRef);
+    if (!structDecl.methods.count) return true;
+    BindingScope scope(state);
+    for (u32 i = 0; i < structDecl.fields.count; ++i) {
+        AddShadow(state, structDecl.fields[i].name.nameHash);
+    }
     for (u32 i = 0; i < structDecl.methods.count; i++) {
         if (!ProcessFunction(state, structDecl.methods[i])) return false;
     }

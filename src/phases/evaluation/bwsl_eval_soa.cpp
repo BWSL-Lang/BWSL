@@ -375,9 +375,9 @@ bool CompileTimeEvaluatorSoA::CanEvaluateNode(EvalStateSoA* state, NodeRef node)
         case ASTNodeType::IDENTIFIER: {
             // Check if identifier refers to an eval constant
             const IdentifierData& ident = state->ast->GetIdentifier(node);
-            if (state->lookupComptimeBinding &&
-                state->lookupComptimeBinding(state->comptimeUser, ident.name.nameHash, nullptr)) {
-                return true;
+            if (state->lookupComptimeBinding) {
+                const auto lookup = state->lookupComptimeBinding(state->comptimeUser, ident.name.nameHash, nullptr);
+                if (lookup != ComptimeLookup::Missing) return lookup == ComptimeLookup::Value;
             }
             if (state->parser->allowBareVariantLookup &&
                 state->parser->LookupActiveVariantBinding(ident.name.nameHash)) {
@@ -1145,9 +1145,9 @@ bool CompileTimeEvaluatorSoA::EvaluateNode(EvalStateSoA* state, NodeRef node, Li
 
         case ASTNodeType::IDENTIFIER: {
             const IdentifierData& ident = state->ast->GetIdentifier(node);
-            if (state->lookupComptimeBinding &&
-                state->lookupComptimeBinding(state->comptimeUser, ident.name.nameHash, outValue)) {
-                return true;
+            if (state->lookupComptimeBinding) {
+                const auto lookup = state->lookupComptimeBinding(state->comptimeUser, ident.name.nameHash, outValue);
+                if (lookup != ComptimeLookup::Missing) return lookup == ComptimeLookup::Value;
             }
             if (state->parser->allowBareVariantLookup &&
                 state->parser->LookupActiveVariantBinding(ident.name.nameHash, outValue)) {

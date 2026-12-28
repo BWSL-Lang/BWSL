@@ -1,0 +1,26 @@
+// The pipeline constant is folded after parsing, so references to it have
+// to resolve correctly during eval calls from other scopes.
+pipeline EvalCallScope {
+    resources { output: buffer<int> }
+
+    eval initial :: () -> int { return 70; }
+    const int x = initial();
+    eval read :: () -> int { return x; }
+    eval nested :: (int x) -> int { return x + read(); }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            eval int before = nested(7);
+            resources.output[0] = before;
+            {
+                eval int x = 5;
+                eval int y = read();
+                resources.output[1] = y;
+                resources.output[2] = nested(x);
+            }
+            resources.output[3] = read();
+            resources.output[4] = x;
+        }
+    }
+}
