@@ -1,0 +1,16 @@
+pipeline BufferVectorWrites {
+    resources { starts: buffer<int> data: buffer<int4> }
+    pass "P" {
+        use resources { starts, data }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            int n = resources.starts[i];
+            resources.data[i] = int4(n, n + 1, n + 2, n + 3);
+            resources.data[i].y = int(i) + 10;
+            resources.data[i].zx = resources.data[i].xz;
+            uint lane = i;
+            resources.data[i][lane++] += 20;
+            resources.data[i].w += int(lane);
+        }
+    }
+}

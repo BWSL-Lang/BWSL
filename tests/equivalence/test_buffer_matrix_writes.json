@@ -1,0 +1,13 @@
+{
+    "input_binding": 0,
+    "input_type": "float",
+    "input_values": [
+        0, 1, 2, 0, 4, 5, 6, 0, 8, 9, 10, 0,
+        12, 13, 14, 0, 16, 17, 18, 0, 20, 21, 22, 0
+    ],
+    "output_binding": 1,
+    "output_type": "float",
+    "output_size": 48,
+    "expected_values": [101, 6, 5, 30, 31, 32, 13, 18, 117, 30, 31, 32],
+    "tolerance": 0.0
+}
