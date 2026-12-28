@@ -1,0 +1,28 @@
+pipeline EvalUpdateOrder {
+    resources { output: buffer<int> }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            eval int i = 0;
+            eval int2 v = int2(2, 3);
+            int t = i++ == 0 ? v[i]++ : v[0]++;
+            bool skipRight = i == 1 || ++v.x == 0;
+            bool takeRight = i == 1 && v.y++ == 4;
+            resources.output[0] = t * 100 + v.x * 10 + v.y;
+            resources.output[1] = skipRight && takeRight ? 1 : 0;
+
+            // Desugaring a compound assignment must not clone i++ twice.
+            int[3] a = {2, 7, 11};
+            a[i++] += ++i;
+            resources.output[2] = a[1] * 10 + i;
+            resources.output[3] = i++ * 10 + i++;
+
+            {
+                int2 v = int2(5, 9);
+                v[0]++;
+                resources.output[4] = v.x;
+            }
+            resources.output[5] = v.x;
+        }
+    }
+}

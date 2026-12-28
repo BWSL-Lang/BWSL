@@ -1,0 +1,38 @@
+pipeline EvalVectorUpdates {
+    resources { output: buffer<int> }
+
+    eval score :: (int k) -> int {
+        int2 v = int2(k, k + 1);
+        for (i in 0..6) { v[i % 2] += i; }
+        return v.x * 100 + v.y;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            eval int2 v = int2(2, 3);
+            eval int i = 0;
+            // Capture the index and left value once. The RHS changes another lane.
+            v[i++] += v[1]++;
+            resources.output[0] = v.x * 100 + v.y * 10 + i;
+            v.x += ++v.y;
+            eval int before = v[i++]--;
+            resources.output[1] = before;
+            resources.output[2] = v.x * 100 + v.y * 10 + i;
+            resources.output[3] = score(2);
+
+            eval float2 f = float2(0.0, 1.0);
+            f[1u] = 3;
+            f[0] = 4u;
+            ++f.x;
+            resources.output[4] = int(f.x + f.y);
+
+            eval uint2 u = uint2(0u, 1u);
+            --u[0];
+            u[1] <<= 2u;
+            resources.output[5] = int(u.x + u.y);
+            v.yx[0] = 7;
+            resources.output[6] = v.y;
+        }
+    }
+}
