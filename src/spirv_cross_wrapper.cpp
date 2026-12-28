@@ -322,12 +322,12 @@ static void UseStandardGLSLLineDirectives(std::string& source) {
 // 36, not 48). SPIRV-Cross can place a cbuffer's top-level members with
 // packoffset, but a struct inside one is laid out by HLSL packing.
 //
-// RewriteUniformStructsForHLSL adds padding members to the structs a uniform
+// RewriteForHLSL adds padding members to the structs a uniform
 // reaches, so that HLSL packing puts each member at its std140 offset and
 // ends each struct on a 16-byte boundary. The module only feeds SPIRV-Cross's
 // HLSL output: padding may sit in the unused tail of an array's last row,
 // which std140 counts as part of the array. The data stays where it was.
-namespace hlsl_cbuffer {
+namespace hlsl_rewrite {
 
 struct Module {
     const std::vector<uint32_t>& words;
@@ -499,12 +499,13 @@ static void AppendName(std::vector<uint32_t>& out, uint32_t type, uint32_t membe
     }
 }
 
-static std::vector<uint32_t> RewriteUniformStructsForHLSL(const std::vector<uint32_t>& words) {
+static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words) {
     if (words.size() < 5) return words;
     Module m{words, {}, {}, {}, {}, {}};
     std::unordered_map<uint32_t, uint32_t> padTypes; // struct id -> a 32-bit scalar declared before it
     std::vector<uint32_t> uniformPointers;
     uint32_t floatType = 0, intType = 0;
+    uint32_t unorderedTests = 0;
     for (size_t offset = 5; offset < words.size();) {
         uint16_t op = uint16_t(words[offset] & 0xffffu);
         uint16_t count = uint16_t(words[offset] >> 16);
@@ -516,6 +517,7 @@ static std::vector<uint32_t> RewriteUniformStructsForHLSL(const std::vector<uint
             m.resultTypes[words[offset + 2]] = words[offset + 1];
             if (op == spv::OpConstant) m.defs[words[offset + 2]] = offset;
         }
+        if (op == spv::OpFUnordNotEqual && count == 5) ++unorderedTests;
         if (op == spv::OpTypeFloat && words[offset + 2] == 32 && !floatType) floatType = words[offset + 1];
         if (op == spv::OpTypeInt && words[offset + 2] == 32 && !intType) intType = words[offset + 1];
         if (op == spv::OpTypeStruct) padTypes[words[offset + 1]] = floatType ? floatType : intType;
@@ -552,15 +554,17 @@ static std::vector<uint32_t> RewriteUniformStructsForHLSL(const std::vector<uint
         Plan plan;
         if (!m.blocks.count(type) && PlanStruct(m, type, padTypes[type], &plan)) plans[type] = std::move(plan);
     }
-    if (plans.empty()) return words;
+    if (plans.empty() && !unorderedTests) return words;
 
     // Renumbered access chain indices are new constants, declared ahead of
     // the functions.
     uint32_t nextId = words[3];
     std::unordered_map<uint64_t, uint32_t> indexConstants;
-    for (const auto& [id, offset] : m.defs)
-        if (OpAt(m, offset) == spv::OpConstant && TypeOp(m, words[offset + 1]) == spv::OpTypeInt)
-            indexConstants.emplace(MemberKey(words[offset + 1], words[offset + 3]), id);
+    if (!plans.empty()) {
+        for (const auto& [id, offset] : m.defs)
+            if (OpAt(m, offset) == spv::OpConstant && TypeOp(m, words[offset + 1]) == spv::OpTypeInt)
+                indexConstants.emplace(MemberKey(words[offset + 1], words[offset + 3]), id);
+    }
     std::vector<uint32_t> newConstants;
     auto indexConstant = [&](uint32_t intTypeId, uint32_t value) {
         auto [it, added] = indexConstants.emplace(MemberKey(intTypeId, value), nextId);
@@ -572,7 +576,7 @@ static std::vector<uint32_t> RewriteUniformStructsForHLSL(const std::vector<uint
     };
 
     std::vector<uint32_t> out(words.begin(), words.begin() + 5);
-    out.reserve(words.size() + 256);
+    out.reserve(words.size() + 4 * size_t(unorderedTests) + (plans.empty() ? 0 : 256));
     size_t functionsStart = 0;
     std::unordered_set<uint32_t> decorated, named;
     for (size_t offset = 5; offset < words.size();) {
@@ -582,6 +586,16 @@ static std::vector<uint32_t> RewriteUniformStructsForHLSL(const std::vector<uint
         offset += count;
 
         if (op == spv::OpFunction && functionsStart == 0) functionsStart = out.size();
+
+        // DXC's SPIR-V path lowers HLSL a != b to an ordered comparison,
+        // which fails for NaNs. !(a == b) preserves unordered inequality
+        // for scalars and vectors without duplicating either operand.
+        if (op == spv::OpFUnordNotEqual && count == 5) {
+            const uint32_t equal = nextId++;
+            out.insert(out.end(), {(5u << 16) | spv::OpFOrdEqual, w[1], equal, w[3], w[4],
+                                   (4u << 16) | spv::OpLogicalNot, w[1], w[2], equal});
+            continue;
+        }
 
         auto plan = plans.end();
         if (op == spv::OpMemberName || op == spv::OpMemberDecorate || op == spv::OpTypeStruct ||
@@ -670,7 +684,7 @@ static std::vector<uint32_t> RewriteUniformStructsForHLSL(const std::vector<uint
     return out;
 }
 
-} // namespace hlsl_cbuffer
+} // namespace hlsl_rewrite
 
 std::string CompileToMSL(const std::vector<uint32_t>& spirv) {
 #ifdef SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS
@@ -713,7 +727,7 @@ std::string CompileToMSL(const std::vector<uint32_t>& spirv) {
 
 std::string CompileToHLSL(const std::vector<uint32_t>& spirv, int shaderModel) {
 #ifdef SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS
-    auto words = hlsl_cbuffer::RewriteUniformStructsForHLSL(spirv);
+    auto words = hlsl_rewrite::RewriteForHLSL(spirv);
     spirv_cross::CompilerHLSL compiler(words);
     spirv_cross::CompilerHLSL::Options hlslOpts;
     auto numWorkgroups = compiler.remap_num_workgroups_builtin();
@@ -728,7 +742,7 @@ std::string CompileToHLSL(const std::vector<uint32_t>& spirv, int shaderModel) {
     return CollapseLineDirectives(compiler.compile());
 #else
     try {
-        auto words = hlsl_cbuffer::RewriteUniformStructsForHLSL(spirv);
+        auto words = hlsl_rewrite::RewriteForHLSL(spirv);
         spirv_cross::CompilerHLSL compiler(words);
         spirv_cross::CompilerHLSL::Options hlslOpts;
         auto numWorkgroups = compiler.remap_num_workgroups_builtin();

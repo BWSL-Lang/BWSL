@@ -21,6 +21,7 @@ pipeline FloatComparisonBits {
             flags |= select(0u, 32u, any(v != v));
             flags |= select(0u, 64u, v.x == v.x);
             flags |= select(0u, 128u, f != copy);
+            flags |= select(0u, 256u, any(v != float2(0.0, 1.0)));
             resources.output[i] = flags;
         }
     }
