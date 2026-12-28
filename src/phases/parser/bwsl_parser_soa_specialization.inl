@@ -2,6 +2,7 @@
 // Shader lookup, AST cloning, variant specialization, and final stage resolution.
 #pragma once
 #include "bwsl_parser_soa.cpp"
+#include "phases/evaluation/bwsl_comptime_interpreter.h"
 
 //==============================================================================
 // Shader Stage Expression Resolution
@@ -33,7 +34,7 @@ static bool SameTypeInfoForVariantBinding(const TypeInfo& lhs, const TypeInfo& r
 // A stage or pass factory is a compile-time call. Choose an overload before
 // cloning its body, so the substituted literals have their declared types.
 NodeRef Parser::BindSpecializationCall(NodeRef expr, NodeRef pipeline, const PassData* pass,
-                                       CoreType resultType, std::vector<ParamSubstitution>& subs) {
+                                       CoreType resultType, std::vector<LiteralValue>& values) {
     const FunctionCallData& call = ast->GetFunctionCall(expr);
     const bool passBlock = resultType == CoreType::PASS_BLOCK;
     const u32 count = call.arguments.count;
@@ -120,26 +121,26 @@ NodeRef Parser::BindSpecializationCall(NodeRef expr, NodeRef pipeline, const Pas
     NodeRef selected = NodeRef::Null();
     u32 best = INVALID_INDEX;
     bool ambiguous = false;
-    std::vector<ParamSubstitution> trial(count);
+    std::vector<LiteralValue> trial(count);
     for (NodeRef ref : candidates) {
         const auto& fn = ast->GetFunction(ref);
         u32 conversions = 0;
         for (u32 i = 0; i < count; ++i) {
-            const auto& [name, typeName] = fn.parameters[i];
-            trial[i] = {name.nameHash, args[i]};
-            if ((i < fn.parameterIsPointer.count && fn.parameterIsPointer[i]) ||
+            const auto& typeName = fn.parameters[i].second;
+            trial[i] = args[i];
+            if (IsPointerParameter(fn, i) ||
                 (i < fn.parameterArraySizes.count && fn.parameterArraySizes[i].count) ||
-                !CoerceLiteralToType(ResolveType(typeName.ToString()), &trial[i].value)) {
+                !CoerceLiteralToType(ResolveType(typeName.ToString()), &trial[i])) {
                 conversions = INVALID_INDEX;
                 break;
             }
-            if (trial[i].value.type != args[i].type) ++conversions;
+            if (trial[i].type != args[i].type) ++conversions;
         }
         if (conversions == INVALID_INDEX) continue;
         if (conversions < best) {
             selected = ref;
             best = conversions;
-            subs = trial;
+            values = trial;
             ambiguous = false;
         } else if (conversions == best && ref != selected) {
             ambiguous = true;
@@ -206,8 +207,8 @@ NodeRef Parser::ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, 
                                       (expectedType == ASTNodeType::FRAGMENT_STAGE) ? CoreType::FRAGMENT_FUNCTION :
                                       CoreType::COMPUTE_FUNCTION;
 
-        std::vector<ParamSubstitution> paramSubs;
-        NodeRef funcRef = BindSpecializationCall(expr, currentPipeline, &pass, expectedReturnType, paramSubs);
+        std::vector<LiteralValue> values;
+        NodeRef funcRef = BindSpecializationCall(expr, currentPipeline, &pass, expectedReturnType, values);
         if (funcRef.IsNull()) return hadError ? NodeRef::Null() : stageNode;
         const FunctionDeclData& func = ast->GetFunction(funcRef);
 
@@ -218,8 +219,12 @@ NodeRef Parser::ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, 
             return NodeRef::Null();
         }
 
-        if (!paramSubs.empty()) {
-            shaderBody = CloneShaderStageWithParams(shaderBody, paramSubs.data(), func.parameters.count);
+        if (!values.empty()) {
+            Comptime::StageInstance instance(*ast, values.data());
+            shaderBody = CloneShaderStageWithParams(shaderBody, nullptr, 0);
+            if (!instance.Expand(context, this, currentPipeline, funcRef, shaderBody)) {
+                return NodeRef::Null();
+            }
         }
 
         // Return the resolved shader stage
@@ -783,9 +788,9 @@ NodeRef Parser::ExpandPassBlockInstance(NodeRef passRef, NodeRef pipeline) {
         return NodeRef::Null();
     }
 
-    std::vector<ParamSubstitution> paramSubs;
+    std::vector<LiteralValue> values;
     NodeRef funcRef = BindSpecializationCall(instancePass.passBlockCall, pipeline, nullptr,
-                                              CoreType::PASS_BLOCK, paramSubs);
+                                              CoreType::PASS_BLOCK, values);
     if (funcRef.IsNull()) return NodeRef::Null();
 
     const FunctionDeclData& func = ast->GetFunction(funcRef);
@@ -794,6 +799,12 @@ NodeRef Parser::ExpandPassBlockInstance(NodeRef passRef, NodeRef pipeline) {
         func.body.Type() != ASTNodeType::PASS) {
         Error("pass_block function does not return a pass block");
         return NodeRef::Null();
+    }
+
+    std::vector<ParamSubstitution> paramSubs;
+    paramSubs.reserve(values.size());
+    for (u32 i = 0; i < values.size(); ++i) {
+        paramSubs.push_back({func.parameters[i].first.nameHash, values[i]});
     }
 
     NodeRef sourceModule = NodeRef::Null();

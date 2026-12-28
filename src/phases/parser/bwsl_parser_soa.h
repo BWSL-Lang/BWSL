@@ -576,7 +576,7 @@ private:
         LiteralValue value;
     };
     NodeRef BindSpecializationCall(NodeRef expr, NodeRef pipeline, const PassData* pass,
-                                   CoreType resultType, std::vector<ParamSubstitution>& subs);
+                                   CoreType resultType, std::vector<LiteralValue>& values);
     struct EvalBinding {
         u32 nameHash;
         bool isShadow;
