@@ -1696,14 +1696,28 @@ NodeRef Parser::ParseLoopStatement(bool isEval) {
 // Switch statement parsing
 //==============================================================================
 
+// Keep the result used for duplicate checking. Lowering runs after local
+// scopes have gone away and must see the same value as the parser.
+NodeRef Parser::FoldSwitchConstant(NodeRef source) {
+    if (source.IsNull() || source.Type() == ASTNodeType::LITERAL ||
+        source.Type() == ASTNodeType::IDENTIFIER) return source;
+    LiteralValue folded;
+    if (!EvaluateNodeWithEvalBindings(source, &folded) ||
+        (folded.type != LiteralValue::INT && folded.type != LiteralValue::UINT &&
+         folded.type != LiteralValue::BOOL && folded.type != LiteralValue::FLOAT)) return source;
+    NodeRef literal = MakeLiteralNodeFromValue(folded, ast->GetLine(source), ast->GetColumn(source));
+    ast->switchConstants.Set(arena, source.packed, literal.Index() + 1);
+    return literal;
+}
+
 NodeRef Parser::ParseSwitch() {
     SourceLocation loc = getLocation(stream->GetOffset(previous));
     u32 line = loc.line;
     u32 col = loc.column;
 
-    // Parse switch expression
     Consume(TokenType::LEFT_PAREN, "Expected '(' after 'switch'");
     NodeRef expression = ParseExpression();
+    FoldSwitchConstant(expression);
     Consume(TokenType::RIGHT_PAREN, "Expected ')' after switch expression");
 
     // Create switch node
@@ -1736,13 +1750,16 @@ NodeRef Parser::ParseSwitch() {
             
             do {
                 NodeRef caseValue = ParseExpression();
-                LiteralValue constant;
-                if (EvaluateNodeWithEvalBindings(caseValue, &constant) &&
-                    (constant.type == LiteralValue::INT || constant.type == LiteralValue::UINT)) {
-                    u32 value = constant.type == LiteralValue::UINT
-                                    ? constant.uintValue : static_cast<u32>(constant.intValue);
-                    if (!seenCaseValues.insert(value).second)
-                        Error("Duplicate switch case value");
+                NodeRef folded = FoldSwitchConstant(caseValue);
+                if (folded.Type() == ASTNodeType::LITERAL) {
+                    const auto &constant = ast->GetLiteral(folded).value;
+                    if (constant.type == LiteralValue::INT || constant.type == LiteralValue::UINT ||
+                        constant.type == LiteralValue::BOOL) {
+                        u32 value = constant.type == LiteralValue::BOOL ? u32(constant.boolValue)
+                                  : constant.type == LiteralValue::UINT ? constant.uintValue
+                                                                       : u32(constant.intValue);
+                        if (!seenCaseValues.insert(value).second) Error("Duplicate switch case value");
+                    }
                 }
                 ast->GetSwitchCase(caseNode).values.Push(arena, caseValue);
             } while (Match(TokenType::COMMA) &&

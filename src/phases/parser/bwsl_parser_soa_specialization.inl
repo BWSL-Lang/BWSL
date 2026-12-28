@@ -469,6 +469,7 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
             }
 
             NodeRef expression = CloneNodeWithParams(srcExpression, subs, subCount);
+            FoldSwitchConstant(expression);
             NodeRef newSwitch = ASTFactory::MakeSwitch(ast, expression, line, col);
             ast->GetSwitch(newSwitch).isExhaustive = isExhaustive;
 
@@ -491,6 +492,7 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
                     NodeRef value = values[v];
                     NodeRef clonedValue = CloneNodeWithParams(value, subs, subCount);
                     if (clonedValue.IsValid()) {
+                        FoldSwitchConstant(clonedValue);
                         ast->GetSwitchCase(clonedCase).values.Push(arena, clonedValue);
                     }
                 }

@@ -473,6 +473,7 @@ private:
     NodeRef ParseShaderStage(ASTNodeType stageType);
     NodeRef ParseShaderStageInheritance(ASTNodeType stageType);
     NodeRef ParseShaderStageExpression(ASTNodeType stageType);  // Parse vertex = expr or fragment = expr
+    NodeRef FoldSwitchConstant(NodeRef source);
     NodeRef ParseSwitch();
     NodeRef ParseForStatement(bool isEval);
     NodeRef ParseWhileStatement(bool isEval);

@@ -1,0 +1,25 @@
+pipeline SwitchConstants {
+    const uint key = 9u;
+    const uint Offset = 4u;
+    resources { output: buffer<uint> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint key = input.global_id.x;
+            const uint step = 2u;
+            uint result = 0u;
+            switch (key) {
+                case Offset - 4u: result = 3u;
+                case uint(1): result = 7u;
+                case step * 2u - 2u: result = 11u;
+                default: result = 13u;
+            }
+            switch (2u * step == Offset) {
+                case true: result += 100u;
+                case false: result += 200u;
+            }
+            resources.output[key] = result;
+        }
+    }
+}

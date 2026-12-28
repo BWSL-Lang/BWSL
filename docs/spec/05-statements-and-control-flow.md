@@ -146,7 +146,12 @@ The current parser accepts:
 - `default`
 
 The selector must be an `int`, `uint` or enum value, and case labels must be
-integer, enum or bool constants. A selector that is a compile-time constant,
+integer, enum or bool constants. Constant expressions such as `case 1u + 2u:`
+are allowed. Labels must be distinct after evaluation, including across
+signed, unsigned and bool spellings of the same value. For example, `true`
+and `1u` are duplicate labels.
+
+A selector that is a compile-time constant,
 such as a `bool` variant, keeps only the matching arm and may be a `bool`.
 A runtime `bool` or `float` selector, or a `float` case label, is a source
 error.
