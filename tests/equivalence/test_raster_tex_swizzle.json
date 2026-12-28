@@ -1,5 +1,6 @@
 {
   "mode": "raster",
+  "raster_reference": "tex_swizzle",
   "width": 2,
   "height": 2,
   "output_size": 64,
