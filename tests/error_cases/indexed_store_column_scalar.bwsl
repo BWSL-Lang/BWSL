@@ -1,0 +1,9 @@
+pipeline InvalidStore {
+    pass "P" {
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            mat2 m = mat2(1.0);
+            m[i] = 1.0;
+        }
+    }
+}

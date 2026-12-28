@@ -1,0 +1,17 @@
+pipeline IndexedStructStores {
+    struct Box { float tag; float[2] values; };
+    resources { output: buffer<float> }
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            Box[2] boxes;
+            float[2] original = {3.0, 4.0};
+            boxes[i] = Box(1.0, original);
+            boxes[i].values[i] = int(i) + 7;
+            resources.output[3u * i] = boxes[i].tag;
+            resources.output[3u * i + 1u] = boxes[i].values[0];
+            resources.output[3u * i + 2u] = boxes[i].values[1];
+        }
+    }
+}

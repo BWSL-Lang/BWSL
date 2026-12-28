@@ -1,0 +1,9 @@
+pipeline InvalidStore {
+    pass "P" {
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            bool2 v = bool2(false);
+            v[i] = 1;
+        }
+    }
+}
