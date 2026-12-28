@@ -31,13 +31,14 @@ struct ComptimeBinding {
     u32 nameHash;
     TypeInfo typeInfo;
     u32 valueSlot;
-    u32 scopeDepth;
+    u32 arraySlot = 0xFFFFFFFFu;
     u8 flags;
 };
 
 struct ComptimeScope {
     u32 firstBinding;
     u32 firstValue;
+    u32 firstArray;
     u32 parentScope;
 };
 

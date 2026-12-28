@@ -1,0 +1,9 @@
+pipeline InvalidEvalCollection {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            int[2] values = {1, 2};
+            eval int sum = 0;
+            eval for (v in values) { sum += v; }
+        }
+    }
+}
