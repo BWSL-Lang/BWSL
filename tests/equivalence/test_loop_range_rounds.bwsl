@@ -1,0 +1,30 @@
+// Each constant result feeds the next loop. The runtime loop still needs
+// its real back edge after the constant propagation rounds finish.
+pipeline RangeRounds {
+    resources { output: buffer<uint> }
+    advance :: (uint x) -> uint {
+        for (uint j = 0u; j < 3u; j++) {
+            x = (x * 17u + j) & 255u;
+        }
+        return x;
+    }
+    pass "P" {
+        use resources { output }
+        compute "C" [8, 1, 1] {
+            uint i = input.global_id.x;
+            uint x = 2u;
+            x = advance(advance(advance(advance(x))));
+            x = advance(advance(advance(advance(x))));
+            x = advance(advance(advance(advance(x))));
+            x = advance(advance(advance(advance(x))));
+            for (uint k = 0u; k < i; k++) {
+                @branch if ((x & 1u) != 0u) {
+                    x = (x + k) ^ 13u;
+                } else {
+                    x = x * 2u + 1u;
+                }
+            }
+            resources.output[i] = x;
+        }
+    }
+}
