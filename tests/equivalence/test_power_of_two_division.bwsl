@@ -1,0 +1,39 @@
+pipeline PowerOfTwoDivision {
+    resources { output: buffer<uint> }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            uint i = input.global_id.x;
+            uint x = 0x80000007u + i;
+            uint4 d = uint4(1u, 2u, 8u, 0x80000000u);
+            uint4 q = uint4(x) / d;
+            uint4 r = uint4(x) % d;
+            resources.output[0] = q.x;
+            resources.output[1] = q.y;
+            resources.output[2] = q.z;
+            resources.output[3] = q.w;
+            resources.output[4] = r.x;
+            resources.output[5] = r.y;
+            resources.output[6] = r.z;
+            resources.output[7] = r.w;
+            resources.output[8] = d.y + d.z;
+
+            // Signed division truncates toward zero for the negative lane.
+            int a = int(i) - 19;
+            int2 v = int2(a, -a);
+            int2 quotients = v / int2(2, 8);
+            int2 remainders = v % int2(2, 8);
+            resources.output[9] = uint(20 + quotients.x);
+            resources.output[10] = uint(20 + quotients.y);
+            resources.output[11] = uint(20 + remainders.x);
+            resources.output[12] = uint(20 + remainders.y);
+
+            if (i == 0u) {
+                int2 positive = int2(int(i & 1023u) + 19);
+                resources.output[13] = uint((positive / int2(4, 8)).x);
+                resources.output[14] = uint((positive % int2(4, 8)).y);
+                resources.output[15] = x >> 31u;
+            }
+        }
+    }
+}

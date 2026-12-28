@@ -15,7 +15,13 @@ OP_SELECTION_MERGE = 247
 OP_BRANCH_CONDITIONAL = 250
 OP_SWITCH = 251
 OP_FADD = 129
+OP_UDIV = 134
 OP_SDIV = 135
+OP_UMOD = 137
+OP_SREM = 138
+OP_SHR = 194
+OP_ASR = 195
+OP_AND = 199
 OP_MATRIX_TIMES_VECTOR = 145
 OP_DOT = 148
 
@@ -676,6 +682,54 @@ def run_constant_propagation_tests(compiler: Path) -> tuple[int, int]:
             self.assertIn("gl_FragCoord.xy", body)
             self.assertIn("clamp(gl_FragCoord.z, 0.0, 1.0)", body)
             self.assertIn("max(gl_FragCoord.w, 0.0)", body)
+
+        def test_divide_and_remainder_by_powers_of_two(self):
+            source = shader('''
+                uint x = uint(input.position.x);
+                uint2 pair = uint2(x, x + 1u);
+                uint2 divisors = uint2(8u, 0x80000000u);
+                uint2 q = pair / divisors;
+                uint2 r = pair % divisors;
+                output.color = float4(float(x / 4u), float(x % 16u),
+                                      float(q.x + q.y), float(r.x + r.y));
+            ''')
+            for flags, reduced in [((), True), (('--optimizations', 'no-value-ranges'), True),
+                                   (('--optimizations', 'no-algebraic-identities'), False),
+                                   (('--optimizations', 'off'), False)]:
+                with self.subTest(flags=flags):
+                    target = self.compile(source, *flags)
+                    ops = [op for op, _ in instructions(target / 'constprop.frag.spv')]
+                    self.assertEqual(ops.count(OP_UDIV), 0 if reduced else 2)
+                    self.assertEqual(ops.count(OP_UMOD), 0 if reduced else 2)
+                    self.assertEqual(ops.count(OP_SHR), 2 if reduced else 0)
+                    self.assertEqual(ops.count(OP_AND), 2 if reduced else 0)
+
+        def test_power_of_two_division_requires_all_lanes(self):
+            ops, _ = self.fragment_ops('''
+                uint x = uint(input.position.x);
+                uint2 u = uint2(x, x + 1u);
+                uint2 q = u / uint2(4u, 3u);
+                uint2 r = u % uint2(8u, x + 1u);
+                int2 s = int2(input.position.xy) - int2(11);
+                int2 a = s / int2(4, 8);
+                int2 b = s % int2(4, 8);
+                output.color = float4(float(q.x + q.y), float(r.x + r.y),
+                                      float(a.x + a.y), float(b.x + b.y));
+            ''')
+            for opcode in (OP_UDIV, OP_UMOD, OP_SDIV, OP_SREM):
+                self.assertIn(opcode, ops)
+
+        def test_nonnegative_signed_vector_division(self):
+            ops, _ = self.fragment_ops('''
+                int2 v = int2(int(input.position.x), int(input.position.y));
+                int2 q = v / int2(2, 8);
+                int2 r = v % int2(2, 8);
+                output.color = float4(float(q.x), float(q.y), float(r.x), float(r.y));
+            ''')
+            self.assertIn(OP_ASR, ops)
+            self.assertIn(OP_AND, ops)
+            self.assertNotIn(OP_SDIV, ops)
+            self.assertNotIn(OP_SREM, ops)
 
         def test_remainders_of_values_that_arent_negative_use_native_operators(self):
             # GLSL's `%` isn't defined for negative operands, so a signed

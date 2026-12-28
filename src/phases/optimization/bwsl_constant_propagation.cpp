@@ -2549,6 +2549,41 @@ static void RewriteComponentRead(ConstantPropagationData* data, u32 inst) {
     }
 }
 
+// x / 2^k and x % 2^k become x >> k and x & (2^k - 1). For signed
+// operands the caller must first prove every dividend is nonnegative.
+// Never edit a shared divisor, which may have other arithmetic uses.
+static bool RewritePowerOfTwoDivision(ConstantPropagationData* data, u32 inst) {
+    IRProgram* ir = data->ir;
+    const u16 a = ir->GetOperand(inst, 0);
+    const CoreType type = GetRegisterType(ir, ir->destinations[inst]);
+    const CoreType scalar = GetScalarType(type);
+    const u32 count = GetComponentCount(type);
+    if (!IsRegisterOperand(data, a) || GetRegisterType(ir, a) != type ||
+        !IsIntegerType(scalar) || count == 0 || count > 4) return false;
+    const auto divisor = GetKnownValue(data, ir->GetOperand(inst, 1));
+    if (divisor.state != ValueState::CONSTANT || divisor.type != type || divisor.count != count)
+        return false;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 d = divisor.bits[i];
+        if (!std::has_single_bit(d) || (scalar == CoreType::INT && d > 0x7fffffffu)) return false;
+    }
+    // Leave fully constant expressions to the regular component-wise fold.
+    if (GetKnownValue(data, a).state == ValueState::CONSTANT) return false;
+    const bool remainder = ir->opcodes[inst] == IR::OP_IMOD;
+    const u16 opcode = remainder ? IR::OP_AND : scalar == CoreType::UINT ? IR::OP_SHR : IR::OP_ASR;
+    u16 lanes[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+    for (u32 i = 0; i < count; ++i) {
+        const u32 d = divisor.bits[i];
+        lanes[i] = InternConstant(data->builder, scalar, remainder ? d - 1 : std::countr_zero(d));
+        if (lanes[i] == 0xFFFF) return false;
+    }
+    if (count == 1) return RewriteAs(data, inst, opcode, a, lanes[0]);
+    const u16 operand = AllocateRegister(data->builder, &data->insertions, type);
+    if (operand == 0xFFFF || !RewriteAs(data, inst, opcode, a, operand)) return false;
+    QueueInstruction(data->builder, &data->insertions, inst, IR::OP_VEC_CONSTRUCT, operand, lanes, count);
+    return true;
+}
+
 // Simplifies an instruction one of whose operands is a constant that
 // decides it, or whose operands are the same register, into a copy, a
 // cheaper operation or a constant. Only rewrites that give the same value
@@ -2641,7 +2676,10 @@ static void RewriteAlgebraicIdentity(ConstantPropagationData* data, u32 inst) {
             }
             return;
         case IR::OP_IDIV:
-            if (isInteger && splat(b, 1)) RewriteAs(data, inst, IR::OP_LOAD_REG, a);
+        case IR::OP_IMOD:
+            if (isInteger && op == IR::OP_IDIV && splat(b, 1) && RewriteAs(data, inst, IR::OP_LOAD_REG, a))
+                return;
+            if (scalar == CoreType::UINT) RewritePowerOfTwoDivision(data, inst);
             return;
         case IR::OP_SHL: case IR::OP_SHR: case IR::OP_ASR: {
             ConstantValue amount = GetKnownValue(data, b);
