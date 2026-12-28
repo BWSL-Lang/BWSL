@@ -1,0 +1,26 @@
+pipeline ArgumentAggregateValues {
+    struct Box { int value; int other; };
+    resources { output: buffer<int> }
+    replace :: (int^ x) -> int {
+        x^ = 42;
+        return 5;
+    }
+    total :: (int[2] x, int y) -> int { return x[0] + x[1] + y; }
+    score :: (Box x, int y) -> int { return x.value + x.other + y; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint base = i * 5u;
+            int[2] values = {10, 20};
+            resources.output[base] = total(values, replace(^values[i]));
+            resources.output[base + 1u] = values[0];
+            resources.output[base + 2u] = values[1];
+
+            Box box = Box(int(i) + 3, 10);
+            resources.output[base + 3u] = score(box, replace(^box.value));
+            resources.output[base + 4u] = box.value;
+        }
+    }
+}

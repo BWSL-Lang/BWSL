@@ -593,9 +593,11 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       args[i] = 0xFFFF;
     }
   }
+  const u32 lastEffect = LastEffectfulOperand(call.arguments);
   for (u32 i = 0; i < argCount; i++) {
     const bool alreadyDiagnosed = hadError;
     args[i] = LowerExpression(call.arguments[i]);
+    if (i < lastEffect) args[i] = CaptureOperand(args[i]);
     // The failed argument already has a diagnostic. Its missing type
     // cannot tell us whether the surrounding overload exists.
     if (!alreadyDiagnosed && hadError && GetRegisterType(args[i]) == CoreType::INVALID) {

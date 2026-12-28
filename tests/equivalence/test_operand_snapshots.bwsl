@@ -1,0 +1,44 @@
+pipeline OperandSnapshots {
+    resources { output: buffer<int> }
+
+    replace :: (int^ x) -> int {
+        x^ = 42;
+        return 5;
+    }
+    add :: (int x, int y) -> int { return x + y; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint base = i * 11u;
+            int n = int(i) + 10;
+            int a = n;
+            resources.output[base] = a + replace(^a);
+            resources.output[base + 1u] = a;
+
+            int b = n;
+            b += replace(^b);
+            resources.output[base + 2u] = b;
+
+            int c = n;
+            resources.output[base + 3u] = add(c, replace(^c));
+            int d = n;
+            int2 v = int2(d, replace(^d));
+            resources.output[base + 4u] = v.x * 10 + v.y;
+
+            int e = n;
+            int[3] list = {e, replace(^e), e};
+            resources.output[base + 5u] = list[0];
+            resources.output[base + 6u] = list[1];
+            resources.output[base + 7u] = list[2];
+
+            int f = n;
+            int^ ptr = ^f;
+            resources.output[base + 8u] = add(f, replace(ptr));
+            int g = n;
+            resources.output[base + 9u] = add(g, g++);
+            resources.output[base + 10u] = g;
+        }
+    }
+}

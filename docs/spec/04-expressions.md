@@ -101,6 +101,15 @@ zero as false and nonzero as true. Side effects in an unselected operand or
 arm do not occur. Boolean-vector operations remain component-wise operations;
 they do not provide scalar short-circuiting.
 
+## Operand Evaluation
+
+Binary operands, arguments to a function or constructor, and elements of
+a brace initializer are evaluated from left to right. Each value is taken
+when the expression is evaluated. For example, with `int i = 3`,
+`int2(i, i++)` produces `int2(3, 3)` and leaves `i` equal to 4. A pointer
+argument continues to refer to its target. The scalar short-circuit and
+conditional rules above determine which operands are evaluated.
+
 ## Compound Assignment
 
 The parser accepts:
