@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for structs >32 fields, >16 parameters, module constants
-used above their declaration, module pass blocks, nested uniform struct array
-indexing, and attribute reflection locations."""
+"""Generated regressions for control flow, types, modules and reflection."""
 from __future__ import annotations
 
 import json
@@ -49,6 +47,33 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         mods = root / "mods"
         mods.mkdir()
 
+        # An unpatched exit used to branch back to the shader entry block
+        # after 32 exits of either kind. Nested loops must also preserve the
+        # exit sites that the outer loop emitted before entering the inner one.
+        for name, body in (
+            ("many_breaks", "loop (2) { " + "".join(
+                f"break if (i == {v}u); " for v in range(64)) + "result++; }"),
+            ("many_skips", "loop (2) { " + "".join(
+                f"skip if (i == {v}u); " for v in range(64)) + "result++; }"),
+            ("nested_exits", "loop (1) { result++; break if (i == 1u); " * 24 +
+             "result += 2; " + "skip if (i == 0u); } " * 24),
+        ):
+            src = _write_lf(root / f"{name}.bwsl", f"""pipeline Exits {{
+    resources {{ output: buffer<int> }}
+    pass "P" {{
+        use resources {{ output }}
+        compute "C" [2, 1, 1] {{
+            uint i = input.global_id.x;
+            int result = 0;
+            {body}
+            resources.output[i] = result;
+        }}
+    }}
+}}
+""")
+            res = _run([compiler, src, "-spv", "-validation", "strict", "-o", root / name], root)
+            check(name, res.returncode == 0, res.stdout)
+
         # A long alias chain used to stop at 16 in lowering and at 32 in
         # reference indexing. Keep the chain in the source for both passes.
         aliases = "\n".join(f"    using M{i} = M{i - 1}" for i in range(1, 65))
@@ -70,6 +95,38 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         res = _run([compiler, src, "-spv", "-wgsl", "-validation", "strict", "-o", out], root)
         wgsl = (out / "alias_chain.comp.wgsl").read_text() if res.returncode == 0 else ""
         check("enum_alias_chain", res.returncode == 0 and "23u" in wgsl, res.stdout + wgsl)
+
+        # Switch and label tables grow independently. The outer switch must
+        # retain its own targets when a nested arm grows both tables.
+        labels = ", ".join(f"{i}u" for i in range(1, 81))
+        many = "switch (i) { case 0u: n++; default: n += 2u; }\n" * 24
+        for name, body in (
+            ("wide_switch", f"switch (i) {{ case {labels}: n++; default: n += 2u; }}"),
+            ("many_switches", many),
+            ("growing_switch", f"""switch (i) {{
+                case 0u: {many}
+                case {labels}: n += 3u;
+                default: n += 4u;
+            }}"""),
+        ):
+            src = _write_lf(root / f"{name}.bwsl", f"""pipeline SwitchTables {{
+    resources {{ output: buffer<uint> }}
+    pass "P" {{
+        use resources {{ output }}
+        compute "C" [2, 1, 1] {{
+            uint i = input.global_id.x;
+            uint n = 0u;
+            {body}
+            resources.output[i] = n;
+        }}
+    }}
+}}
+""")
+            out = root / name
+            res = _run([compiler, src, "-spv", "-wgsl", "-validation", "strict", "-o", out], root)
+            wgsl = (out / f"{name}.comp.wgsl").read_text() if res.returncode == 0 else ""
+            check(name, res.returncode == 0 and
+                  (name == "many_switches" or "80u" in wgsl), res.stdout + wgsl)
 
         src = _write_lf(root / "alias_payload.bwsl", """pipeline Payload {
     enum Item { None, Some(uint value) }

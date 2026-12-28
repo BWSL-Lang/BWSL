@@ -263,24 +263,32 @@ struct IRLowering {
     bool isConst = false;
     u32 structHash = 0;
     CoreType resourceType = CoreType::INVALID;
+    u8 callDepth = 0;
   };
   struct BindingChange {
     u32 name;
     LocalBinding previous;
     bool shadowed;
   };
+  // Snapshot only the shared constants once per stage. A function can see
+  // its own locals and these constants, never a caller's local variables.
+  std::unordered_map<u32, LocalBinding> stageConstants;
   std::unordered_map<u32, LocalBinding> localBindings;
   std::vector<BindingChange> bindingChanges;
 
   const LocalBinding *FindBinding(u32 name) const {
     auto it = localBindings.find(name);
-    return it != localBindings.end() ? &it->second : nullptr;
+    if (it == localBindings.end()) return nullptr;
+    if (it->second.callDepth == inlineDepth) return &it->second;
+    auto global = stageConstants.find(name);
+    return global != stageConstants.end() ? &global->second : nullptr;
   }
 
   LocalBinding &BindVariable(u32 name, u16 reg) {
     auto [it, inserted] = localBindings.try_emplace(name);
     bindingChanges.push_back({name, it->second, !inserted});
     it->second = LocalBinding{reg};
+    it->second.callDepth = static_cast<u8>(inlineDepth);
     return it->second;
   }
 
@@ -377,6 +385,7 @@ struct IRLowering {
   u32 inlineModuleIndex =
       0xFFFFFFFF; // Module index during inlining (for unqualified calls)
   static constexpr u32 MAX_INLINE_DEPTH = 64;
+  static_assert(MAX_INLINE_DEPTH <= UINT8_MAX);
   // Largest right operand of `&&`/`||`, or pair of `?:` arms, evaluated
   // without a branch. A few comparisons of locals fit; anything bigger keeps
   // branching so the operand that isn't needed still skips the work.
@@ -408,21 +417,14 @@ struct IRLowering {
   u32 loopDepth = 0;
   u32 switchDepth = 0;
 
-  // Loop break/continue target stack (for break/skip statements)
-  // These are instruction indices that will be patched when the loop ends
-  static constexpr u32 MAX_LOOP_NESTING = 16;
-  u32 breakTargetStack[MAX_LOOP_NESTING]; // Stack of break target slots (to be
-                                          // patched)
-  u32 continueTargetStack[MAX_LOOP_NESTING]; // Stack of continue target
-                                             // instruction indices
-  u32 loopStackDepth = 0;
-
-  // Lists of break/skip jumps that need patching when loop ends
-  static constexpr u32 MAX_BREAKS_PER_LOOP = 32;
-  u32 pendingBreaks[MAX_LOOP_NESTING][MAX_BREAKS_PER_LOOP];
-  u32 pendingBreakCounts[MAX_LOOP_NESTING] = {0};
-  u32 pendingSkips[MAX_LOOP_NESTING][MAX_BREAKS_PER_LOOP];
-  u32 pendingSkipCounts[MAX_LOOP_NESTING] = {0};
+  // Each loop owns the suffix starting at its marker. Popping an inner
+  // loop patches just its exits and reuses their storage for later jumps.
+  struct LoopExit {
+    u32 instruction;
+    bool isSkip;
+  };
+  PoolArray<u32> loopExitStarts;
+  PoolArray<LoopExit> loopExits;
 
   // Current pipeline for attribute lookup
   NodeRef currentPipeline;
@@ -552,6 +554,17 @@ struct IRLowering {
   void UnrollForCStyle(NodeRef ref, const UnrollCheckpoint &checkpoint, const LoopShape &shape);
   void UnrollForRange(NodeRef ref, const UnrollCheckpoint &checkpoint, const LoopShape &shape,
                       CoreType iterType);
+
+  // The pool owns old allocations. Keep indices rather than raw pointers
+  // across recursive lowering, where nested declarations can grow a table.
+  template <typename T>
+  void GrowTable(T *&items, u32 used, u32 capacity) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    auto *next = static_cast<T *>(pool->Allocate(sizeof(T) * capacity, 64));
+    if (used) memcpy(next, items, sizeof(T) * used);
+    memset(next + used, 0, sizeof(T) * (capacity - used));
+    items = next;
+  }
 
   void LowerSwitch(NodeRef ref);
 
@@ -890,6 +903,7 @@ struct IRLowering {
   u16 LowerBinaryOp(NodeRef ref);
 
   u16 LowerArrayAccess(NodeRef ref);
+  u16 EmitIndexedLoad(u16 baseReg, u16 indexReg, NodeRef indexExpr);
 
   u16 LowerStoragePointerForAtomic(NodeRef ref);
 

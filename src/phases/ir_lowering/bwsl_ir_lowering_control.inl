@@ -115,7 +115,7 @@ inline void IRLowering::LowerStatementsWithReturnGuard(const BlockData &block,
 
 inline void IRLowering::LowerBreak() {
   // Emit jump to break target (will be patched when loop ends)
-  if (loopStackDepth == 0) {
+  if (loopExitStarts.Empty()) {
     // Inside a switch (outside any loop), `break` is a no-op: case bodies
     // already jump to the switch merge. Anywhere else it is invalid.
     if (switchDepth == 0) {
@@ -127,17 +127,13 @@ inline void IRLowering::LowerBreak() {
     pointerEvents.Push(pool, {PointerEvent::BREAK, false, 0, 0, 0, NodeRef::Null()});
   u32 jumpIdx = builder.currentInstruction;
   builder.EmitInstruction(OP_JUMP, 0, 0);
-  // Record this break for patching when loop ends
-  u32 depth = loopStackDepth - 1;
-  if (pendingBreakCounts[depth] < MAX_BREAKS_PER_LOOP) {
-    pendingBreaks[depth][pendingBreakCounts[depth]++] = jumpIdx;
-  }
+  loopExits.Push(pool, {jumpIdx, false});
 }
 
 inline void IRLowering::LowerSkip() {
   // Emit jump to continue target (will be patched when continue target is
   // known)
-  if (loopStackDepth == 0) {
+  if (loopExitStarts.Empty()) {
     ReportError("Error: 'skip' outside of a loop\n");
     return;
   }
@@ -145,11 +141,7 @@ inline void IRLowering::LowerSkip() {
     pointerEvents.Push(pool, {PointerEvent::SKIP, false, 0, 0, 0, NodeRef::Null()});
   u32 jumpIdx = builder.currentInstruction;
   builder.EmitInstruction(OP_JUMP, 0, 0);
-  // Record this skip for patching when continue target is known
-  u32 depth = loopStackDepth - 1;
-  if (pendingSkipCounts[depth] < MAX_BREAKS_PER_LOOP) {
-    pendingSkips[depth][pendingSkipCounts[depth]++] = jumpIdx;
-  }
+  loopExits.Push(pool, {jumpIdx, true});
 }
 
 inline void IRLowering::LowerDiscard() {
@@ -160,27 +152,17 @@ inline void IRLowering::LowerDiscard() {
 }
 
 inline void IRLowering::PushLoopContext() {
-  if (loopStackDepth < MAX_LOOP_NESTING) {
-    pendingBreakCounts[loopStackDepth] = 0;
-    pendingSkipCounts[loopStackDepth] = 0;
-    loopStackDepth++;
-  }
+  loopExitStarts.Push(pool, loopExits.count);
 }
 
 inline void IRLowering::PopLoopContext(u32 continueTarget, u32 breakTarget) {
-  if (loopStackDepth == 0)
-    return;
-  loopStackDepth--;
-
-  // Patch all pending skip jumps to continue target
-  for (u32 i = 0; i < pendingSkipCounts[loopStackDepth]; i++) {
-    program.metadata[pendingSkips[loopStackDepth][i]] = continueTarget;
+  const u32 start = loopExitStarts.Back();
+  loopExitStarts.Pop();
+  for (u32 i = start; i < loopExits.count; i++) {
+    const LoopExit &exit = loopExits[i];
+    program.metadata[exit.instruction] = exit.isSkip ? continueTarget : breakTarget;
   }
-
-  // Patch all pending break jumps to break target (loop end)
-  for (u32 i = 0; i < pendingBreakCounts[loopStackDepth]; i++) {
-    program.metadata[pendingBreaks[loopStackDepth][i]] = breakTarget;
-  }
+  loopExits.count = start;
 }
 
 inline void IRLowering::LowerForCStyle(NodeRef ref) {
@@ -463,26 +445,28 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
 
   BindingScope loopScope(*this);
 
-  // Get base register for the collection
+  // The parser cannot know the length of every collection expression.
+  // The bound register also covers parameters, fields and module constants.
   u16 collectionReg = LowerExpression(forLoop.collection);
-
-  // Allocate index register, initialize to 0
-  u16 indexReg = AllocateRegister();
-  SetRegisterType(indexReg, CoreType::INT); // Loop index is always INT
-  builder.EmitInstruction(OP_STORE_REG, indexReg, EmitConstantInt(0));
-
-  // Allocate iterator variable register (holds current element)
-  u16 iterReg = AllocateRegister();
-  // Note: iterReg type depends on collection element type, left unset for now
-  if (!forLoop.iteratorVar.IsNull()) {
-    // iteratorVar is stored as an identifier in the AST
-    const IdentifierData &iterVar = ast->GetIdentifier(forLoop.iteratorVar);
-    BindVariable(iterVar.name.nameHash, iterReg).initialized = true;
-    program.registerNameHashes[iterReg] = iterVar.name.nameHash;
+  StructArrayValueInfo array{};
+  u32 length = 0;
+  if (GetArrayValue(collectionReg, &array)) {
+    length = array.length;
+  } else if (IR::IsRegister(collectionReg)) {
+    u32 storage = program.registerStorageInfo[collectionReg];
+    u32 index = storage >> IRProgram::STORAGE_BINDING_SHIFT;
+    if ((storage & IRProgram::STORAGE_IS_SHARED) && index < program.sharedVarCount)
+      length = program.sharedArraySizes[index];
+  }
+  if (!length) {
+    ReportErrorAt(forLoop.collection, "Error: a collection loop requires a fixed-size array\n");
+    return;
   }
 
-  // Length comes from the struct (resolved at parse time)
-  u16 lengthReg = EmitConstantInt(forLoop.length);
+  u16 indexReg = AllocateRegister();
+  SetRegisterType(indexReg, CoreType::INT);
+  builder.EmitInstruction(OP_STORE_REG, indexReg, EmitConstantInt(0));
+  u16 lengthReg = EmitConstantInt(length);
 
   u32 loopHeader = builder.currentInstruction;
 
@@ -499,8 +483,26 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
 
   u32 bodyStart = builder.currentInstruction;
 
-  // Load current element: iter = collection[index]
-  builder.EmitInstruction(OP_ARRAY_LOAD, iterReg, collectionReg, indexReg);
+  u16 iterReg = EmitIndexedLoad(collectionReg, indexReg, NodeRef::Null());
+  u32 nameHash;
+  if (forLoop.iteratorVar.Type() == ASTNodeType::IDENTIFIER) {
+    nameHash = ast->GetIdentifier(forLoop.iteratorVar).name.nameHash;
+  } else if (forLoop.iteratorVar.Type() == ASTNodeType::VARIABLE_DECL) {
+    const auto &decl = ast->GetVariableDecl(forLoop.iteratorVar);
+    if (!decl.initializer.IsNull() || ResolveCoreTypeFromHash(decl.type.nameHash) != GetRegisterType(iterReg)) {
+      ReportErrorAt(forLoop.iteratorVar, "Error: a collection iterator must match the element type and have no initializer\n");
+      return;
+    }
+    nameHash = decl.name.nameHash;
+  } else {
+    ReportErrorAt(forLoop.iteratorVar, "Error: expected a collection iterator name\n");
+    return;
+  }
+  auto &iterator = BindVariable(nameHash, iterReg);
+  iterator.initialized = true;
+  iterator.structHash = program.registerStructTypes[iterReg];
+  program.registerNameHashes[iterReg] = nameHash;
+  variableDepth[iterReg] = controlDepth;
 
   // Body - track loop depth for nested if-statement merge handling
   loopDepth++;
@@ -544,145 +546,91 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
 
 inline void IRLowering::LowerLoop(NodeRef ref) {
   const LoopData &loop = ast->GetLoop(ref);
-
-  // If count is specified, this is a counted loop
-  if (!loop.count.IsNull()) {
-    u16 countReg = LowerNonArrayExpression(loop.count);
-    u16 iterReg = AllocateRegister();
-    SetRegisterType(iterReg, CoreType::INT); // Loop iterator is always INT
-    builder.EmitInstruction(OP_STORE_REG, iterReg, EmitConstantInt(0));
-
-    u32 loopHeader = builder.currentInstruction;
-
-    // Check iter < count
-    u16 condReg = AllocateRegister();
-    SetRegisterType(condReg, CoreType::BOOL); // Comparison result is BOOL
-    builder.EmitInstruction(OP_ILT, condReg, iterReg, countReg);
-    if (inlineDepth > 0 && inlineReturnFlagReg != 0xFFFF) {
-      condReg = CombineLoopCondition(condReg);
+  const bool counted = loop.count.IsValid();
+  const bool hasUntil = loop.untilCondition.IsValid();
+  bool unsignedCount = false;
+  u16 count = IR::UnusedOperand;
+  u16 counter = IR::UnusedOperand;
+  if (counted) {
+    count = LowerNonArrayExpression(loop.count);
+    CoreType type = GetRegisterType(count);
+    if (type != CoreType::INT && type != CoreType::UINT) {
+      ReportErrorAt(loop.count, "Error: a loop count must be an int or uint scalar\n");
+      return;
     }
-
-    u32 branchIdx = builder.currentInstruction;
-    builder.EmitInstruction(OP_BRANCH, 0, condReg);
-
-    u32 bodyStart = builder.currentInstruction;
-
-    // Body - track loop depth for nested if-statement merge handling
-    loopDepth++;
-    BeginPointerLoop();
-    PushLoopContext();
-    if (!loop.body.IsNull()) {
-      LowerStatement(loop.body);
-    }
-
-    // Check until condition if present (early exit)
-    u32 untilBranchIdx = 0;
-    if (!loop.untilCondition.IsNull()) {
-      u16 untilReg = LowerNonArrayExpression(loop.untilCondition);
-      untilBranchIdx = builder.currentInstruction;
-      builder.EmitInstruction(OP_BRANCH, 0, untilReg);
-    }
-    loopDepth--;
-
-    // Continue target = start of increment
-    u32 continueTarget = builder.currentInstruction;
-    LogPointerEvent(PointerEvent::CONTINUE);
-
-    // Increment
-    builder.EmitInstruction(OP_IADD, iterReg, iterReg, EmitConstantInt(1));
-
-    // Jump back to loop header
-    u32 backEdgeIdx = builder.currentInstruction;
-    builder.EmitInstruction(OP_JUMP, 0, 0);
-    program.metadata[backEdgeIdx] = loopHeader;
-
-    // If inside an outer loop, emit NOP to create dedicated merge block
-    // This prevents inner merge from conflicting with outer continue target
-    // The merge point must be the NOP instruction itself
-    u32 loopEnd = builder.currentInstruction; // NOP is the merge point
-    builder.EmitInstruction(OP_NOP, 0, 0);
-
-    // Patch break/skip jumps
-    PopLoopContext(continueTarget, loopEnd);
-    EndPointerLoop();
-
-    // Patch main loop branch: true = continue into body, false = exit loop
-    program.SetBranchTargets(branchIdx, bodyStart, loopEnd);
-
-    // Patch until branch if present: true = exit, false = continue
-    if (!loop.untilCondition.IsNull()) {
-      program.SetBranchTargets(untilBranchIdx, loopEnd, continueTarget);
-    }
-
-    // Annotate loop structure
-    program.structureInfo[branchIdx] =
-        IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, loopEnd);
-    program.continueInfo[branchIdx] = continueTarget;
-  } else {
-    // Infinite loop with until condition
-    u32 loopHeader = builder.currentInstruction;
-
-    // For infinite loops, we need a dummy branch at the header for SPIR-V
-    // structure Use a constant true condition
-    u16 trueReg = builder.EmitConstantBool(true);
-    if (inlineDepth > 0 && inlineReturnFlagReg != 0xFFFF) {
-      trueReg = CombineLoopCondition(trueReg);
-    }
-    u32 branchIdx = builder.currentInstruction;
-    builder.EmitInstruction(OP_BRANCH, 0, trueReg);
-
-    u32 bodyStart = builder.currentInstruction;
-
-    // Body - track loop depth for nested if-statement merge handling
-    loopDepth++;
-    BeginPointerLoop();
-    PushLoopContext();
-    if (!loop.body.IsNull()) {
-      LowerStatement(loop.body);
-    }
-
-    u32 untilBranchIdx = 0;
-    if (!loop.untilCondition.IsNull()) {
-      u16 untilReg = LowerNonArrayExpression(loop.untilCondition);
-      untilBranchIdx = builder.currentInstruction;
-      // Branch out if until condition is true
-      builder.EmitInstruction(OP_BRANCH, 0, untilReg);
-    }
-    loopDepth--;
-
-    // Continue target = back-edge
-    u32 continueTarget = builder.currentInstruction;
-    LogPointerEvent(PointerEvent::CONTINUE);
-
-    // Jump back to loop header
-    u32 backEdgeIdx = builder.currentInstruction;
-    builder.EmitInstruction(OP_JUMP, 0, 0);
-    program.metadata[backEdgeIdx] = loopHeader;
-
-    // If inside an outer loop, emit NOP to create dedicated merge block
-    // This prevents inner merge from conflicting with outer continue target
-    // The merge point must be the NOP instruction itself
-    u32 loopEnd = builder.currentInstruction; // NOP is the merge point
-    builder.EmitInstruction(OP_NOP, 0, 0);
-
-    // Patch break/skip jumps
-    PopLoopContext(continueTarget, loopEnd);
-    EndPointerLoop();
-
-    // Patch header branch: always enters body (true=body, false=exit for
-    // structure)
-    program.SetBranchTargets(branchIdx, bodyStart, loopEnd);
-
-    // Patch until branch if present
-    if (!loop.untilCondition.IsNull()) {
-      program.SetBranchTargets(untilBranchIdx, loopEnd, continueTarget);
-    }
-
-    // Annotate loop structure
-    program.structureInfo[branchIdx] =
-        IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, loopEnd);
-    program.continueInfo[branchIdx] = continueTarget;
+    // A named count may change in the body. The loop bound is its value
+    // on entry, just like the captured end of a range.
+    if (IR::IsRegister(count) && program.registerNameHashes[count])
+      count = CopyArgumentValue(count);
+    unsignedCount = type == CoreType::UINT;
+    counter = AllocateRegister();
+    SetRegisterType(counter, type);
+    builder.EmitInstruction(OP_STORE_REG, counter,
+                            unsignedCount ? EmitConstantUint(0) : EmitConstantInt(0));
   }
+
+  u32 loopHeader = builder.currentInstruction;
+  u16 condition = builder.EmitConstantBool(true);
+  if (counted) {
+    condition = AllocateRegister();
+    SetRegisterType(condition, CoreType::BOOL);
+    builder.EmitInstruction(unsignedCount ? OP_ULT : OP_ILT, condition, counter, count);
+  }
+  condition = CombineLoopCondition(condition);
+  u32 branch = builder.currentInstruction;
+  builder.EmitInstruction(OP_BRANCH, 0, condition);
+  u32 bodyStart = builder.currentInstruction;
+
+  loopDepth++;
+  BeginPointerLoop();
+  PushLoopContext();
+  u32 returnsBeforeBody = inlineReturnCounter;
+  if (loop.body.IsValid()) LowerStatement(loop.body);
+
+  // An inlined return exits without evaluating an effectful post-condition.
+  const bool guardUntil = hasUntil && inlineReturnFlagReg != IR::UnusedOperand &&
+                          inlineReturnCounter != returnsBeforeBody;
+  u32 returnBranch = builder.currentInstruction;
+  if (guardUntil) {
+    builder.EmitInstruction(OP_BRANCH, 0, inlineReturnFlagReg);
+    inlineReturnFlagReads++;
+  }
+
+  // Both fallthrough and skip run the post-condition. A break jumps
+  // directly to the merge. The counter is private to the loop.
+  u32 continueTarget = builder.currentInstruction;
+  LogPointerEvent(PointerEvent::CONTINUE);
+  if (counted)
+    builder.EmitInstruction(OP_IADD, counter, counter,
+                            unsignedCount ? EmitConstantUint(1) : EmitConstantInt(1));
+
+  u32 backEdge;
+  if (hasUntil) {
+    u16 stop = LowerNonArrayExpression(loop.untilCondition);
+    if (!(mask(GetRegisterType(stop)) & TypeMasks::SCALAR_TYPES)) {
+      ReportErrorAt(loop.untilCondition, "Error: an until condition must be a scalar\n");
+      stop = builder.EmitConstantBool(true);
+    }
+    stop = EnsureBoolCondition(stop);
+    backEdge = builder.currentInstruction;
+    builder.EmitInstruction(OP_BRANCH, 0, stop);
+  } else {
+    backEdge = builder.currentInstruction;
+    builder.EmitInstruction(OP_JUMP, 0, 0);
+    program.metadata[backEdge] = loopHeader;
+  }
+  loopDepth--;
+
+  u32 loopEnd = builder.currentInstruction;
+  builder.EmitInstruction(OP_NOP, 0, 0);
+  PopLoopContext(continueTarget, loopEnd);
+  EndPointerLoop();
+  program.SetBranchTargets(branch, bodyStart, loopEnd);
+  if (guardUntil) program.SetBranchTargets(returnBranch, loopEnd, continueTarget);
+  if (hasUntil) program.SetBranchTargets(backEdge, loopEnd, loopHeader);
+  program.structureInfo[branch] =
+      IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, loopEnd);
+  program.continueInfo[branch] = continueTarget;
 }
 
 inline void IRLowering::LowerSwitch(NodeRef ref) {
@@ -692,8 +640,17 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
   // `outIsFloat` (if given) is then set when the label is a float constant.
   auto GetCaseLiteralValue = [&](NodeRef valueRef, s32 *outVal,
                                  bool *outIsFloat = nullptr) -> bool {
-    auto noteFloat = [&](LiteralValue::Type type) {
-      if (outIsFloat && type == LiteralValue::FLOAT) *outIsFloat = true;
+    valueRef = ast->SwitchOperand(valueRef);
+    auto readScalar = [&](const LiteralValue &value) {
+      switch (value.type) {
+      case LiteralValue::INT: *outVal = value.intValue; return true;
+      case LiteralValue::UINT: *outVal = static_cast<s32>(value.uintValue); return true;
+      case LiteralValue::BOOL: *outVal = value.boolValue ? 1 : 0; return true;
+      case LiteralValue::FLOAT:
+        if (outIsFloat) *outIsFloat = true;
+        return false;
+      default: return false;
+      }
     };
     // Negative case labels arrive as unary negation over a literal.
     if (valueRef.Type() == ASTNodeType::UNARY_OP) {
@@ -702,94 +659,45 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
           unary.operand.Type() == ASTNodeType::LITERAL) {
         const LiteralData &lit = ast->GetLiteral(unary.operand);
         if (lit.value.type == LiteralValue::INT) {
-          *outVal = -static_cast<s32>(lit.value.intValue);
+          *outVal = static_cast<s32>(0u - static_cast<u32>(lit.value.intValue));
           return true;
         }
         if (lit.value.type == LiteralValue::UINT) {
-          *outVal = -static_cast<s32>(lit.value.uintValue);
+          *outVal = static_cast<s32>(0u - lit.value.uintValue);
           return true;
         }
-        noteFloat(lit.value.type);
+        if (outIsFloat && lit.value.type == LiteralValue::FLOAT) *outIsFloat = true;
       }
       return false;
     }
 
-    if (valueRef.Type() == ASTNodeType::LITERAL) {
-      const LiteralData &lit = ast->GetLiteral(valueRef);
-      switch (lit.value.type) {
-      case LiteralValue::INT:
-        *outVal = static_cast<s32>(lit.value.intValue);
-        return true;
-      case LiteralValue::UINT:
-        *outVal = static_cast<s32>(lit.value.uintValue);
-        return true;
-      case LiteralValue::BOOL:
-        *outVal = lit.value.boolValue ? 1 : 0;
-        return true;
-      default:
-        noteFloat(lit.value.type);
-        return false;
-      }
-    }
+    if (valueRef.Type() == ASTNodeType::LITERAL)
+      return readScalar(ast->GetLiteral(valueRef).value);
 
     if (valueRef.Type() == ASTNodeType::IDENTIFIER) {
-      const IdentifierData &ident = ast->GetIdentifier(valueRef);
-      Symbol *sym = SymbolTable::LookupAny(
-          const_cast<SymbolTableData *>(symbols), ident.name);
-      if (sym) {
-        if (sym->kind == SymbolKind::EVAL_CONSTANT) {
-          const LiteralValue &val = symbols->evalConstants[sym->index];
-          if (val.type == LiteralValue::INT) {
-            *outVal = static_cast<s32>(val.intValue);
-            return true;
-          }
-          if (val.type == LiteralValue::UINT) {
-            *outVal = static_cast<s32>(val.uintValue);
-            return true;
-          }
-          if (val.type == LiteralValue::BOOL) {
-            *outVal = val.boolValue ? 1 : 0;
-            return true;
-          }
-          noteFloat(val.type);
-        } else if (sym->kind == SymbolKind::VARIABLE) {
-          const VariableData &varData = symbols->variables[sym->index];
-          if (varData.isConst) {
-            const LiteralValue &val = varData.evalValue;
-            if (val.type == LiteralValue::INT) {
-              *outVal = static_cast<s32>(val.intValue);
-              return true;
-            }
-            if (val.type == LiteralValue::UINT) {
-              *outVal = static_cast<s32>(val.uintValue);
-              return true;
-            }
-            if (val.type == LiteralValue::BOOL) {
-              *outVal = val.boolValue ? 1 : 0;
-              return true;
-            }
-            noteFloat(val.type);
-          }
-        }
+      const auto &name = ast->GetIdentifier(valueRef).name;
+      // The parser's local scope is gone at this point. A runtime variable
+      // or parameter must still hide a pipeline constant with the same name.
+      if (FindBinding(name.nameHash)) return false;
+      Symbol *sym = SymbolTable::LookupAny(const_cast<SymbolTableData *>(symbols), name);
+      if (!sym) return false;
+      if (sym->kind == SymbolKind::EVAL_CONSTANT)
+        return readScalar(symbols->evalConstants[sym->index]);
+      if (sym->kind == SymbolKind::VARIABLE) {
+        const auto &variable = symbols->variables[sym->index];
+        if (variable.isConst && variable.isEval) return readScalar(variable.evalValue);
       }
     }
 
-    // Enum variant access: `EnumName.Variant` as a case label.
     if (valueRef.Type() == ASTNodeType::MEMBER_ACCESS) {
-      const MemberAccessData &access = ast->GetMemberAccess(valueRef);
-      if (access.object.Type() == ASTNodeType::IDENTIFIER) {
-        const IdentifierData &objIdent = ast->GetIdentifier(access.object);
-        Symbol *enumSym = SymbolTable::LookupAny(
-            const_cast<SymbolTableData *>(symbols), objIdent.name);
-        if (enumSym && (enumSym->kind == SymbolKind::CUSTOM_TYPE ||
-                        enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
-          const EnumData &enumData = symbols->enums[enumSym->index];
-          for (u32 v = 0; v < enumData.variants.count; v++) {
-            if (enumData.variants[v].name.nameHash ==
-                access.member.nameHash) {
-              *outVal = static_cast<s32>(enumData.variants[v].value);
-              return true;
-            }
+      const auto &access = ast->GetMemberAccess(valueRef);
+      if (!access.isModuleQualified && access.object.Type() == ASTNodeType::IDENTIFIER &&
+          FindBinding(ast->GetIdentifier(access.object).name.nameHash)) return false;
+      if (const EnumData *type = ResolveEnumQualifier(access.object)) {
+        for (u32 v = 0; v < type->variants.count; v++) {
+          if (type->variants[v].name.nameHash == access.member.nameHash) {
+            *outVal = static_cast<s32>(type->variants[v].value);
+            return true;
           }
         }
       }
@@ -797,107 +705,47 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
     return false;
   };
 
-  // Count case arms and total values (each arm can have multiple values)
-  u32 caseArmCount = sw.cases.count;
-  bool hasDefault = !sw.defaultCase.IsNull();
-
-  // Count total case values across all arms for array sizing
-  u32 totalCaseValues = 0;
-  for (u32 i = 0; i < caseArmCount; i++) {
-    NodeRef caseRef = sw.cases[i];
-    const SwitchCaseData &caseData = ast->GetSwitchCase(caseRef);
-    if (!caseData.isDefault) {
-      totalCaseValues += caseData.values.count;
-    }
-  }
-
-  // First pass: collect all case values for jump table analysis
-  s32 minCase = INT32_MAX;
-  s32 maxCase = INT32_MIN;
-  for (u32 i = 0; i < caseArmCount; i++) {
-    NodeRef caseRef = sw.cases[i];
-    const SwitchCaseData &caseData = ast->GetSwitchCase(caseRef);
-
-    if (!caseData.isDefault) {
-      for (u32 v = 0; v < caseData.values.count; v++) {
-        NodeRef valueRef = caseData.values[v];
-        s32 caseVal = 0;
-        bool isFloat = false;
-        if (!GetCaseLiteralValue(valueRef, &caseVal, &isFloat)) {
-          ReportErrorAt(valueRef,
-                        isFloat
-                            ? "Error: switch case values must be int, uint or "
-                              "enum constants, got float\n"
-                            : "Error: switch case values must be "
-                              "compile-time literals\n");
-          return;
-        }
-        minCase = (caseVal < minCase) ? caseVal : minCase;
-        maxCase = (caseVal > maxCase) ? caseVal : maxCase;
-      }
-    }
-  }
-
-  // If variant specialization (or another compile-time substitution) reduced
-  // the selector to a literal value, lower only the matching arm. Keep the body
-  // under switchDepth so `break` inside a case keeps the existing switch rules.
+  const u32 caseArmCount = sw.cases.count;
+  const bool hasDefault = sw.defaultCase.IsValid();
   s32 selectorVal = 0;
-  if (GetCaseLiteralValue(sw.expression, &selectorVal)) {
-    NodeRef selectedCase = NodeRef::Null();
-    u32 matchingCaseArms = 0;
+  const bool constantSelector = GetCaseLiteralValue(sw.expression, &selectorVal);
+  NodeRef selectedCase = NodeRef::Null();
 
-    for (u32 i = 0; i < caseArmCount; i++) {
-      NodeRef caseRef = sw.cases[i];
-      const SwitchCaseData &caseData = ast->GetSwitchCase(caseRef);
-
-      if (caseData.isDefault) continue;
-
-      bool armMatches = false;
-      for (u32 v = 0; v < caseData.values.count; v++) {
-        s32 caseVal = 0;
-        if (!GetCaseLiteralValue(caseData.values[v], &caseVal)) {
-          ReportError(
-              "Error: switch case values must be compile-time literals\n");
+  // Resolve labels once, before lowering any arm can change the scope.
+  std::vector<s32> labels;
+  labels.reserve(caseArmCount);
+  for (u32 i = 0; i < caseArmCount; i++) {
+    NodeRef caseRef = sw.cases[i];
+    const auto &values = ast->GetSwitchCase(caseRef).values;
+    for (u32 v = 0; v < values.count; v++) {
+      s32 value = 0;
+      bool isFloat = false;
+      if (!GetCaseLiteralValue(values[v], &value, &isFloat)) {
+        ReportErrorAt(values[v], isFloat
+            ? "Error: switch case values must be int, uint or enum constants, got float\n"
+            : "Error: switch case values must be compile-time constants\n");
+        return;
+      }
+      if (constantSelector && value == selectorVal) {
+        if (selectedCase.IsValid()) {
+          ReportErrorAt(values[v], "Error: Duplicate switch case value\n");
           return;
         }
-        if (caseVal == selectorVal) {
-          armMatches = true;
-        }
-      }
-
-      if (armMatches) {
         selectedCase = caseRef;
-        matchingCaseArms++;
       }
+      if (!constantSelector) labels.push_back(value);
     }
+  }
 
-    if (matchingCaseArms > 1) {
-      ReportError(
-          "Error: switch selector resolves to multiple case arms\n");
-      return;
-    }
-
-    NodeRef selectedBody = NodeRef::Null();
+  if (constantSelector) {
+    if (selectedCase.IsNull()) selectedCase = sw.defaultCase;
     if (selectedCase.IsValid()) {
-      selectedBody = ast->GetSwitchCase(selectedCase).body;
-    } else if (hasDefault) {
-      selectedBody = ast->GetSwitchCase(sw.defaultCase).body;
-    }
-
-    if (selectedBody.IsValid()) {
       switchDepth++;
-      LowerStatement(selectedBody);
+      LowerStatement(ast->GetSwitchCase(selectedCase).body);
       switchDepth--;
     }
     return;
   }
-
-  // Determine if we should use a jump table
-  // Jump table is efficient when density >= 50% and range is reasonable
-  s32 range = (totalCaseValues > 0) ? (maxCase - minCase + 1) : 0;
-  bool useJumpTable = (totalCaseValues >= 3) && (range <= 256) &&
-                      (static_cast<u32>(range) <= totalCaseValues * 2);
-  (void)useJumpTable; // For future optimization - currently always use linear
 
   // Lower switch expression. OpSwitch takes a scalar integer selector; a
   // compile-time bool (e.g. a bool variant) was already pruned above, so any
@@ -919,26 +767,43 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
     return;
   }
 
-  // Emit the switch instruction
+  // Reserve the entire range before recursively lowering any nested
+  // switches. OpSwitch has a 16-bit word count and two words per label.
+  const u32 switchId = program.switchCount;
+  const u32 caseOffset = switchId ? program.switchCaseOffsets[switchId] : 0;
+  if (labels.size() > (0xFFFFu - 3) / 2 || labels.size() > UINT32_MAX - caseOffset) {
+    ReportErrorAt(ref, "Error: too many switch labels to represent in the compiler output\n");
+    return;
+  }
+  if (switchId == program.switchCapacity) {
+    const u32 capacity = switchId ? 2 * switchId : 4;
+    GrowTable(program.switchInstructionIndices, switchId, capacity);
+    GrowTable(program.switchDefaultTargets, switchId, capacity);
+    GrowTable(program.switchCaseOffsets, switchId ? switchId + 1 : 0, capacity + 1);
+    program.switchCapacity = capacity;
+  }
+  const u32 end = caseOffset + static_cast<u32>(labels.size());
+  if (end > program.switchCaseCapacity) {
+    const u32 old = program.switchCaseCapacity;
+    const u32 capacity = std::max(end, old ? 2 * old : 16u);
+    GrowTable(program.switchCaseValues, caseOffset, capacity);
+    GrowTable(program.switchCaseTargets, caseOffset, capacity);
+    program.switchCaseCapacity = capacity;
+  }
   u32 switchIdx = builder.currentInstruction;
   builder.EmitInstruction(OP_SWITCH, 0, exprReg);
-  // metadata will point to switch data index
-  program.metadata[switchIdx] = program.switchCount;
-
-  // Record switch ID and reserve case data range up-front (nested switches
-  // rely on this)
-  u32 switchId = program.switchCount++;
+  program.metadata[switchIdx] = switchId;
+  program.switchCount++;
   program.switchInstructionIndices[switchId] = switchIdx;
-
-  // Get offset for case values in flattened arrays
-  u32 caseOffset = program.switchCaseOffsets[switchId];
-  program.switchCaseOffsets[switchId + 1] = caseOffset + totalCaseValues;
+  program.switchCaseOffsets[switchId + 1] = end;
+  if (!labels.empty())
+    memcpy(program.switchCaseValues + caseOffset, labels.data(), labels.size() * sizeof(s32));
 
   // Emit case bodies and collect targets. Track switch nesting so that a
   // `break` in a case body (a no-op here; cases already jump to the merge)
   // is not reported as "break outside of a loop".
-  u32 *caseTargets = (u32 *)alloca(caseArmCount * sizeof(u32));
-  u32 *caseJumps = (u32 *)alloca(caseArmCount * sizeof(u32));
+  u32 nextTarget = caseOffset;
+  std::vector<u32> caseJumps(caseArmCount);
 
   switchDepth++;
   LogPointerEvent(PointerEvent::BRANCH_BEGIN);
@@ -948,7 +813,8 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
     const SwitchCaseData &caseData = ast->GetSwitchCase(caseRef);
     LogPointerEvent(PointerEvent::ARM);
 
-    caseTargets[i] = builder.currentInstruction;
+    for (u32 v = 0; v < caseData.values.count; v++)
+      program.switchCaseTargets[nextTarget++] = builder.currentInstruction;
 
     // Lower case body
     if (!caseData.body.IsNull()) {
@@ -990,29 +856,6 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
   }
   if (defaultJumpIdx != 0) {
     program.metadata[defaultJumpIdx] = mergePoint;
-  }
-
-  // Store case data in IR program - each value maps to its arm's target
-  u32 valueIdx = 0;
-  for (u32 i = 0; i < caseArmCount; i++) {
-    NodeRef caseRef = sw.cases[i];
-    const SwitchCaseData &caseData = ast->GetSwitchCase(caseRef);
-
-    if (!caseData.isDefault) {
-      // Each value in this arm maps to the same target
-      for (u32 v = 0; v < caseData.values.count; v++) {
-        NodeRef valueRef = caseData.values[v];
-        s32 caseVal = 0;
-        if (!GetCaseLiteralValue(valueRef, &caseVal)) {
-          ReportError(
-              "Error: switch case values must be compile-time literals\n");
-          return;
-        }
-        program.switchCaseValues[caseOffset + valueIdx] = caseVal;
-        program.switchCaseTargets[caseOffset + valueIdx] = caseTargets[i];
-        valueIdx++;
-      }
-    }
   }
 
   program.switchDefaultTargets[switchId] =

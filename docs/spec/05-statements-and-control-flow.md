@@ -119,6 +119,13 @@ The current parser accepts several loop families:
   foreach (x in 0..w, y in 0..h) { ... }
   ```
 
+A runtime collection loop visits the elements of a fixed-size array in
+row-major order. It evaluates the collection expression once. Each iteration
+binds a copy of the current element to the iterator name or to `it` when
+the name is omitted. Assigning to the iterator leaves the original element
+unchanged. The iterator is in scope only inside the body, even if its name
+is also the name of the array.
+
 A range evaluates and captures its start, end and step once on entry, in that
 order. The default step is one. Positive steps visit increasing values and
 negative signed steps visit decreasing values; a runtime-computed step follows
@@ -137,6 +144,12 @@ The current parser accepts:
 - indefinite loop: `loop { ... }`
 - post-condition form: `loop { ... } until (cond)`
 
+A runtime counted loop evaluates its `int` or `uint` count once on entry.
+A zero or negative count runs no iterations. A counted loop may also have
+an `until` condition, which can stop it early. The scalar condition is
+checked after each iteration, including one ended by `skip`. A `break`
+or `return` exits without evaluating that condition.
+
 ## Switch
 
 The current parser accepts:
@@ -146,7 +159,12 @@ The current parser accepts:
 - `default`
 
 The selector must be an `int`, `uint` or enum value, and case labels must be
-integer, enum or bool constants. A selector that is a compile-time constant,
+integer, enum or bool constants. Constant expressions such as `case 1u + 2u:`
+are allowed. Labels must be distinct after evaluation, including across
+signed, unsigned and bool spellings of the same value. For example, `true`
+and `1u` are duplicate labels.
+
+A selector that is a compile-time constant,
 such as a `bool` variant, keeps only the matching arm and may be a `bool`.
 A runtime `bool` or `float` selector, or a `float` case label, is a source
 error.

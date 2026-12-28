@@ -1,0 +1,37 @@
+pipeline NestedSwitch {
+    resources { output: buffer<uint> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [8, 1, 1] {
+            uint i = input.global_id.x;
+            uint result = 0u;
+            // Each enclosing arm adds its digit after the inner switch.
+            switch (i) {
+                case 0u: result = 10u;
+                default:
+                    switch (i) {
+                        case 1u: result = 20u;
+                        default:
+                            switch (i) {
+                                case 2u: result = 30u;
+                                default:
+                                    switch (i) {
+                                        case 3u: result = 40u;
+                                        default:
+                                            switch (i) {
+                                                case 4u, 5u: result = 50u;
+                                                default: result = 60u;
+                                            }
+                                            result += 4u;
+                                    }
+                                    result += 3u;
+                            }
+                            result += 2u;
+                    }
+                    result += 1u;
+            }
+            resources.output[i] = result;
+        }
+    }
+}

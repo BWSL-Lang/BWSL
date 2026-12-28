@@ -210,6 +210,7 @@ struct IRProgram {
     alignas(64) u32* switchCaseTargets;         // Flattened target instructions
     alignas(64) u32* switchDefaultTargets;      // Default target per switch
     u32 switchCount;
+    u32 switchCapacity;
     u32 switchCaseCapacity;                     // Capacity for flattened arrays
 
     // PHI nodes (added by SSA construction)

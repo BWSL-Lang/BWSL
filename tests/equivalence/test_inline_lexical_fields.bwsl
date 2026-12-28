@@ -1,0 +1,31 @@
+pipeline LexicalFields {
+    resources { output: buffer<int> }
+    struct Counter {
+        int value;
+        add :: (int delta) -> int {
+            value += delta;
+            return value;
+        }
+        read :: () const -> int { return value; }
+        sum :: (int value) const -> int { return value + self.value; }
+    };
+
+    increment :: (int^ value) -> void { value^ += 1; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int value = 99;
+            Counter counter = Counter(10);
+            uint base = i * 6u;
+            resources.output[base] = counter.read();
+            resources.output[base + 1u] = counter.add(int(i) + 1);
+            resources.output[base + 2u] = counter.value;
+            resources.output[base + 3u] = value;
+            increment(^value);
+            resources.output[base + 4u] = counter.sum(value);
+            resources.output[base + 5u] = value;
+        }
+    }
+}

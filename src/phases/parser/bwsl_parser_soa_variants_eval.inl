@@ -1494,15 +1494,59 @@ NodeRef Parser::ParseForStatement(bool isEval) {
         return rootLoop;
     }
 
-    // Regular 'for' loop
+    // Bind the iterator only after parsing the collection or range. The
+    // expression may reference an outer variable with the very same name.
+    auto bindIterator = [&](const ArenaString& name, TypeInfo type) {
+        Symbol* sym = SymbolTable::AddSymbol(&symbolTable, name, SymbolKind::VARIABLE);
+        if (sym) symbolTable.variables[sym->index].typeInfo = type;
+    };
+    TypeInfo declaredType = TYPE_INFO(CoreType::INVALID, 1, false);
+    auto parseCollection = [&](NodeRef iterator, NodeRef collection, SourceLocation loc) {
+        // Preserve the known length for the AST and compile-time loops.
+        // Runtime lowering can resolve additional array expressions.
+        u32 length = 0;
+        TypeInfo element = declaredType;
+        if (collection.Type() == ASTNodeType::IDENTIFIER) {
+            const auto& ident = ast->GetIdentifier(collection);
+            Symbol* sym = SymbolTable::LookupByHash(&symbolTable, ident.name.nameHash);
+            if (sym && sym->kind == SymbolKind::VARIABLE) {
+                const auto& type = symbolTable.variables[sym->index].typeInfo;
+                if (IsArray(type)) {
+                    length = type.arrayLength;
+                    element = type;
+                    element.arrayDimensions = 0;
+                    element.arrayLength = element.arrayStride = 0;
+                }
+            }
+        }
+        if (iterator.Type() == ASTNodeType::IDENTIFIER)
+            bindIterator(ast->GetIdentifier(iterator).name, element);
+        else if (iterator.Type() == ASTNodeType::VARIABLE_DECL)
+            bindIterator(ast->GetVariableDecl(iterator).name, element);
+        else
+            Error("Expected a collection iterator name");
+
+        Consume(TokenType::RIGHT_PAREN, "Expected ')' after collection");
+        Consume(TokenType::LEFT_BRACE, "Expected '{' after for");
+        NodeRef body = ParseBlock();
+        SymbolTable::ExitScope(&symbolTable);
+        return ASTFactory::MakeForCollection(ast, iterator, collection, body, isEval,
+                                             length, loc.line, loc.column);
+    };
+
     NodeRef firstPart = NodeRef::Null();
     if (!Check(TokenType::SEMICOLON)) {
         SourceLocation loc = getLocation(stream->GetOffset(current));
         u32 line = loc.line;
         u32 col = loc.column;
 
-        // Check for variable declaration: type identifier [= expr]
-        if (CheckMask(TokenMasks::CORE_TYPES)) {
+        if (Check(TokenType::IDENTIFIER) && stream->GetType(PeekNext()) == TokenType::IN) {
+            // A declaration name must not fold to an outer constant.
+            Advance();
+            ArenaString name = ArenaString::Make(sourceBase(), stream->GetOffset(previous),
+                                                  stream->GetLength(previous));
+            firstPart = ASTFactory::MakeIdentifier(ast, name, line, col);
+        } else if (CheckMask(TokenMasks::CORE_TYPES)) {
             Advance(); // consume type
             TokenType varType = static_cast<TokenType>(stream->GetType(previous));
             std::string typeStr(stream->GetValue(previous));
@@ -1529,11 +1573,9 @@ NodeRef Parser::ParseForStatement(bool isEval) {
             ast->GetVariableDecl(firstPart).typePosition = AST::PackPosition(line, col);
             ast->GetVariableDecl(firstPart).namePosition = AST::PackPosition(nameLoc.line, nameLoc.column);
 
-            // Add to symbol table
-            Symbol* sym = SymbolTable::AddSymbol(&symbolTable, ArenaString::MakeHashOnly(varName), SymbolKind::VARIABLE);
-            if (sym) {
-                symbolTable.variables[sym->index].typeInfo = GetTypeInfoFromToken(varType);
-            }
+            declaredType = GetTypeInfoFromToken(varType);
+            if (!Check(TokenType::IN))
+                bindIterator(ast->GetVariableDecl(firstPart).name, declaredType);
         } else {
             // Expression (like an assignment)
             firstPart = ParseExpression();
@@ -1555,6 +1597,18 @@ NodeRef Parser::ParseForStatement(bool isEval) {
                 step = ParseExpression();
             }
 
+            if (firstPart.Type() == ASTNodeType::VARIABLE_DECL) {
+                const auto& decl = ast->GetVariableDecl(firstPart);
+                if (decl.initializer.IsValid() || (declaredType.coreType != CoreType::INT &&
+                                                    declaredType.coreType != CoreType::UINT))
+                    Error("A range iterator must be an uninitialized integer name");
+                firstPart = ASTFactory::MakeIdentifier(ast, decl.name, loc.line, loc.column);
+            }
+            if (firstPart.Type() == ASTNodeType::IDENTIFIER)
+                bindIterator(ast->GetIdentifier(firstPart).name, declaredType);
+            else
+                Error("Expected a range iterator name");
+
             Consume(TokenType::RIGHT_PAREN, "Expected ')' after for-in expression");
             Consume(TokenType::LEFT_BRACE, "Expected '{' after for");
             NodeRef body = ParseBlock();
@@ -1562,34 +1616,8 @@ NodeRef Parser::ParseForStatement(bool isEval) {
             SymbolTable::ExitScope(&symbolTable);
             return ASTFactory::MakeForRange(ast, firstPart, rangeStart, rangeEnd, step, body, inclusive, isEval, loc.line, loc.column);
 
-        } else {
-// Collection iteration
-Consume(TokenType::RIGHT_PAREN, "Expected ')' after for-in expression");
-Consume(TokenType::LEFT_BRACE, "Expected '{' after for");
-NodeRef body = ParseBlock();
-
-// Resolve collection length from type info
-u32 length = 0;
-if (rangeStart.Type() == ASTNodeType::IDENTIFIER) {
-    const IdentifierData& ident = ast->GetIdentifier(rangeStart);
-    Symbol* sym = SymbolTable::LookupByHash(&symbolTable, ident.name.nameHash);
-    if (sym && sym->kind == SymbolKind::VARIABLE) {
-
-        const VariableData& varData = symbolTable.variables[sym->index];
-        TypeInfo typeInfo = varData.typeInfo;
-        if (IsArray(typeInfo)) {
-            length = typeInfo.arrayLength;
         }
-        else {
-            Error("Expected array type for for-in loop");
-        }
-       
-    }
-}
-
-SymbolTable::ExitScope(&symbolTable);
-return ASTFactory::MakeForCollection(ast, firstPart, rangeStart, body, isEval, length, loc.line, loc.column);
-        }
+        return parseCollection(firstPart, rangeStart, loc);
 
     } else if (Check(TokenType::SEMICOLON)) {
         SourceLocation loc = getLocation(stream->GetOffset(previous));
@@ -1614,35 +1642,9 @@ return ASTFactory::MakeForCollection(ast, firstPart, rangeStart, body, isEval, l
         return ASTFactory::MakeForCStyle(ast, firstPart, condition, increment, body, isEval, loc.line, loc.column);
 
     } else if (Check(TokenType::RIGHT_PAREN)) {
-        // Collection iteration with implicit 'it' variable. Like the named
-        // `for (x in collection)` form, the iterator is not registered in the
-        // parser symbol table; body references bind by name during lowering.
-        // (The previous AddSymbol call here registered the collection's own
-        // name, shadowing it with an untyped symbol and breaking the array
-        // length lookup below.)
-        SourceLocation loc = getLocation(stream->GetOffset(previous));
-        std::string varName = "it";
-        NodeRef iteratorVar = ASTFactory::MakeIdentifier(ast, varName);
-
-        Consume(TokenType::RIGHT_PAREN, "Expected ')'");
-        Consume(TokenType::LEFT_BRACE, "Expected '{' after for");
-        NodeRef body = ParseBlock();
-
-        // Resolve collection length from type info
-        u32 length = 0;
-        if (firstPart.Type() == ASTNodeType::IDENTIFIER) {
-            const IdentifierData& ident = ast->GetIdentifier(firstPart);
-            Symbol* collSym = SymbolTable::LookupByHash(&symbolTable, ident.name.nameHash);
-            if (collSym && collSym->kind == SymbolKind::VARIABLE) {
-                const VariableData& varData = symbolTable.variables[collSym->index];
-                if (IsArray(varData.typeInfo)) {
-                    length = varData.typeInfo.arrayLength;
-                }
-            }
-        }
-
-        SymbolTable::ExitScope(&symbolTable);
-        return ASTFactory::MakeForCollection(ast, iteratorVar, firstPart, body, isEval, length, loc.line, loc.column);
+        const SourceLocation loc = getLocation(stream->GetOffset(previous));
+        NodeRef iterator = ASTFactory::MakeIdentifier(ast, "it");
+        return parseCollection(iterator, firstPart, loc);
     }
 
     ErrorAtCurrent("Invalid for loop structure");
@@ -1696,20 +1698,48 @@ NodeRef Parser::ParseLoopStatement(bool isEval) {
 // Switch statement parsing
 //==============================================================================
 
+// Keep the result used for duplicate checking. Lowering runs after local
+// scopes have gone away and must see the same value as the parser.
+NodeRef Parser::FoldSwitchConstant(NodeRef source) {
+    if (source.IsNull() || source.Type() == ASTNodeType::LITERAL ||
+        source.Type() == ASTNodeType::IDENTIFIER) return source;
+    LiteralValue folded;
+    if (!EvaluateNodeWithEvalBindings(source, &folded) ||
+        (folded.type != LiteralValue::INT && folded.type != LiteralValue::UINT &&
+         folded.type != LiteralValue::BOOL && folded.type != LiteralValue::FLOAT)) return source;
+    NodeRef literal = MakeLiteralNodeFromValue(folded, ast->GetLine(source), ast->GetColumn(source));
+    ast->switchConstants.Set(arena, source.packed, literal.Index() + 1);
+    return literal;
+}
+
 NodeRef Parser::ParseSwitch() {
     SourceLocation loc = getLocation(stream->GetOffset(previous));
     u32 line = loc.line;
     u32 col = loc.column;
 
-    // Parse switch expression
     Consume(TokenType::LEFT_PAREN, "Expected '(' after 'switch'");
     NodeRef expression = ParseExpression();
+    FoldSwitchConstant(expression);
     Consume(TokenType::RIGHT_PAREN, "Expected ')' after switch expression");
 
     // Create switch node
     NodeRef switchNode = ASTFactory::MakeSwitch(ast, expression, line, col);
-    SwitchData& switchData = ast->GetSwitch(switchNode);
-    std::vector<u32> seenCaseValues;
+    std::unordered_set<u32> seenCaseValues;
+
+    // A nested statement may grow either the block or switch table. Keep
+    // node IDs across parsing and reacquire each entry before appending.
+    auto parseBody = [&]() {
+        NodeRef body = ASTFactory::MakeBlock(ast, line, col);
+        SymbolTable::EnterScope(&symbolTable);
+        while (!Check(TokenType::CASE) && !Check(TokenType::DEFAULT) &&
+               !Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
+            ProgressGuard progress(this);
+            NodeRef stmt = ParseStatement();
+            if (stmt.IsValid()) ast->GetBlock(body).statements.Push(arena, stmt);
+        }
+        SymbolTable::ExitScope(&symbolTable);
+        return body;
+    };
 
     // Parse switch body
     Consume(TokenType::LEFT_BRACE, "Expected '{' after switch expression");
@@ -1718,70 +1748,37 @@ NodeRef Parser::ParseSwitch() {
         ProgressGuard _pg_(this);
         if (Match(TokenType::CASE)) {
             // Parse comma-separated case values
-            ArenaArray<NodeRef> caseValues;
-            caseValues.Init(arena, 4);
+            NodeRef caseNode = ASTFactory::MakeSwitchCase(ast, NodeRef::Null(), false, line, col);
             
             do {
                 NodeRef caseValue = ParseExpression();
-                LiteralValue constant;
-                if (EvaluateNodeWithEvalBindings(caseValue, &constant) &&
-                    (constant.type == LiteralValue::INT || constant.type == LiteralValue::UINT)) {
-                    u32 value = constant.type == LiteralValue::UINT
-                                    ? constant.uintValue : static_cast<u32>(constant.intValue);
-                    if (std::find(seenCaseValues.begin(), seenCaseValues.end(), value) != seenCaseValues.end())
-                        Error("Duplicate switch case value");
-                    seenCaseValues.push_back(value);
+                NodeRef folded = FoldSwitchConstant(caseValue);
+                if (folded.Type() == ASTNodeType::LITERAL) {
+                    const auto &constant = ast->GetLiteral(folded).value;
+                    if (constant.type == LiteralValue::INT || constant.type == LiteralValue::UINT ||
+                        constant.type == LiteralValue::BOOL) {
+                        u32 value = constant.type == LiteralValue::BOOL ? u32(constant.boolValue)
+                                  : constant.type == LiteralValue::UINT ? constant.uintValue
+                                                                       : u32(constant.intValue);
+                        if (!seenCaseValues.insert(value).second) Error("Duplicate switch case value");
+                    }
                 }
-                caseValues.Push(arena, caseValue);
+                ast->GetSwitchCase(caseNode).values.Push(arena, caseValue);
             } while (Match(TokenType::COMMA) &&
                      !Check(TokenType::COLON));
             
             Consume(TokenType::COLON, "Expected ':' after case value(s)");
 
-            // Parse case body (statements until next case/default/closing brace)
-            NodeRef caseBody = ASTFactory::MakeBlock(ast, loc.line, loc.column);
-            BlockData& bodyBlock = ast->GetBlock(caseBody);
-
-            SymbolTable::EnterScope(&symbolTable);
-            while (!Check(TokenType::CASE) && !Check(TokenType::DEFAULT) &&
-                   !Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
-                NodeRef stmt = ParseStatement();
-                if (stmt.IsValid()) {
-                    bodyBlock.statements.Push(arena, stmt);
-                }
-            }
-            SymbolTable::ExitScope(&symbolTable);
-
-            // Create case node and add all values
-            NodeRef caseNode = ASTFactory::MakeSwitchCase(ast, caseBody, false, line, col);
-            SwitchCaseData& caseData = ast->GetSwitchCase(caseNode);
-            for (u32 v = 0; v < caseValues.count; v++) {
-                caseData.values.Push(arena, caseValues[v]);
-            }
-            switchData.cases.Push(arena, caseNode);
-
+            NodeRef caseBody = parseBody();
+            ast->GetSwitchCase(caseNode).body = caseBody;
+            ast->GetSwitch(switchNode).cases.Push(arena, caseNode);
         } else if (Match(TokenType::DEFAULT)) {
-            if (switchData.defaultCase.IsValid()) Error("Duplicate switch default case");
+            if (ast->GetSwitch(switchNode).defaultCase.IsValid()) Error("Duplicate switch default case");
             Consume(TokenType::COLON, "Expected ':' after 'default'");
 
-            // Parse default body
-            NodeRef defaultBody = ASTFactory::MakeBlock(ast, loc.line, loc.column);
-            BlockData& bodyBlock = ast->GetBlock(defaultBody);
-
-            SymbolTable::EnterScope(&symbolTable);
-            while (!Check(TokenType::CASE) && !Check(TokenType::DEFAULT) && !Check(TokenType::RIGHT_BRACE) &&
-                   !Check(TokenType::EOF_TOKEN)) {
-                NodeRef stmt = ParseStatement();
-                if (stmt.IsValid()) {
-                    bodyBlock.statements.Push(arena, stmt);
-                }
-            }
-            SymbolTable::ExitScope(&symbolTable);
-
-            // Create default case node and store in switch
+            NodeRef defaultBody = parseBody();
             NodeRef defaultNode = ASTFactory::MakeSwitchCase(ast, defaultBody, true, line, col);
-            switchData.defaultCase = defaultNode;
-
+            ast->GetSwitch(switchNode).defaultCase = defaultNode;
         } else {
             Error("Expected 'case' or 'default' in switch statement");
             Advance();

@@ -1,0 +1,42 @@
+pipeline LoopCountCapture {
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int n = int(i) + 3;
+            int first = 0;
+            loop (n) {
+                first++;
+                n--;
+            }
+
+            uint m = i + 2u;
+            int second = 0;
+            loop (m) {
+                second++;
+                m = 0u;
+            }
+
+            int large = 0;
+            loop (0xffffffffu) {
+                large++;
+                break if (large == 3);
+            }
+
+            int side = 1;
+            int last = 0;
+            loop (side++) { last++; }
+            loop (0) { last += 100; }
+
+            uint base = i * 6u;
+            resources.output[base] = first;
+            resources.output[base + 1u] = n;
+            resources.output[base + 2u] = second;
+            resources.output[base + 3u] = large;
+            resources.output[base + 4u] = side;
+            resources.output[base + 5u] = last;
+        }
+    }
+}

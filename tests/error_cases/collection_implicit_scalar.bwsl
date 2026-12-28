@@ -1,0 +1,8 @@
+pipeline InvalidCollection {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            int value = 5;
+            for (value) { }
+        }
+    }
+}

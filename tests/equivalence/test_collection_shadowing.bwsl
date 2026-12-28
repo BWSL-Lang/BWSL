@@ -1,0 +1,21 @@
+pipeline CollectionShadowing {
+    resources { output: buffer<int> }
+    const int it = 8;
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            int[3] values = {1, 2, 3};
+            const int v = 11;
+            int first = 0;
+            int second = 0;
+            int third = 0;
+            for (values) { first += it; }
+            for (v in values) { second += v; }
+            for (int values in values) { third += values; }
+
+            resources.output[0] = first + it;
+            resources.output[1] = second + v;
+            resources.output[2] = third + values[0];
+        }
+    }
+}

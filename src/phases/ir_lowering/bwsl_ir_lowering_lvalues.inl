@@ -1914,13 +1914,10 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
           ReportError("Error: cannot assign to receiver field inside const method\n");
           return;
         }
-        auto rootBinding = localBindings.find(identifier.name.nameHash);
-        if (rootBinding != localBindings.end()) {
-          auto &binding = rootBinding->second;
-          if (binding.structHash && !binding.initialized && !IsArrayValue(binding.reg)) {
-            builder.EmitInstruction(OP_STORE_REG, binding.reg, EmitZeroStruct(binding.structHash));
-            binding.initialized = true;
-          }
+        const auto *binding = FindBinding(identifier.name.nameHash);
+        if (binding && binding->structHash && !binding->initialized && !IsArrayValue(binding->reg)) {
+          builder.EmitInstruction(OP_STORE_REG, binding->reg, EmitZeroStruct(binding->structHash));
+          localBindings.at(identifier.name.nameHash).initialized = true;
         }
         u16 objectReg = LowerExpression(fieldAccess.object);
         u32 structHash = objectReg < MAX_REGISTERS ? program.registerStructTypes[objectReg] : 0;
@@ -2098,6 +2095,12 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
   // Register 0 may itself be an array. A neutral scalar prevents a bad
   // coordinate from producing a second whole-array diagnostic at the use.
   if (!LowerSubscript(access, baseReg, indexReg)) return EmitConstantInt(0);
+  return EmitIndexedLoad(baseReg, indexReg, access.index);
+}
+
+// Explicit subscripts and collection loops must load exactly the same
+// element type, including nominal struct and enum information.
+inline u16 IRLowering::EmitIndexedLoad(u16 baseReg, u16 indexReg, NodeRef indexExpr) {
   u16 dest = AllocateRegister();
 
   auto structArrayIt = structArrayValueRegs.find(baseReg);
@@ -2199,7 +2202,7 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
       }
 
       if (!isLocalArray) {
-        CheckConstComponentIndex(indexReg, access.index, baseType);
+        CheckConstComponentIndex(indexReg, indexExpr, baseType);
         // Matrix subscript returns a column vector
         if (baseType == CoreType::MAT2)
           elemType = CoreType::FLOAT2;

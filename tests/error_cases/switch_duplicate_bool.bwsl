@@ -1,0 +1,11 @@
+pipeline InvalidSwitch {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            uint i = input.global_id.x;
+            switch (i) {
+                case true, 1u: i = 0u;
+                default: i = 1u;
+            }
+        }
+    }
+}

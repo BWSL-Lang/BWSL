@@ -162,22 +162,15 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   memset(program.continueInfo, 0xFF,
          initialSize * sizeof(u32)); // 0xFFFFFFFF = no continue target
 
-  // Allocate switch case arrays
-  u32 switchCapacity = 16; // Initial number of switches
-  u32 caseCapacity = 64;   // Initial total cases across all switches
-  program.switchInstructionIndices =
-      (u32 *)pool->Allocate(switchCapacity * sizeof(u32), 64);
-  program.switchCaseOffsets =
-      (u32 *)pool->Allocate((switchCapacity + 1) * sizeof(u32), 64);
-  program.switchCaseValues =
-      (s32 *)pool->Allocate(caseCapacity * sizeof(s32), 64);
-  program.switchCaseTargets =
-      (u32 *)pool->Allocate(caseCapacity * sizeof(u32), 64);
-  program.switchDefaultTargets =
-      (u32 *)pool->Allocate(switchCapacity * sizeof(u32), 64);
+  // Allocate switch metadata only for stages containing a runtime switch.
+  program.switchInstructionIndices = nullptr;
+  program.switchCaseOffsets = nullptr;
+  program.switchCaseValues = nullptr;
+  program.switchCaseTargets = nullptr;
+  program.switchDefaultTargets = nullptr;
   program.switchCount = 0;
-  program.switchCaseCapacity = caseCapacity;
-  program.switchCaseOffsets[0] = 0; // First switch starts at case 0
+  program.switchCapacity = 0;
+  program.switchCaseCapacity = 0;
 
   // Initialize constant pools
   program.floatConstants = (float *)pool->Allocate(256 * sizeof(float), 64);
@@ -290,6 +283,7 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
 
   // Clear maps
   nodeRegisters.clear();
+  stageConstants.clear();
   localBindings.clear();
   bindingChanges.clear();
   constantVectors.clear();
@@ -305,6 +299,8 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   controlDepth = 0;
   variableDepth.clear();
   // Their blocks were in the previous stage's pool.
+  loopExitStarts = {};
+  loopExits = {};
   pointerEvents = {};
   pointerEventArguments = {};
   pointerLoopDepths = {};
@@ -326,8 +322,12 @@ inline IRProgram *IRLowering::LowerPipeline(NodeRef pipelineRef) {
 }
 
 inline void IRLowering::LowerPassConstants(const PassData &pass) {
+  stageConstants = localBindings;
   for (u32 i = 0; i < pass.consts.count; i++) {
-    LowerVariableDecl(pass.consts[i]);
+    NodeRef decl = pass.consts[i];
+    LowerStatement(decl);
+    const u32 name = ast->GetVariableDecl(decl).name.nameHash;
+    if (const auto *binding = FindBinding(name)) stageConstants[name] = *binding;
   }
 }
 

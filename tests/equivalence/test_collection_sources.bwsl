@@ -1,0 +1,52 @@
+module LoopTable {
+    const int[3] VALUES = {2, 4, 6};
+}
+
+pipeline CollectionSources {
+    import LoopTable
+    struct Box { int[3] values; };
+    resources { output: buffer<int> }
+
+    sum :: (int[3] values) -> int {
+        int total = 0;
+        for (v in values) { total += v; }
+        return total;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.local_id.x;
+            int[3] first = {1, 2, 3};
+            int[3] second = {4, 5, 6};
+            Box box = Box(first);
+            Box[2] boxes = {Box(first), Box(second)};
+            uint cursor = i;
+            int a = 0;
+            int b = 0;
+            int c = 0;
+            for (v in LoopTable::VALUES) { a += v; }
+            for (box.values) { b += it; }
+            for (v in boxes[cursor++].values) { c += v; }
+
+            int[2][2] grid = {1, 2, 3, 4};
+            int digits = 0;
+            for (v in grid) { digits = 10 * digits + v; }
+
+            shared int[2] tile;
+            tile[i] = int(i) + 10;
+            barrier();
+            int both = 0;
+            for (v in tile) { both += v; }
+
+            uint base = i * 7u;
+            resources.output[base] = sum(first);
+            resources.output[base + 1u] = a;
+            resources.output[base + 2u] = b;
+            resources.output[base + 3u] = c;
+            resources.output[base + 4u] = int(cursor);
+            resources.output[base + 5u] = digits;
+            resources.output[base + 6u] = both;
+        }
+    }
+}
