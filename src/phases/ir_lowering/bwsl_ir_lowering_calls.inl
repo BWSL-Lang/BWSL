@@ -697,271 +697,19 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
           }
         }
       }
-    }
-  }
 
-  // Check for enum method call (e.g., shape.distance(p))
-  if (call.flags & FunctionCallFlags::IS_METHOD_CALL) {
-    // Get the receiver object
-    if (!call.moduleObject.IsNull()) {
-      u16 receiverReg = LowerExpression(call.moduleObject);
-      // registerStructTypes has MAX_REGISTERS entries. Constants and the
-      // invalid marker can't have a valid struct-type hash; skip method
-      // dispatch.
-      if (!IR::IsRegister(receiverReg)) {
-        return 0;
-      }
-      u32 receiverStructHash = program.registerStructTypes[receiverReg];
-
+      const EnumData *owner = nullptr;
       if (receiverStructHash != 0) {
-        // Look up the enum type by its struct hash
-        // ENUM for module enums, ENUM_SYMBOL for pipeline-local enums.
-        Symbol *enumSym = SymbolTable::LookupByHash(
-            const_cast<SymbolTableData *>(symbols), receiverStructHash);
-        const EnumData *resolvedEnumData = nullptr;
-        if (enumSym && (enumSym->kind == SymbolKind::ENUM ||
-                        enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
-          resolvedEnumData = &symbols->enums[enumSym->index];
-        } else {
-          resolvedEnumData =
-              SymbolTable::ResolveEnumDataByHash(symbols, receiverStructHash);
-        }
-        if (resolvedEnumData) {
-          const EnumData &enumData = *resolvedEnumData;
-
-          // Find the method by name
-          NodeRef methodRef = NodeRef::Null();
-          u32 methodModuleIndex = 0xFFFFFFFF;
-          for (u32 e = 0; e < ast->enumDecls.count; e++) {
-            const EnumDeclData &enumDecl = ast->enumDecls[e];
-            if (enumDecl.name.nameHash != enumData.name.nameHash) {
-              continue;
-            }
-            NodeRef enumRef(ASTNodeType::ENUM_DECL, e);
-            for (u32 m = 0; m < ast->modules.count; m++) {
-              const ModuleNodeData &module = ast->modules[m];
-              for (u32 ei = 0; ei < module.enums.count; ei++) {
-                if (module.enums[ei] == enumRef) {
-                  methodModuleIndex = m;
-                  break;
-                }
-              }
-              if (methodModuleIndex != 0xFFFFFFFF) {
-                break;
-              }
-            }
-            for (u32 m = 0; m < enumDecl.methods.count; m++) {
-              NodeRef mRef = enumDecl.methods[m];
-              if (mRef.Type() == ASTNodeType::FUNCTION) {
-                const FunctionDeclData &fn = ast->GetFunction(mRef);
-                if (fn.name.nameHash == call.name.nameHash) {
-                  methodRef = mRef;
-                  break;
-                }
-              }
-            }
-            if (!methodRef.IsNull()) {
-              break;
-            }
-          }
-
-          for (u32 i = 0; i < enumData.methodIndices.count; i++) {
-            if (!methodRef.IsNull())
-              break;
-            u32 funcIdx = enumData.methodIndices[i];
-            if (funcIdx < symbols->functions.count) {
-              const FunctionData &funcData = symbols->functions[funcIdx];
-              if (funcData.returnType != CoreType::INVALID) {
-                // Look up method in AST to check name
-                for (u32 e = 0; e < ast->enumDecls.count; e++) {
-                  const EnumDeclData &enumDecl = ast->enumDecls[e];
-                  for (u32 m = 0; m < enumDecl.methods.count; m++) {
-                    NodeRef mRef = enumDecl.methods[m];
-                    if (mRef.Type() == ASTNodeType::FUNCTION) {
-                      const FunctionDeclData &fn = ast->GetFunction(mRef);
-                      if (fn.name.nameHash == call.name.nameHash) {
-                        methodRef = mRef;
-                        break;
-                      }
-                    }
-                  }
-                  if (!methodRef.IsNull())
-                    break;
-                }
-              }
-            }
-            if (!methodRef.IsNull())
-              break;
-          }
-
-          if (!methodRef.IsNull()) {
-            // Get method body (should be a PatternMatch for eval methods)
-            const FunctionDeclData &method = ast->GetFunction(methodRef);
-            auto savedNodeRegisters = nodeRegisters;
-
-            // Extract the enum tag for dispatch
-            u16 tagReg = AllocateRegister();
-            builder.EmitInstruction(OP_ENUM_TAG, tagReg, receiverReg);
-            SetRegisterType(tagReg, CoreType::INT);
-
-            // For now, emit a simplified dispatch using select operations
-            // This avoids the complexity of full switch generation
-            // We inline each variant case and use SELECT to pick result
-
-            // Store arguments for use in inlined method body
-            // Map 'self' to receiverReg and parameters to args[0..3]
-            u16 selfReg = receiverReg;
-
-            // If the method body is a PatternMatch, we need to handle it
-            // For simplicity, generate a chain of comparisons + select
-            if (method.body.Type() == ASTNodeType::PATTERN_MATCH) {
-              const PatternMatchData &pm = ast->GetPatternMatch(method.body);
-              auto savedVarRegs = variableRegisters;
-              u32 selfHash = Utils::HashStr("self");
-              variableRegisters[selfHash] = selfReg;
-
-              // Bind method parameters that are not 'self' once for all arms
-              u32 argIdx = 0;
-              for (u32 p = 0; p < method.parameters.count && argIdx < 4;
-                   p++) {
-                const auto &param = method.parameters[p];
-                if (param.second.nameHash != Utils::HashStr("self") &&
-                    param.first.nameHash != 0) {
-                  variableRegisters[param.first.nameHash] = CopyArgumentValue(args[argIdx++]);
-                }
-              }
-              // Only the matching arm runs: it returns into an inline frame,
-              // as an inlined function body does.
-              if (inlineDepth >= MAX_INLINE_DEPTH) {
-                variableRegisters = savedVarRegs;
-                nodeRegisters = savedNodeRegisters;
-                return ReportInlineDepthExceeded(ref);
-              }
-              for (u32 i = 0; i < inlineStackDepth; i++) {
-                if (inlineStackPacked[i] != methodRef.packed) continue;
-                if (!recursionDiagnosed) {
-                  recursionDiagnosed = true;
-                  ReportErrorAt(ref, "Error: recursion is not supported — a function "
-                                     "calls itself (directly or through another "
-                                     "function). SPIR-V execution is stack-less; "
-                                     "rewrite the algorithm iteratively.\n");
-                }
-                variableRegisters = savedVarRegs;
-                nodeRegisters = savedNodeRegisters;
-                SetRegisterType(dest, CoreType::INVALID);
-                return dest;
-              }
-              u16 resultReg = AllocateRegister();
-              SetRegisterType(resultReg, method.returnType);
-              builder.EmitInstruction(OP_STORE_REG, resultReg,
-                                      EmitZeroConstant(method.returnType));
-              if (method.returnType == CoreType::CUSTOM && method.returnTypeHash != 0) {
-                u32 structHash = LookupOrRegisterStructType(method.returnTypeHash);
-                program.registerStructTypes[resultReg] =
-                    structHash != 0 ? structHash : method.returnTypeHash;
-              }
-              u16 savedReturnReg = inlineReturnReg;
-              u16 savedReturnFlagReg = inlineReturnFlagReg;
-              CoreType savedReturnType = inlineReturnType;
-              u32 savedReturnStructHash = inlineReturnStructHash;
-              u32 savedReturnCounter = inlineReturnCounter;
-              u32 savedReturnFlagReads = inlineReturnFlagReads;
-              u32 savedInlineModuleIndex = inlineModuleIndex;
-              inlineReturnReg = resultReg;
-              inlineReturnType = method.returnType;
-              inlineReturnStructHash =
-                  method.returnType == CoreType::CUSTOM ? method.returnTypeHash : 0;
-              inlineReturnFlagReg = AllocateRegister();
-              SetRegisterType(inlineReturnFlagReg, CoreType::BOOL);
-              builder.EmitInstruction(OP_STORE_REG, inlineReturnFlagReg,
-                                      builder.EmitConstantBool(false));
-              inlineReturnCounter = 0;
-              inlineReturnFlagReads = 0;
-              if (methodModuleIndex != 0xFFFFFFFF) inlineModuleIndex = methodModuleIndex;
-              inlineDepth++;
-              bool pushed = inlineStackDepth < MAX_INLINE_DEPTH;
-              if (pushed) inlineStackPacked[inlineStackDepth++] = methodRef.packed;
-              {
-                DebugScopeGuard scope(builder, methodRef);
-                LowerEnumPatternBody(method.body, selfReg, enumData);
-              }
-              if (pushed) inlineStackDepth--;
-              inlineDepth--;
-              inlineReturnReg = savedReturnReg;
-              inlineReturnFlagReg = savedReturnFlagReg;
-              inlineReturnType = savedReturnType;
-              inlineReturnStructHash = savedReturnStructHash;
-              inlineReturnCounter = savedReturnCounter;
-              inlineReturnFlagReads = savedReturnFlagReads;
-              inlineModuleIndex = savedInlineModuleIndex;
-
-              variableRegisters = savedVarRegs;
-              nodeRegisters = savedNodeRegisters;
-
-              builder.EmitInstruction(OP_STORE_REG, dest, resultReg);
-              SetRegisterType(dest, method.returnType);
-              if (dest < MAX_REGISTERS) program.registerStructTypes[dest] = program.registerStructTypes[resultReg];
-              return dest;
-            } else {
-              // Non-pattern-match method body (e.g., normal method that calls
-              // self.distance) Inline the method body similar to regular
-              // function inlining
-
-              // Save variableRegisters to restore after inlining
-              auto savedVarRegs = variableRegisters;
-
-              // Bind method parameters to argument registers
-              // param.first = name, param.second = type
-              u32 argIdx = 0;
-              for (u32 p = 0; p < method.parameters.count && argIdx < 4;
-                   p++) {
-                const auto &param = method.parameters[p];
-                // Skip 'self' parameter (type is "self")
-                if (param.second.nameHash != Utils::HashStr("self") &&
-                    param.first.nameHash != 0) {
-                  // Map parameter name to argument register
-                  variableRegisters[param.first.nameHash] = CopyArgumentValue(args[argIdx++]);
-                }
-              }
-
-              // Track self for nested method calls
-              // Store the receiver in a way the nested calls can find it
-              u32 selfHash = Utils::HashStr("self");
-              variableRegisters[selfHash] = selfReg;
-
-              // Check if method body is valid
-              if (method.body.IsNull()) {
-                // No body - return zero
-                builder.EmitInstruction(OP_LOAD_CONST, dest,
-                                        builder.EmitConstant(0.0f));
-                SetRegisterType(dest, method.returnType);
-                nodeRegisters = savedNodeRegisters;
-                return dest;
-              }
-
-              // Evaluate the method body
-              u32 savedInlineModuleIndex = inlineModuleIndex;
-              if (methodModuleIndex != 0xFFFFFFFF) {
-                inlineModuleIndex = methodModuleIndex;
-              }
-              u16 bodyResult = 0;
-              {
-                DebugScopeGuard scope(builder, methodRef);
-                bodyResult = LowerExpression(method.body);
-              }
-              inlineModuleIndex = savedInlineModuleIndex;
-
-              // Restore variableRegisters
-              variableRegisters = savedVarRegs;
-              nodeRegisters = savedNodeRegisters;
-
-              // Store result
-              builder.EmitInstruction(OP_STORE_REG, dest, bodyResult);
-              SetRegisterType(dest, method.returnType);
-              return dest;
-            }
-          }
-        }
+        owner = SymbolTable::ResolveEnumDataByHash(symbols, receiverStructHash);
+      } else if (auto it = enumReceiverTypes.find(receiverReg);
+                 it != enumReceiverTypes.end()) {
+        owner = it->second;
+      }
+      if (owner) {
+        u16 result = TryInlineFunction(ref, call, args, argCount, owner, receiverReg);
+        if (result != IR::InvalidOperand) return result;
+        SetRegisterType(dest, CoreType::INVALID);
+        return dest;
       }
     }
   }
@@ -1443,6 +1191,8 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       u16 inlinedResult = TryInlineFunction(ref, call, args, argCount);
       if (inlinedResult != 0xFFFF) {
         builder.EmitInstruction(OP_STORE_REG, dest, inlinedResult);
+        if (auto it = enumReceiverTypes.find(inlinedResult); it != enumReceiverTypes.end())
+          enumReceiverTypes[dest] = it->second;
         CoreType resultType = GetRegisterType(inlinedResult);
         if (resultType != CoreType::INVALID) {
           SetRegisterType(dest, resultType);
@@ -1795,6 +1545,8 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       if (inlinedResult != 0xFFFF) {
         // Successfully inlined - copy result to dest
         builder.EmitInstruction(OP_STORE_REG, dest, inlinedResult);
+        if (auto it = enumReceiverTypes.find(inlinedResult); it != enumReceiverTypes.end())
+          enumReceiverTypes[dest] = it->second;
         // Inherit type from inlined result
         CoreType resultType = GetRegisterType(inlinedResult);
         if (resultType != CoreType::INVALID) {
@@ -2228,7 +1980,20 @@ inline u16 IRLowering::ReportInlineDepthExceeded(NodeRef ref) {
   return placeholder;
 }
 
-inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &call, u16 *args, u32 argCount) {
+inline void IRLowering::RecordEnumReceiver(u16 reg, u32 typeNameHash) {
+  CoreType type = GetRegisterType(reg);
+  if ((type != CoreType::INT && type != CoreType::UINT) || !typeNameHash ||
+      typeNameHash == Utils::HashStr("uint") || typeNameHash == Utils::HashStr("int"))
+    return;
+  u32 resolved = SymbolTable::ResolveTypeAliasHashInScope(
+      symbols, typeNameHash, AliasOwnerKind(), AliasOwnerModuleIndex());
+  if (auto *owner = SymbolTable::ResolveEnumDataByHash(symbols, resolved))
+    enumReceiverTypes[reg] = owner;
+}
+
+inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &call,
+                                         u16 *args, u32 argCount,
+                                         const EnumData *methodOwner, u16 receiverReg) {
   // Look up the function in the AST
   // Check if this is a module-qualified call (e.g.,
   // Globals::decompressPosition)
@@ -2281,6 +2046,25 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
     }
     return true;
   };
+
+  if (methodOwner) {
+    // Enum methods, including eval methods, specialize at the call site.
+    // Only the receiver's own declarations participate in overload selection.
+    bool knownName = false;
+    for (u32 i = 0; i < methodOwner->methods.count; ++i) {
+      NodeRef candidate = methodOwner->methods[i];
+      const FunctionDeclData &method = ast->GetFunction(candidate);
+      if (method.name.nameHash != call.name.nameHash) continue;
+      knownName = true;
+      if (matchesSignature(method, candidate))
+        return InlineResolvedFunction(ref, call, args, argCount, candidate,
+                                      methodOwner->ownerModuleIndex, argHandleTypes,
+                                      methodOwner, receiverReg);
+    }
+    ReportErrorAt(ref, knownName ? "Error: no matching enum method overload for these arguments\n"
+                                 : "Error: unknown method on enum receiver\n");
+    return IR::InvalidOperand;
+  }
 
   u32 targetModuleIndex = call.moduleIndex;
   if ((targetModuleIndex == 0xFFFFFFFF ||
@@ -2449,6 +2233,15 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
     return 0xFFFF;
   }
 
+  return InlineResolvedFunction(ref, call, args, argCount, funcRef,
+                                foundModuleIndex, argHandleTypes);
+}
+
+inline u16 IRLowering::InlineResolvedFunction(
+    NodeRef ref, const FunctionCallData &call, u16 *args, u32 argCount,
+    NodeRef funcRef, u32 foundModuleIndex, const CoreType *argHandleTypes,
+    const EnumData *methodOwner, u16 receiverReg) {
+  const FunctionDeclData &func = ast->GetFunction(funcRef);
   if (func.body.IsNull()) {
     return 0xFFFF; // No function body to inline
   }
@@ -2495,6 +2288,23 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
   // The parameters and the body are the function's debug scope.
   DebugScopeGuard scope(builder, funcRef);
 
+  u32 savedModuleIndex = inlineModuleIndex;
+  inlineModuleIndex = foundModuleIndex;
+  if (methodOwner) {
+    const u32 selfHash = Utils::HashStr("self");
+    u16 self = CopyArgumentValue(receiverReg);
+    variableRegisters[selfHash] = self;
+    constVariables.erase(selfHash);
+    initializedVariables.insert(selfHash);
+    resourceHandleVariables.erase(selfHash);
+    variableStructTypes.erase(selfHash);
+    program.registerNameHashes[self] = selfHash;
+    if (methodOwner->flags & EnumData::IS_SUM_TYPE)
+      variableStructTypes[selfHash] = program.registerStructTypes[self];
+    else
+      enumReceiverTypes[self] = methodOwner;
+  }
+
   // Bind parameters to argument registers
   u32 paramCount =
       func.parameters.count < argCount ? func.parameters.count : argCount;
@@ -2530,6 +2340,7 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
 
     if (paramType != CoreType::INVALID && paramType != CoreType::VOID) {
       SetRegisterType(paramReg, paramType);
+      RecordEnumReceiver(paramReg, param.second.nameHash);
       if ((paramType == CoreType::CUSTOM || paramType == CoreType::ENUM) &&
           paramTypeHash != 0) {
         u32 structHash = LookupOrRegisterStructType(paramTypeHash);
@@ -2553,7 +2364,6 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
   CoreType savedReturnType = inlineReturnType;
   u32 savedReturnCounter = inlineReturnCounter;
   u32 savedReturnFlagReads = inlineReturnFlagReads;
-  u32 savedModuleIndex = inlineModuleIndex;
   u32 savedReturnStructHash = inlineReturnStructHash;
   inlineReturnReg = returnReg;
   inlineReturnType = func.returnType;
@@ -2565,8 +2375,6 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
                           builder.EmitConstantBool(false));
   inlineReturnCounter = 0;
   inlineReturnFlagReads = 0;
-  inlineModuleIndex =
-      foundModuleIndex; // Set module context for nested unqualified calls
   inlineDepth++;
   if (inlineStackDepth < MAX_INLINE_DEPTH) {
     inlineStackPacked[inlineStackDepth++] = funcRef.packed;
@@ -2575,8 +2383,8 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
   // Lower the function body
   if (func.body.Type() == ASTNodeType::PATTERN_MATCH) {
     const PatternMatchData &match = ast->GetPatternMatch(func.body);
-    const EnumData *enumData = nullptr;
-    for (u32 p = 0; p < func.parameters.count; ++p) {
+    const EnumData *enumData = methodOwner;
+    for (u32 p = 0; !enumData && p < func.parameters.count; ++p) {
       if (func.parameters[p].first.nameHash == match.scrutinee.nameHash) {
         enumData = SymbolTable::ResolveEnumDataByHash(symbols,
             SymbolTable::ResolveTypeAliasHashInScope(symbols, func.parameters[p].second.nameHash,
@@ -2584,7 +2392,8 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
         break;
       }
     }
-    auto receiver = variableRegisters.find(match.scrutinee.nameHash);
+    auto receiver = variableRegisters.find(methodOwner ? Utils::HashStr("self")
+                                                        : match.scrutinee.nameHash);
     if (!enumData || receiver == variableRegisters.end()) {
       ReportError("Error: pattern function requires an enum argument\n");
     } else {
@@ -2629,6 +2438,7 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
   if (func.returnType != CoreType::INVALID &&
       func.returnType != CoreType::VOID) {
     SetRegisterType(returnReg, func.returnType);
+    RecordEnumReceiver(returnReg, func.returnTypeNameHash);
   }
 
   return returnReg;

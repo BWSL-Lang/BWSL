@@ -875,6 +875,7 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
   }
 
   SetRegisterType(varReg, coreType);
+  if (!isArray) RecordEnumReceiver(varReg, varDecl.type.nameHash);
 
   CoreType arrayElementType = coreType;
   u32 arrayElementStructHash = 0;
@@ -2221,7 +2222,17 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
     if (enumSym && (enumSym->kind == SymbolKind::ENUM ||
                     enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
       const EnumData &enumData = symbols->enums[enumSym->index];
-      if (enumData.flags & EnumData::IS_SUM_TYPE) {
+      if (!(enumData.flags & EnumData::IS_SUM_TYPE)) {
+        // The parser cannot fold references inside the enum's own methods
+        // until all members have been declared and assigned values.
+        for (u32 v = 0; v < enumData.variants.count; ++v) {
+          const auto &variant = enumData.variants[v];
+          if (variant.name.nameHash == access.member.nameHash)
+            return enumData.underlyingType == CoreType::UINT
+                       ? EmitConstantUint(variant.value)
+                       : EmitConstantInt(static_cast<s32>(variant.value));
+        }
+      } else {
         for (u32 v = 0; v < enumData.variants.count; v++) {
           const EnumData::Variant &variant = enumData.variants[v];
           if (variant.name.nameHash == access.member.nameHash &&

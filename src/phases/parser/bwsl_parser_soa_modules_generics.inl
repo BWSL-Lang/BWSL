@@ -198,6 +198,7 @@ void Parser::ParseModuleBody(NodeRef module, const ArenaString& moduleNameArena,
                     ast->GetEnumDecl(enumDecl).name.nameHash);
                 if (qualifiedEnumSym && enumSym &&
                     (enumSym->kind == SymbolKind::ENUM || enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
+                    symbolTable.enums[enumSym->index].ownerModuleIndex = module.Index();
                     symbolTable.enums[qualifiedEnumSym->index] = symbolTable.enums[enumSym->index];
                 }
             }

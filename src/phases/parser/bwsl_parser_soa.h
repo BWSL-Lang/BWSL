@@ -476,7 +476,8 @@ private:
     NodeRef ParseStruct();
     void RegisterBuiltinStructTypes();
     NodeRef ParseStructMethod(u32 ownerStructTypeHash, bool isCompileTime);
-    NodeRef ResolveEnumMethod(const ArenaString& enumName, const ArenaString& methodName);
+    void ValidateFunctionReturns(NodeRef function);
+    void ValidateEnumPattern(NodeRef body, const EnumData& patternEnum);
     NodeRef ParseModule();
     NodeRef ParseEvalStatement();
     NodeRef ParseEvalIf();

@@ -249,8 +249,9 @@ struct EnumData {
     };
     ArenaArray<Variant> variants;
     
-    // Method indices (for eval and regular methods)
-    ArenaArray<u32> methodIndices;
+    // Methods are scoped to this enum, never to the global function namespace.
+    ArenaArray<NodeRef> methods;
+    u32 ownerModuleIndex = INVALID_INDEX;
     
     // Packed flags: isSumType (bit 0)
     u8 flags;

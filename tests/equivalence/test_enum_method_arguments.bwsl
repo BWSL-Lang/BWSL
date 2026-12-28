@@ -1,0 +1,47 @@
+pipeline EnumMethodArguments {
+    resources { output: buffer<uint> }
+
+    enum Item {
+        Empty,
+        Value(uint n),
+
+        eval score :: (uint a, uint b, uint c, uint d, uint e, uint f) -> uint {
+            Empty: f
+            Value(n): n + a + b + c + d + e
+        }
+
+        eval score :: (uint n) -> uint { Empty: n Value(v): n + v }
+        eval score :: (float n) -> uint { Empty: uint(n) Value(v): uint(n) + v + 100u }
+
+        scaled :: (uint index) -> uint {
+            if (index == 0u) { return 49u; }
+            return self.score(1u) * 2u;
+        }
+    }
+
+    enum Mode : uint {
+        Dim = 17u, Bright = 23u,
+        eval score :: (uint n) -> uint { Dim: n Bright: self + n }
+    }
+
+    score :: (uint n) -> uint { return n + 200u; }
+    apply :: (Mode mode, uint value) -> uint { return mode.score(value); }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint base = i * 7u;
+            Item x = Item::Value(10u + i);
+            Item empty = Item::Empty;
+            Mode mode = Mode::Bright;
+            resources.output[base] = x.score(i, 2u, 3u, 4u, 5u, 6u);
+            resources.output[base + 1u] = empty.score(i, 2u, 3u, 4u, 5u, i + 6u);
+            resources.output[base + 2u] = x.score(2.0);
+            resources.output[base + 3u] = x.scaled(i);
+            resources.output[base + 4u] = mode.score(i);
+            resources.output[base + 5u] = apply(mode, i + 1u);
+            resources.output[base + 6u] = score(i);
+        }
+    }
+}

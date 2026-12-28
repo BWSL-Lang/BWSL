@@ -680,7 +680,21 @@ NodeRef Parser::ParseEnum() {
                 if (isCompileTime) {
                     ast->GetFunction(method).isEval = true;
                 }
-                ast->GetEnumDecl(enumNode).methods.Push(arena, method);
+                auto& methods = ast->GetEnumDecl(enumNode).methods;
+                const FunctionDeclData& decl = ast->GetFunction(method);
+                for (u32 i = 0; i < methods.count; ++i) {
+                    const FunctionDeclData& other = ast->GetFunction(methods[i]);
+                    if (other.name.nameHash != decl.name.nameHash ||
+                        other.parameters.count != decl.parameters.count) continue;
+                    std::vector<OverloadTypeMask> a, b;
+                    BuildParamMasks(decl, a);
+                    BuildParamMasks(other, b);
+                    if (a == b) {
+                        Error("Enum method overload already declared");
+                        break;
+                    }
+                }
+                methods.Push(arena, method);
             }
         } else if (isCompileTime) {
             Error("'eval' keyword must precede a method declaration");
@@ -726,7 +740,8 @@ NodeRef Parser::ParseEnum() {
         enumData.name = enumNameStr;
         enumData.underlyingType = underlyingType;
         enumData.variants.Init(arena, ast->GetEnumDecl(enumNode).variants.count);
-        enumData.methodIndices.Init(arena, ast->GetEnumDecl(enumNode).methods.count);
+        enumData.methods = ast->GetEnumDecl(enumNode).methods;
+        enumData.ownerModuleIndex = INVALID_INDEX;
 
         // Determine enum type flags
         enumData.flags = 0;
@@ -811,17 +826,11 @@ NodeRef Parser::ParseEnum() {
             enumData.variants.Push(arena, variant);
         }
 
-        // Store method indices (after methods are registered in symbol table)
-        for (u32 i = 0; i < ast->GetEnumDecl(enumNode).methods.count; i++) {
-            NodeRef methodRef = ast->GetEnumDecl(enumNode).methods[i];
-            const FunctionDeclData& method = ast->GetFunction(methodRef);
-            std::vector<OverloadTypeMask> paramMasks;
-            BuildParamMasks(method, paramMasks);
-            Symbol* methodSym = SymbolTable::LookupFunctionOverload(&symbolTable, method.name,
-                paramMasks.data(), static_cast<u32>(paramMasks.size()));
-            if (methodSym && methodSym->kind == SymbolKind::FUNCTION) {
-                enumData.methodIndices.Push(arena, methodSym->index);
-            }
+        // A method can match variants declared after it.
+        for (u32 i = 0; i < enumData.methods.count; ++i) {
+            const FunctionDeclData& method = ast->GetFunction(enumData.methods[i]);
+            if (method.body.Type() == ASTNodeType::PATTERN_MATCH)
+                ValidateEnumPattern(method.body, enumData);
         }
     }
 
@@ -977,24 +986,6 @@ NodeRef Parser::ParseEnumMethod() {
     }
     RejectPointerReturnType();
 
-    const FunctionDeclData& decl = ast->GetFunction(method);
-    std::vector<OverloadTypeMask> paramMasks;
-    BuildParamMasks(decl, paramMasks);
-    u64 signatureKey = HashOverloadSignature(paramMasks.data(), static_cast<u32>(paramMasks.size()));
-
-    // Add method to symbol table
-    if (HasDuplicateFunctionSignature(&symbolTable, decl.name, paramMasks, NamespaceKind::GLOBAL,
-            INVALID_INDEX, signatureKey)) {
-        Error("Function overload already declared");
-        return NodeRef::Null();
-    }
-    Symbol* sym = SymbolTable::AddSymbol(&symbolTable, decl.name, SymbolKind::FUNCTION);
-    if (!sym) {
-        Error("Function already declared");
-        return NodeRef::Null();
-    }
-    FillFunctionData(&symbolTable, arena, decl, method, paramMasks, signatureKey, sym->index);
-
     // Parse method body
     Consume(TokenType::LEFT_BRACE, "Expected '{' before method body");
 
@@ -1027,6 +1018,7 @@ NodeRef Parser::ParseEnumMethod() {
         }
     }
 
+    ValidateFunctionReturns(method);
     return method;
 }
 
