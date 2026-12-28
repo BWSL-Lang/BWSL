@@ -516,6 +516,26 @@ Near-term planned work:
 Resources are declared directly in BWSL source with pipeline-level
 `resources { ... }` blocks and imported into passes with `use resources { ... }`.
 
+### Runtime vertex pulling
+
+The [compiler service](src/core/bwsl_compiler_service_core.h) accepts a
+`VertexPullingConfig` through `CompilationConfig`. Use the compiled variant's
+`attributeBindings` to look up each live stream's declaration location, set and
+binding. The order of names in `use attributes` does not change locations.
+
+* `SeparateBuffers` binds one read-only buffer per live location in ascending
+  order, starting at `baseBufferBinding`. A three-component vector occupies a
+  16-byte slot in the service's standard storage layout.
+* `UnifiedWithOffsets` binds packed streams at `baseBufferBinding` and an array
+  of unsigned 32-bit **byte offsets** at `baseBufferBinding + 1` in the same set.
+  Index the table by declaration location, leaving entries for unused locations.
+  Align each stream start to four bytes. Within the stream, each vertex occupies
+  four bytes per component, so a `float3` takes 12 bytes. For example, with
+  `offsets[2] = 96`, vertex 3 reads a `float3` at location 2 from bytes 132–143.
+
+The [runtime draw test](tests/run_compiler_service_smoke.py) builds both buffer
+layouts for the same triangle and checks the resulting pixels.
+
 ## Syntax Highlighting
 
 The [VS Code extension](tools/vscode-bwsl) provides BWSL syntax highlighting and

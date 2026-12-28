@@ -73,11 +73,11 @@ jobs:
       - name: Run regression tests
         run: make test
 
-      - name: Exercise the compiler service and its runtime cache
-        run: python3 tests/run_compiler_service_smoke.py
-
       - name: Build equivalence runner
         run: make equiv_runner
+
+      - name: Exercise the compiler service, runtime cache and vertex draws
+        run: python3 tests/run_compiler_service_smoke.py --runner build/equiv_runner
 
       - name: Run numerical equivalence tests
         run: python3 tests/run_tests.py --equivalence --no-spirv-val

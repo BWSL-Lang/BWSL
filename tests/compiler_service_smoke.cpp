@@ -109,6 +109,55 @@ static void CheckSparseVertexInputs(const std::filesystem::path& dir) {
     }
 }
 
+static void CompileVertexDraws(const std::filesystem::path& dir) {
+    using namespace BWSL;
+    std::ofstream(dir / "Packed.bwsl") << R"(pipeline Packed {
+        attributes { position: float3 unused: float2 delta: int2 flags: uint4 weight: float }
+        pass "Main" {
+            use attributes { weight, flags, position, delta }
+            vertex {
+                output.position = float4(attributes.position, 1.0);
+                int2 d = attributes.delta;
+                uint4 f = attributes.flags;
+                uint code = (f.x >> 31u) + f.y + 2u * f.z + 4u * f.w;
+                output.channels = float4(float(d.x - d.y), float(code), attributes.weight, 1.0);
+            }
+            fragment { output.color = input.channels; }
+        }
+    })";
+    RenderConfig render;
+    render.passes.emplace_back().descriptor.pipelineName = "Packed";
+    BWSLCompilerServiceCore service;
+    service.Initialize(render, 32 * 1024 * 1024, dir.string());
+    for (bool unified : {false, true}) for (bool optimized : {false, true}) {
+        CompilationConfig config;
+        if (unified) config.vertexPulling.mode = VertexInputMode::UnifiedWithOffsets;
+        config.vertexPulling.baseBufferBinding = 3;
+        if (!optimized) config.optimizations.enabled = 0;
+        const auto* v = service.GetOrCompileVariant("Packed", "Main", 0x1d, config);
+        assert(v && v->attributeBindings.size() == 4);
+        DescriptorSlots expected{{0, 3}, {0, 4}};
+        if (!unified) {
+            expected.emplace(0, 5);
+            expected.emplace(0, 6);
+        }
+        assert(ReadDescriptorSlots(v->vertexSpirv) == expected);
+        for (u32 i = 0; i < 4; ++i) {
+            const auto& binding = v->attributeBindings[i];
+            assert(binding.location == (i == 0 ? 0 : i + 1));
+            assert(binding.binding == (unified ? 3 : 3 + i));
+        }
+        const std::string name = std::string(unified ? "unified" : "separate") + (optimized ? "-on" : "-off");
+        auto write = [&](const char* suffix, const std::vector<u32>& words) {
+            std::ofstream file(dir / (name + suffix), std::ios::binary);
+            file.write(reinterpret_cast<const char*>(words.data()), words.size() * sizeof(u32));
+            assert(file);
+        };
+        write(".vert.spv", v->vertexSpirv);
+        write(".frag.spv", v->fragmentSpirv);
+    }
+}
+
 static void CheckVariantCache(const std::filesystem::path& dir) {
     using namespace BWSL;
     const std::string prefix(128, 'p');
@@ -193,6 +242,7 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(dir);
     CheckVariantCache(dir);
     CheckSparseVertexInputs(dir);
+    CompileVertexDraws(dir);
     std::ofstream(dir / "Good.bwsl") << "pipeline Good { pass \"Main\" { vertex { output.position=float4(1.0); } fragment { output.color=float4(2.0); } } }";
     std::ofstream(dir / "Bad.bwsl") << "pipeline Bad { pass \"Main\" { vertex { int[2] a; output.position=float4(a[1+2]); } } }";
     std::ofstream(dir / "UnknownName.bwsl") << "pipeline UnknownName { unused :: () -> float { return missingName; } pass \"Main\" { vertex { output.position=float4(1.0); } } }";

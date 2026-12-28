@@ -439,80 +439,63 @@ void SPIRVBuilder::DeclareVertexPullingBuffers() {
       binding++;
     }
   } else if (vertexPullingConfig.mode == VertexInputMode::UnifiedWithOffsets) {
-    // Declare unified vertex buffer (as byte array)
-    // and offset table buffer
-
-    // Unified buffer at base binding
-    u32 uint_type = GetTypeId(CoreType::UINT);
-    u32 runtime_array_type = AllocateId();
-    {
-      u32 ops[] = {runtime_array_type, uint_type};
-      EmitToSection(&typesConstants, spv::OpTypeRuntimeArray, ops, 2);
+    // Two read-only uint arrays, first the stream data, then byte offsets.
+    for (u32 slot = 0; slot < 2; ++slot) {
+      attributeBufferIds[slot] = CreateStorageBufferForAttribute(
+          slot, CoreType::UINT, vertexPullingConfig.baseBufferBinding + slot);
     }
-
-    // Decorate array stride
-    u32 stride[] = {4}; // u32 stride
-    EmitDecoration(runtime_array_type, spv::DecorationArrayStride, stride, 1);
-
-    // Struct wrapper for buffer block
-    u32 struct_type = AllocateId();
-    {
-      u32 ops[] = {struct_type, runtime_array_type};
-      EmitToSection(&typesConstants, spv::OpTypeStruct, ops, 2);
-    }
-    EmitDecoration(struct_type, spv::DecorationBlock, nullptr, 0);
-
-    // Member 0 offset decoration (OpMemberDecorate)
-    EmitMemberDecoration(struct_type, 0, spv::DecorationOffset, 0);
-
-    // Pointer type
-    u32 ptr_type =
-        GetPointerTypeId(struct_type, spv::StorageClassStorageBuffer);
-
-    // Variable
-    u32 buffer_id = AllocateId();
-    {
-      u32 ops[] = {ptr_type, buffer_id,
-                   static_cast<u32>(spv::StorageClassStorageBuffer)};
-      EmitToSection(&globals, spv::OpVariable, ops, 3);
-    }
-
-    // Bindings
-    u32 set[] = {vertexPullingConfig.descriptorSet};
-    EmitDecoration(buffer_id, spv::DecorationDescriptorSet, set, 1);
-    u32 binding[] = {vertexPullingConfig.baseBufferBinding};
-    EmitDecoration(buffer_id, spv::DecorationBinding, binding, 1);
-
-    // Store in first slot (unified buffer)
-    attributeBufferIds[0] = buffer_id;
-
-    // Offset table at base binding + 1
-    // Similar structure but for offset table
-    u32 offset_struct_type = AllocateId();
-    {
-      u32 ops[] = {offset_struct_type, runtime_array_type};
-      EmitToSection(&typesConstants, spv::OpTypeStruct, ops, 2);
-    }
-    EmitDecoration(offset_struct_type, spv::DecorationBlock, nullptr, 0);
-    EmitMemberDecoration(offset_struct_type, 0, spv::DecorationOffset, 0);
-
-    u32 offset_ptr_type =
-        GetPointerTypeId(offset_struct_type, spv::StorageClassStorageBuffer);
-
-    u32 offset_buffer_id = AllocateId();
-    {
-      u32 ops[] = {offset_ptr_type, offset_buffer_id,
-                   static_cast<u32>(spv::StorageClassStorageBuffer)};
-      EmitToSection(&globals, spv::OpVariable, ops, 3);
-    }
-
-    EmitDecoration(offset_buffer_id, spv::DecorationDescriptorSet, set, 1);
-    u32 offset_binding[] = {vertexPullingConfig.baseBufferBinding + (u32)1};
-    EmitDecoration(offset_buffer_id, spv::DecorationBinding, offset_binding, 1);
-
-    // Store offset table ID
-    attributeBufferIds[1] = offset_buffer_id;
   }
+}
+
+void SPIRVBuilder::EmitUnifiedAttributeLoad(u32 location, CoreType type, u32 dest) {
+  const u32 resultType = GetTypeId(type);
+  // Each attribute is a packed stream. The offset table is indexed by
+  // declaration location, independent of which other streams are live.
+  const u32 uintType = GetTypeId(CoreType::UINT);
+  const u32 ptrType = GetPointerTypeId(uintType, spv::StorageClassStorageBuffer);
+  const u32 zero = GetIntConstantId(0);
+  auto loadWord = [&](u32 buffer, u32 index, u32 result) {
+    const u32 ptr = AllocateId();
+    Emit(spv::OpAccessChain, ptrType, ptr, buffer, zero, index);
+    Emit(spv::OpLoad, uintType, result, ptr);
+  };
+  const u32 bytes = AllocateId();
+  loadWord(attributeBufferIds[1], GetIntConstantId(location, true), bytes);
+  const u32 base = AllocateId();
+  Emit(spv::OpShiftRightLogical, uintType, base, bytes, GetIntConstantId(2, true));
+  const u32 width = CoreTypeScalarComponentCount(type);
+  u32 index = AllocateId();
+  Emit(spv::OpLoad, uintType, index, vertexIdVarId);
+  if (width > 1) {
+    const u32 scaled = AllocateId();
+    Emit(spv::OpIMul, uintType, scaled, index, GetIntConstantId(width, true));
+    index = scaled;
+  }
+  const u32 first = AllocateId();
+  Emit(spv::OpIAdd, uintType, first, base, index);
+
+  // Assemble as unsigned words before reinterpreting the complete value.
+  const u32 rawType = GetTypeId(GetVectorType(CoreType::UINT, width));
+  const u32 raw = rawType == resultType ? dest : AllocateId();
+  if (width == 1) {
+    loadWord(attributeBufferIds[0], first, raw);
+  } else {
+    u32 words[4];
+    for (u32 lane = 0; lane < width; ++lane) {
+      const u32 address = lane ? AllocateId() : first;
+      if (lane)
+        Emit(spv::OpIAdd, uintType, address, first, GetIntConstantId(lane, true));
+      words[lane] = AllocateId();
+      loadWord(attributeBufferIds[0], address, words[lane]);
+    }
+    if (width == 2)
+      Emit(spv::OpCompositeConstruct, rawType, raw, words[0], words[1]);
+    else if (width == 3)
+      Emit(spv::OpCompositeConstruct, rawType, raw, words[0], words[1], words[2]);
+    else
+      Emit(spv::OpCompositeConstruct, rawType, raw, words[0], words[1], words[2], words[3]);
+  }
+  if (raw != dest) Emit(spv::OpBitcast, resultType, dest, raw);
 }
 
 u32 SPIRVBuilder::CreateStorageBufferForAttribute(u32 attrIdx,
@@ -625,9 +608,13 @@ u32 SPIRVBuilder::CreateStorageBufferForAttribute(u32 attrIdx,
   u32 binding_val[] = {binding};
   EmitDecoration(var_id, spv::DecorationBinding, binding_val, 1);
 
-  // Name decoration for debugging
+  // Both layouts are read-only inputs. Metal should see const device pointers.
+  EmitDecoration(var_id, spv::DecorationNonWritable, nullptr, 0);
+
   // Emit debug names for attribute buffers if enabled
-  if (emitDebugNames && attrIdx < 8) {
+  if (emitDebugNames && vertexPullingConfig.mode == VertexInputMode::UnifiedWithOffsets) {
+    EmitName(var_id, attrIdx == 0 ? "vertex_data" : "vertex_byte_offsets");
+  } else if (emitDebugNames && attrIdx < 8) {
     static const char *attrNames[] = {
         "position_buffer",    "normal_buffer",     "texcoord_buffer",
         "tangent_buffer",     "bitangent_buffer",  "color_buffer",

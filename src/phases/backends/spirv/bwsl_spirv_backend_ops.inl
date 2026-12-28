@@ -2225,10 +2225,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       Emit(spv::OpLoad, load_type_id, dest, element_ptr_id);
     } else if (vertexPullingConfig.mode ==
                VertexInputMode::UnifiedWithOffsets) {
-      // TODO: Unified buffer mode - load from single buffer with offset table
-      // For now, fall through to interleaved handling
-      // This would need: load offset from offset table, compute address, load
-      // value
+      EmitUnifiedAttributeLoad(attr_idx, attrType, dest);
     } else {
       // Interleaved mode: load from input variable
       u32 ptr_id = 0;
