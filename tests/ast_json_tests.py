@@ -1097,6 +1097,26 @@ value :: () -> float {
         self.assertEqual(types, {'pos': 'float4', 'unit': 'float2', 'd': 'float',
                                  's': 'float3', 'm': 'float2', 'f': 'float'})
 
+    def test_switch_constant_expressions_keep_their_source_operands(self):
+        data = self.parse("""
+            pipeline SwitchSources {
+                const int N = 2;
+                pass "P" {
+                    compute "C" [1, 1, 1] {
+                        switch (N + 1) {
+                            case N * 2: break;
+                            default: break;
+                        }
+                    }
+                }
+            }
+        """)
+        switch = self.nodes(data, 'SWITCH')[0]
+        label = switch['cases'][0]['values'][0]
+        for expression in [switch['expression'], label]:
+            self.assertEqual(expression['type'], 'BINARY_OP')
+            self.assertEqual(expression['left']['foldedFrom']['name'], 'N')
+
     def test_constants_are_declarations_with_navigable_uses(self):
         source = '''
             module Common {

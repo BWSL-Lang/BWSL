@@ -674,6 +674,10 @@ struct AST {
     // IF_STATEMENT node (a SelectionHint).
     NodeU32Map selectionHints;
 
+    // Folded switch operands are separate from the source expression so
+    // references and the IDE tree retain names used in constant expressions.
+    NodeU32Map switchConstants;
+
     // Named constant uses folded into LITERAL nodes by the parser.
     ArenaArray<FoldedConstantData> foldedConstants;
 
@@ -753,6 +757,7 @@ struct AST {
         typeAliases.Init(arena, 4);
         declarationSources.Init(arena, 64);
         selectionHints.Init(arena, 16);
+        switchConstants.Init(arena, 16);
         foldedConstants.Init(arena, 8);
         typeQualifiers.Init(arena, 8);
     }
@@ -946,6 +951,11 @@ struct AST {
         if (ref.IsNull()) return nullptr;
         u32 entry = declarationSources.Find(ref.packed);
         return (entry == 0 || entry > sourceFiles.count) ? nullptr : sourceFiles[entry - 1];
+    }
+
+    NodeRef SwitchOperand(NodeRef source) const {
+        u32 index = switchConstants.Find(source.packed);
+        return index ? NodeRef(ASTNodeType::LITERAL, index - 1) : source;
     }
 
     void SetSelectionHint(NodeRef ref, SelectionHint hint) {

@@ -1,0 +1,13 @@
+pipeline InvalidSwitch {
+    const uint label = 5u;
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            uint i = input.global_id.x;
+            uint label = i + 1u;
+            switch (i) {
+                case label: i = 0u;
+                default: i = 1u;
+            }
+        }
+    }
+}

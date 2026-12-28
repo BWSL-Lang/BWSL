@@ -638,8 +638,17 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
   // `outIsFloat` (if given) is then set when the label is a float constant.
   auto GetCaseLiteralValue = [&](NodeRef valueRef, s32 *outVal,
                                  bool *outIsFloat = nullptr) -> bool {
-    auto noteFloat = [&](LiteralValue::Type type) {
-      if (outIsFloat && type == LiteralValue::FLOAT) *outIsFloat = true;
+    valueRef = ast->SwitchOperand(valueRef);
+    auto readScalar = [&](const LiteralValue &value) {
+      switch (value.type) {
+      case LiteralValue::INT: *outVal = value.intValue; return true;
+      case LiteralValue::UINT: *outVal = static_cast<s32>(value.uintValue); return true;
+      case LiteralValue::BOOL: *outVal = value.boolValue ? 1 : 0; return true;
+      case LiteralValue::FLOAT:
+        if (outIsFloat) *outIsFloat = true;
+        return false;
+      default: return false;
+      }
     };
     // Negative case labels arrive as unary negation over a literal.
     if (valueRef.Type() == ASTNodeType::UNARY_OP) {
@@ -655,87 +664,38 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
           *outVal = static_cast<s32>(0u - lit.value.uintValue);
           return true;
         }
-        noteFloat(lit.value.type);
+        if (outIsFloat && lit.value.type == LiteralValue::FLOAT) *outIsFloat = true;
       }
       return false;
     }
 
-    if (valueRef.Type() == ASTNodeType::LITERAL) {
-      const LiteralData &lit = ast->GetLiteral(valueRef);
-      switch (lit.value.type) {
-      case LiteralValue::INT:
-        *outVal = static_cast<s32>(lit.value.intValue);
-        return true;
-      case LiteralValue::UINT:
-        *outVal = static_cast<s32>(lit.value.uintValue);
-        return true;
-      case LiteralValue::BOOL:
-        *outVal = lit.value.boolValue ? 1 : 0;
-        return true;
-      default:
-        noteFloat(lit.value.type);
-        return false;
-      }
-    }
+    if (valueRef.Type() == ASTNodeType::LITERAL)
+      return readScalar(ast->GetLiteral(valueRef).value);
 
     if (valueRef.Type() == ASTNodeType::IDENTIFIER) {
-      const IdentifierData &ident = ast->GetIdentifier(valueRef);
-      Symbol *sym = SymbolTable::LookupAny(
-          const_cast<SymbolTableData *>(symbols), ident.name);
-      if (sym) {
-        if (sym->kind == SymbolKind::EVAL_CONSTANT) {
-          const LiteralValue &val = symbols->evalConstants[sym->index];
-          if (val.type == LiteralValue::INT) {
-            *outVal = static_cast<s32>(val.intValue);
-            return true;
-          }
-          if (val.type == LiteralValue::UINT) {
-            *outVal = static_cast<s32>(val.uintValue);
-            return true;
-          }
-          if (val.type == LiteralValue::BOOL) {
-            *outVal = val.boolValue ? 1 : 0;
-            return true;
-          }
-          noteFloat(val.type);
-        } else if (sym->kind == SymbolKind::VARIABLE) {
-          const VariableData &varData = symbols->variables[sym->index];
-          if (varData.isConst) {
-            const LiteralValue &val = varData.evalValue;
-            if (val.type == LiteralValue::INT) {
-              *outVal = static_cast<s32>(val.intValue);
-              return true;
-            }
-            if (val.type == LiteralValue::UINT) {
-              *outVal = static_cast<s32>(val.uintValue);
-              return true;
-            }
-            if (val.type == LiteralValue::BOOL) {
-              *outVal = val.boolValue ? 1 : 0;
-              return true;
-            }
-            noteFloat(val.type);
-          }
-        }
+      const auto &name = ast->GetIdentifier(valueRef).name;
+      // The parser's local scope is gone at this point. A runtime variable
+      // or parameter must still hide a pipeline constant with the same name.
+      if (FindBinding(name.nameHash)) return false;
+      Symbol *sym = SymbolTable::LookupAny(const_cast<SymbolTableData *>(symbols), name);
+      if (!sym) return false;
+      if (sym->kind == SymbolKind::EVAL_CONSTANT)
+        return readScalar(symbols->evalConstants[sym->index]);
+      if (sym->kind == SymbolKind::VARIABLE) {
+        const auto &variable = symbols->variables[sym->index];
+        if (variable.isConst && variable.isEval) return readScalar(variable.evalValue);
       }
     }
 
-    // Enum variant access: `EnumName.Variant` as a case label.
     if (valueRef.Type() == ASTNodeType::MEMBER_ACCESS) {
-      const MemberAccessData &access = ast->GetMemberAccess(valueRef);
-      if (access.object.Type() == ASTNodeType::IDENTIFIER) {
-        const IdentifierData &objIdent = ast->GetIdentifier(access.object);
-        Symbol *enumSym = SymbolTable::LookupAny(
-            const_cast<SymbolTableData *>(symbols), objIdent.name);
-        if (enumSym && (enumSym->kind == SymbolKind::CUSTOM_TYPE ||
-                        enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
-          const EnumData &enumData = symbols->enums[enumSym->index];
-          for (u32 v = 0; v < enumData.variants.count; v++) {
-            if (enumData.variants[v].name.nameHash ==
-                access.member.nameHash) {
-              *outVal = static_cast<s32>(enumData.variants[v].value);
-              return true;
-            }
+      const auto &access = ast->GetMemberAccess(valueRef);
+      if (!access.isModuleQualified && access.object.Type() == ASTNodeType::IDENTIFIER &&
+          FindBinding(ast->GetIdentifier(access.object).name.nameHash)) return false;
+      if (const EnumData *type = ResolveEnumQualifier(access.object)) {
+        for (u32 v = 0; v < type->variants.count; v++) {
+          if (type->variants[v].name.nameHash == access.member.nameHash) {
+            *outVal = static_cast<s32>(type->variants[v].value);
+            return true;
           }
         }
       }
@@ -761,7 +721,7 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
       if (!GetCaseLiteralValue(values[v], &value, &isFloat)) {
         ReportErrorAt(values[v], isFloat
             ? "Error: switch case values must be int, uint or enum constants, got float\n"
-            : "Error: switch case values must be compile-time literals\n");
+            : "Error: switch case values must be compile-time constants\n");
         return;
       }
       if (constantSelector && value == selectorVal) {
