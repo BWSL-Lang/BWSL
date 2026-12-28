@@ -1,0 +1,20 @@
+// Exercise both classifiers on specific IEEE-754 inputs. The arithmetic
+// cases in test_nan_isnan and test_isinf depend on the driver's treatment
+// of exceptional operations, including infinity minus infinity.
+pipeline ClassifyFloatBits {
+    resources {
+        bits: buffer<uint>
+        output: buffer<uint>
+    }
+
+    pass "P" {
+        use resources { bits, output }
+        compute "C" [8, 1, 1] {
+            uint i = input.global_id.x;
+            float value = asfloat(resources.bits[i]);
+            uint nanFlag = select(0u, 1u, isnan(value));
+            uint infFlag = select(0u, 2u, isinf(value));
+            resources.output[i] = nanFlag | infFlag;
+        }
+    }
+}
