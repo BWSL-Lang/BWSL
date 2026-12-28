@@ -1,0 +1,19 @@
+pipeline ReturnSignedness {
+    resources { output: buffer<int> }
+    signedValue :: (uint bits) -> int { return bits; }
+    unsignedValue :: (int n) -> uint { return n; }
+    mixed :: (uint i) -> int {
+        if (i == 0u) { return 0xfffffffeu; }
+        return int(i) + 2;
+    }
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint base = i * 3u;
+            resources.output[base] = signedValue(0xfffffffeu + i) < 0 ? 1 : 0;
+            resources.output[base + 1u] = unsignedValue(int(i) - 2) > 5u ? 1 : 0;
+            resources.output[base + 2u] = mixed(i);
+        }
+    }
+}
