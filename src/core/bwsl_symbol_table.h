@@ -211,6 +211,7 @@ struct StructData {
         ArenaString name;
         TypeInfo type;
         u32 arraySize;  // 0 = not an array, >0 = fixed-size array
+        u32 enumTypeHash = 0; // Scalar enum, including fixed arrays of enum values
         const DeclaredBounds* bounds = nullptr;  // From @bounds(...); arena-owned
     };
     ArenaArray<Field> fields;
@@ -249,8 +250,9 @@ struct EnumData {
     };
     ArenaArray<Variant> variants;
     
-    // Method indices (for eval and regular methods)
-    ArenaArray<u32> methodIndices;
+    // Methods are scoped to this enum, never to the global function namespace.
+    ArenaArray<NodeRef> methods;
+    u32 ownerModuleIndex = INVALID_INDEX;
     
     // Packed flags: isSumType (bit 0)
     u8 flags;

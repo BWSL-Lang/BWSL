@@ -1,0 +1,16 @@
+pipeline EnumMethodFlags {
+    import Globals
+    resources { masks: buffer<uint> output: buffer<uint> }
+    pass "P" {
+        use resources { masks, output }
+        compute "C" [6, 1, 1] {
+            uint i = input.global_id.x;
+            Globals::VertexAttribute flags = resources.masks[i];
+            uint base = 4u * i;
+            resources.output[base] = uint(flags.count());
+            resources.output[base + 1u] = uint(flags.has(Globals::VertexAttribute::Normal));
+            resources.output[base + 2u] = uint(flags.hasSkinning());
+            resources.output[base + 3u] = uint(flags.hasTangentSpace());
+        }
+    }
+}

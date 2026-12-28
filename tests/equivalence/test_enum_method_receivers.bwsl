@@ -1,0 +1,35 @@
+pipeline EnumMethodReceivers {
+    import Globals
+    resources { output: buffer<uint> }
+
+    enum Mode : uint {
+        Dim = 17u, Bright = 23u,
+        score :: (uint n) -> uint { return self + n; }
+        next :: () -> Mode { return Mode::Dim; }
+    }
+
+    struct Holder {
+        Mode current;
+        Mode[2] choices;
+    };
+
+    identity :: (Mode m) -> Mode { return m; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint base = 7u * i;
+            const Mode bright = Mode::Bright;
+            Mode[2] modes = { Mode::Dim, bright };
+            Holder box = Holder(bright, modes);
+            resources.output[base] = bright.score(i);
+            resources.output[base + 1u] = Mode::Dim.score(i);
+            resources.output[base + 2u] = modes[i].score(i);
+            resources.output[base + 3u] = box.current.score(i);
+            resources.output[base + 4u] = box.choices[1u - i].score(i);
+            resources.output[base + 5u] = identity(bright).next().score(i);
+            resources.output[base + 6u] = uint(Globals::VertexAttribute::Normal.count());
+        }
+    }
+}

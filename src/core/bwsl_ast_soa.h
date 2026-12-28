@@ -114,6 +114,26 @@ struct ShaderStageData {
 // 4 bytes + ArenaArray (12 bytes) = 16 bytes typical
 struct BlockData {
     ArenaArray<NodeRef> statements;
+
+    // A block used as a pattern arm may yield its final expression. Both
+    // return-path validation and lowering must recognize the same nodes.
+    NodeRef PatternArmResult() const {
+        if (!statements.count) return NodeRef::Null();
+        NodeRef last = statements[statements.count - 1];
+        switch (last.Type()) {
+        case ASTNodeType::LITERAL:
+        case ASTNodeType::IDENTIFIER:
+        case ASTNodeType::BINARY_OP:
+        case ASTNodeType::UNARY_OP:
+        case ASTNodeType::MEMBER_ACCESS:
+        case ASTNodeType::ARRAY_ACCESS:
+        case ASTNodeType::FUNCTION_CALL:
+        case ASTNodeType::TERNARY_EXPRESSION:
+            return last;
+        default:
+            return NodeRef::Null();
+        }
+    }
 };
 
 // How an if statement asks to be compiled: `@branch` keeps a real branch,

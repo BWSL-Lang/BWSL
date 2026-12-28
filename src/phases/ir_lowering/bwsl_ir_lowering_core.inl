@@ -300,6 +300,7 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   localArrayDimensions.clear();
   structTypeMap.clear();
   variableStructTypes.clear();
+  enumReceiverTypes.clear();
   pointerProblems.clear();
   unboundPointers = {};
   ComputeStd140Structs();

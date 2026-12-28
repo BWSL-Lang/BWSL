@@ -876,6 +876,20 @@ enum SDFShape {
 
 ### Enum methods and pattern-match bodies
 
+Plain and payload enums can declare methods. A method receives its own
+value as `self`. Calls select an overload using the receiver's enum and
+the arguments. Different enums can use the same method name.
+
+```bwsl
+enum Mode : uint {
+    Dim = 17u, Bright = 23u,
+    score :: (uint bonus) -> uint { return self + bonus; }
+}
+```
+
+`Mode::Bright.score(2u)` returns `25u`. An integer such as `23u` has no
+methods, even when it has the same value as an enum member.
+
 Enum methods can use `eval` and implicit pattern-match arms on `self`:
 
 ```bwsl
@@ -889,6 +903,11 @@ enum SDFShape {
     }
 }
 ```
+
+Pattern arms must cover all variants or end with a `default` arm. Each
+arm yields an expression or a block that returns a value on every path.
+In an arm block, a final expression supplies the value for paths without
+an explicit `return`.
 
 ## Pointers
 

@@ -1,0 +1,13 @@
+pipeline WrongReceiver {
+    enum Mode : uint {
+        Bright = 23u,
+        score :: () -> uint { return self; }
+    }
+    score :: () -> uint { return 0u; }
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            Mode[2] items = { Mode::Bright, Mode::Bright };
+            uint x = items.score();
+        }
+    }
+}

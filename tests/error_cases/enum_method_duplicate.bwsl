@@ -1,0 +1,7 @@
+pipeline InvalidMethod {
+    enum Item {
+        A(uint n), eval get :: () -> uint { A(v): v }
+        eval get :: () -> uint { A(v): v + 1u }
+    }
+    pass "Main" { vertex { output.position = float4(1.0); } }
+}

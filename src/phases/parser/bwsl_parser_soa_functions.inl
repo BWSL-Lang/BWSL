@@ -823,6 +823,55 @@ u32 AnalyzeFunctionExits(const AST* ast, NodeRef node, u32 loopDepth = 0) {
 }
 } // namespace
 
+void Parser::ValidateEnumPattern(NodeRef body, const EnumData& patternEnum) {
+    const PatternMatchData& match = ast->GetPatternMatch(body);
+    std::vector<bool> covered(patternEnum.variants.count, false);
+    bool hasDefault = false;
+    for (u32 a = 0; a < match.arms.count; ++a) {
+        const PatternMatchData& arm = ast->GetPatternMatch(match.arms[a]);
+        if (hasDefault) Error("Pattern arms after default are unreachable");
+        if (arm.isDefault) {
+            hasDefault = true;
+        } else {
+            u32 variant = patternEnum.variants.count;
+            for (u32 v = 0; v < patternEnum.variants.count; ++v) {
+                if (patternEnum.variants[v].name.nameHash == arm.variantHash) { variant = v; break; }
+            }
+            if (variant == patternEnum.variants.count) {
+                Error("Unknown enum variant in pattern arm");
+            } else {
+                if (covered[variant]) Error("Duplicate enum variant in pattern arms");
+                covered[variant] = true;
+                if (arm.bindings.count != 0 && arm.bindings.count != patternEnum.variants[variant].associatedTypes.count)
+                    Error("Pattern binding count does not match enum variant payload");
+            }
+        }
+        if (arm.body.Type() == ASTNodeType::BLOCK) {
+            u32 exits = AnalyzeFunctionExits(ast, arm.body);
+            if ((exits & FunctionReturnsWithoutValue) ||
+                ((exits & FunctionFallsThrough) && ast->GetBlock(arm.body).PatternArmResult().IsNull()))
+                Error("Pattern arm must return a value on every path");
+        }
+    }
+    if (!hasDefault && std::find(covered.begin(), covered.end(), false) != covered.end())
+        Error("Pattern function must cover every enum variant or provide default");
+}
+
+void Parser::ValidateFunctionReturns(NodeRef function) {
+    const FunctionDeclData& parsedFunction = ast->GetFunction(function);
+    if (parsedFunction.body.Type() == ASTNodeType::BLOCK &&
+        parsedFunction.returnType == CoreType::VOID &&
+        (AnalyzeFunctionExits(ast, parsedFunction.body) & FunctionReturnsValue)) {
+        Error("Void function cannot return a value");
+    }
+    if (parsedFunction.body.Type() == ASTNodeType::BLOCK &&
+        parsedFunction.returnType != CoreType::VOID && parsedFunction.returnType != CoreType::INVALID &&
+        (AnalyzeFunctionExits(ast, parsedFunction.body) &
+         (FunctionFallsThrough | FunctionReturnsWithoutValue))) {
+        Error("Non-void function must return a value on every reachable path");
+    }
+}
+
 NodeRef Parser::ParseFunction(bool isEval) {
     TokenRef declToken = current;  // Function name token; a doc block precedes it
 
@@ -1099,34 +1148,7 @@ NodeRef Parser::ParseFunction(bool isEval) {
         if (enumScrutinee.IsValid()) {
             NodeRef body = ParsePatternMatch(enumScrutinee);
             ast->GetFunction(function).body = body;
-            const PatternMatchData& match = ast->GetPatternMatch(body);
-            std::vector<bool> covered(patternEnum->variants.count, false);
-            bool hasDefault = false;
-            for (u32 a = 0; a < match.arms.count; ++a) {
-                const PatternMatchData& arm = ast->GetPatternMatch(match.arms[a]);
-                if (hasDefault) Error("Pattern arms after default are unreachable");
-                if (arm.isDefault) {
-                    hasDefault = true;
-                } else {
-                    u32 variant = patternEnum->variants.count;
-                    for (u32 v = 0; v < patternEnum->variants.count; ++v) {
-                        if (patternEnum->variants[v].name.nameHash == arm.variantHash) { variant = v; break; }
-                    }
-                    if (variant == patternEnum->variants.count) {
-                        Error("Unknown enum variant in pattern arm");
-                    } else {
-                        if (covered[variant]) Error("Duplicate enum variant in pattern arms");
-                        covered[variant] = true;
-                        if (arm.bindings.count != 0 && arm.bindings.count != patternEnum->variants[variant].associatedTypes.count)
-                            Error("Pattern binding count does not match enum variant payload");
-                    }
-                }
-                if (arm.body.Type() == ASTNodeType::BLOCK &&
-                    (AnalyzeFunctionExits(ast, arm.body) & (FunctionFallsThrough | FunctionReturnsWithoutValue)))
-                    Error("Pattern arm must return a value on every path");
-            }
-            if (!hasDefault && std::find(covered.begin(), covered.end(), false) != covered.end())
-                Error("Pattern function must cover every enum variant or provide default");
+            ValidateEnumPattern(body, *patternEnum);
             if (body.IsValid() && ast->GetEndLine(body) != 0) MarkNodeEndAtPreviousToken(function);
         } else if (isTypePatternBody) {
             NodeRef body = ParseTypePatternMatch();
@@ -1145,18 +1167,7 @@ NodeRef Parser::ParseFunction(bool isEval) {
         }
     }
 
-    const FunctionDeclData& parsedFunction = ast->GetFunction(function);
-    if (parsedFunction.body.Type() == ASTNodeType::BLOCK &&
-        parsedFunction.returnType == CoreType::VOID &&
-        (AnalyzeFunctionExits(ast, parsedFunction.body) & FunctionReturnsValue)) {
-        Error("Void function cannot return a value");
-    }
-    if (parsedFunction.body.Type() == ASTNodeType::BLOCK &&
-        parsedFunction.returnType != CoreType::VOID && parsedFunction.returnType != CoreType::INVALID &&
-        (AnalyzeFunctionExits(ast, parsedFunction.body) &
-         (FunctionFallsThrough | FunctionReturnsWithoutValue))) {
-        Error("Non-void function must return a value on every reachable path");
-    }
+    ValidateFunctionReturns(function);
     SymbolTable::ExitScope(&symbolTable);
 
     return function;

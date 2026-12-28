@@ -277,6 +277,12 @@ struct IRLowering {
   // Map variable name hash -> struct type hash (for struct variables)
   std::unordered_map<u32, u32> variableStructTypes;
 
+  // Plain enums use scalar registers. Retain their declared receiver types
+  // separately so their integer representation stays visible to the backends.
+  std::unordered_map<u16, const EnumData *> enumReceiverTypes;
+  void RecordEnumReceiver(u16 reg, u32 typeNameHash);
+  void RecordEnumField(u16 reg, u32 structHash, u32 fieldIndex);
+
   // Registers holding a struct-field array *value* (the dest of an
   // OP_STRUCT_EXTRACT of an array field, or a value derived from one via
   // element insertion). The registerTypes entry for such a register holds
@@ -558,6 +564,8 @@ struct IRLowering {
     u32 arrayLength = 0;      // > 0: an array field, which isn't loaded as a value
     u16 rootReg = 0xFFFF;
     u32 rootNameHash = 0;
+    u32 fieldOwnerHash = 0;
+    u32 fieldIndex = 0;
   };
   bool IsInPlaceStructVariable(u16 reg) const;
   // Resolves `expr` to a place without emitting anything when !emit, or
@@ -882,7 +890,14 @@ struct IRLowering {
 
   // Try to inline a function call, returns the result register or 0xFFFF if
   // inlining failed
-  u16 TryInlineFunction(NodeRef ref, const FunctionCallData &call, u16 *args, u32 argCount);
+  u16 TryInlineFunction(NodeRef ref, const FunctionCallData &call, u16 *args, u32 argCount,
+                        const EnumData *methodOwner = nullptr,
+                        u16 receiverReg = IR::InvalidOperand);
+  u16 InlineResolvedFunction(NodeRef ref, const FunctionCallData &call,
+                             u16 *args, u32 argCount, NodeRef funcRef,
+                             u32 foundModuleIndex, const CoreType *argHandleTypes,
+                             const EnumData *methodOwner = nullptr,
+                             u16 receiverReg = IR::InvalidOperand);
   // Calls inline into one another at most MAX_INLINE_DEPTH deep. Reports the
   // call that would go deeper, once, and returns an untyped placeholder.
   u16 ReportInlineDepthExceeded(NodeRef ref);
