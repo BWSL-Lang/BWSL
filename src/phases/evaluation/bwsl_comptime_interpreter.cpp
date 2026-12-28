@@ -3,6 +3,7 @@
 #include "bwsl_eval_soa.h"
 #include <climits>
 #include <cstring>
+#include <vector>
 
 namespace BWSL::Comptime {
 
@@ -22,6 +23,8 @@ struct ArrayBinding {
     NodeRef globalDecl{};
     bool compileOnly = false;
 };
+
+struct RuntimeScope;
 
 struct ComptimeState {
     CompilationContext* context;
@@ -45,6 +48,7 @@ struct ComptimeState {
     NodeRef currentPipeline;
     u32 functionDepth;
     u32 firstFunctionBinding;
+    RuntimeScope* runtimeScope;
     bool hasReturn;
     LiteralValue returnValue;
 };
@@ -124,6 +128,43 @@ struct BindingScope {
     ComptimeState* state;
     explicit BindingScope(ComptimeState* s) : state(s) { PushScope(state); }
     ~BindingScope() { PopScope(state); }
+};
+
+// A runtime branch may use its own eval locals during expansion. Writes to
+// enclosing bindings, however, must follow a compile-time control decision.
+// Still check ordinary untaken branches, undoing their temporary changes.
+enum class Execution { Selected, Unselected, Conditional, Repeated };
+
+struct RuntimeScope {
+    ComptimeState* state;
+    RuntimeScope* parent;
+    u32 firstLocal;
+    Execution execution;
+    struct Change { u32 slot; LiteralValue previous; };
+    std::vector<Change> changes;
+
+    RuntimeScope(ComptimeState* state, Execution execution)
+        : state(state), parent(state->runtimeScope), firstLocal(state->bindings.count),
+          execution(execution) {
+        if (execution != Execution::Selected) state->runtimeScope = this;
+    }
+    ~RuntimeScope() {
+        for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+            state->values[it->slot].value = it->previous;
+        state->runtimeScope = parent;
+    }
+    bool BeforeWrite(NodeRef node, u32 binding) {
+        if (binding >= firstLocal) return true;
+        if (execution == Execution::Unselected) {
+            u32 slot = state->bindings[binding].valueSlot;
+            changes.push_back({slot, state->values[slot].value});
+            return true;
+        }
+        Report(state, node, execution == Execution::Repeated
+            ? "Cannot update an outer eval variable in a runtime loop; use an eval loop"
+            : "An update to an eval variable requires a compile-time condition");
+        return false;
+    }
 };
 
 static bool LookupBindingIndex(const ComptimeState* state, u32 nameHash, u32* outIndex) {
@@ -532,7 +573,8 @@ struct EvalTarget {
         return length ? CompileTimeEvaluatorSoA::ReadLanes(value, lanes, length) : value;
     }
 
-    bool Store(ComptimeState* state, LiteralValue value) const {
+    bool Store(ComptimeState* state, NodeRef node, LiteralValue value) const {
+        if (state->runtimeScope && !state->runtimeScope->BeforeWrite(node, binding)) return false;
         const auto& dest = state->bindings[binding];
         auto& current = state->values[dest.valueSlot].value;
         if (length) return CompileTimeEvaluatorSoA::StoreLanes(&current, lanes, length, value);
@@ -633,7 +675,7 @@ static bool EvalUpdateHook(EvalStateSoA* eval, NodeRef expr, LiteralValue* resul
     one.intValue = 1;
     const auto op = increment ? BinaryOpType::ADD : BinaryOpType::SUBTRACT;
     if (!CompileTimeEvaluatorSoA::EvaluateBinaryValues(eval, op, previous, one, &updated) ||
-        !target.Store(state, updated)) return false;
+        !target.Store(state, expr, updated)) return false;
     *result = unary.op == UnaryOpType::POST_INCREMENT || unary.op == UnaryOpType::POST_DECREMENT
         ? previous : updated;
     return true;
@@ -970,18 +1012,24 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
         }
         case ASTNodeType::IF_STATEMENT:
         case ASTNodeType::EVAL_IF: {
-            const BlockData& src = state->ast->GetBlock(node);
-            std::vector<NodeRef> statements;
-            statements.reserve(src.statements.count);
-            for (u32 i = 0; i < src.statements.count; i++) {
-                statements.push_back(src.statements[i]);
-            }
+            const auto statements = state->ast->GetBlock(node).statements;
             NodeRef cloned = node.Type() == ASTNodeType::EVAL_IF
                 ? ASTFactory::MakeEvalIfStatement(state->ast, line, col)
                 : ASTFactory::MakeIfStatement(state->ast, line, col);
             state->ast->SetSelectionHint(cloned, state->ast->GetSelectionHint(node));
-            for (u32 i = 0; i < statements.size(); ++i) {
-                NodeRef child = CloneNode(state, statements[i], i != 0);
+            if (!statements.count) return cloned;
+            // Substitute any updates in the condition exactly once.
+            NodeRef condition = CloneNode(state, statements[0]);
+            if (condition.IsNull()) return NodeRef::Null();
+            state->ast->GetBlock(cloned).statements.Push(state->arena, condition);
+            bool truth = false;
+            LiteralValue value;
+            bool known = state->values.count && EvalExpression(state, condition, &value, false) &&
+                         LiteralToBool(value, &truth);
+            for (u32 i = 1; i < statements.count; ++i) {
+                RuntimeScope branch(state, !known ? Execution::Conditional :
+                    (i == 1) == truth ? Execution::Selected : Execution::Unselected);
+                NodeRef child = CloneNode(state, statements[i], true);
                 if (child.IsValid()) {
                     state->ast->GetBlock(cloned).statements.Push(state->arena, child);
                 }
@@ -1015,6 +1063,7 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
             if (src.init.Type() == ASTNodeType::VARIABLE_DECL) {
                 AddShadow(state, state->ast->GetVariableDecl(src.init).name.nameHash);
             }
+            RuntimeScope loop(state, Execution::Repeated);
             NodeRef condition = CloneNode(state, src.condition);
             NodeRef increment = CloneNode(state, src.increment);
             NodeRef body = CloneNode(state, src.body, true);
@@ -1028,6 +1077,7 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
             NodeRef step = CloneNode(state, src.step);
             BindingScope scope(state);
             ShadowIterator(state, src.iteratorVar);
+            RuntimeScope loop(state, Execution::Repeated);
             return ASTFactory::MakeForRange(state->ast, src.iteratorVar, start, end, step,
                                             CloneNode(state, src.body, true),
                                             src.inclusive, src.isEval, line, col);
@@ -1037,6 +1087,7 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
             NodeRef collection = CloneNode(state, src.collection);
             BindingScope scope(state);
             ShadowIterator(state, src.iteratorVar);
+            RuntimeScope loop(state, Execution::Repeated);
             return ASTFactory::MakeForCollection(state->ast, src.iteratorVar, collection,
                                                  CloneNode(state, src.body, true),
                                                  src.isEval, src.length, line, col);
@@ -1044,6 +1095,7 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
         case ASTNodeType::LOOP: {
             const auto src = state->ast->GetLoop(node);
             NodeRef count = CloneNode(state, src.count);
+            RuntimeScope loop(state, Execution::Repeated);
             NodeRef body = CloneNode(state, src.body, true);
             return ASTFactory::MakeLoop(state->ast, count, body, CloneNode(state, src.untilCondition),
                                         src.isEval, line, col);
@@ -1112,7 +1164,7 @@ static bool ExecuteAssignmentIfComptime(ComptimeState* state, NodeRef stmt) {
         Report(state, rhs, "Compile-time assignment value is not a compile-time value");
         return true;
     }
-    if (!target.Store(state, value)) {
+    if (!target.Store(state, stmt, value)) {
         Report(state, stmt, assign.target.Type() == ASTNodeType::MEMBER_ACCESS
             ? "Invalid compile-time swizzle assignment: the value must match the selected components"
             : "Type mismatch in compile-time assignment");

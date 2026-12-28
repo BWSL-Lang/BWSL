@@ -1,0 +1,5 @@
+{
+    "output_type": "int",
+    "output_size": 32,
+    "expected_values": [3, 8, 21, 15, 3, 8, 21, 16]
+}
