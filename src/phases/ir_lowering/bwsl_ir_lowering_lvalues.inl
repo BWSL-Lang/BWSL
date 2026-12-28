@@ -804,8 +804,15 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
   // Allocate register for the variable
   u16 varReg = AllocateRegister();
 
-  auto &local = BindVariable(nameHash, varReg);
-  local.isConst = varDecl.isConst;
+  // The initializer sees the enclosing scope, just as it does in the
+  // parser and AST reference index. Publish the binding only after its
+  // initializer has been lowered, including every element of a brace list.
+  auto declare = [&]() -> LocalBinding & {
+    auto &local = BindVariable(nameHash, varReg);
+    local.isConst = varDecl.isConst;
+    local.structHash = program.registerStructTypes[varReg];
+    return local;
+  };
 
   // Track type from the declaration first to avoid symbol-table collisions
   // for locals.
@@ -830,10 +837,12 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
       variableDepth[varReg] = controlDepth;
       SetRegisterType(varReg, CoreType::CUSTOM);
       if (varDecl.initializer.IsNull()) {
+        declare();
         unboundPointers.Push(pool, {varReg, expected});
         return;
       }
       const u16 init = LowerExpression(varDecl.initializer);
+      declare();
       BindLocalPointer(ref, expected, varReg, init, true);
       return;
     }
@@ -893,6 +902,7 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
     program.registerStorageInfo[varReg] =
         (sharedIndex << IR::IRProgram::STORAGE_BINDING_SHIFT) |
         IR::IRProgram::STORAGE_IS_PTR | IR::IRProgram::STORAGE_IS_SHARED;
+    declare();
     return;
   }
 
@@ -911,7 +921,6 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
     u32 structTypeHash = LookupOrRegisterStructType(lookupHash);
     if (structTypeHash != 0) {
       coreType = CoreType::CUSTOM;
-      local.structHash = structTypeHash;
       program.registerStructTypes[varReg] = structTypeHash;
     }
   }
@@ -980,9 +989,10 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
         u16 indexReg = EmitConstantUint(i);
         builder.EmitInstruction(OP_ARRAY_STORE, varReg, indexReg, elementRegs[i]);
       }
-      local.initialized = true;
+      declare().initialized = true;
     } else {
       u16 initReg = LowerExpression(varDecl.initializer);
+      auto &local = declare();
       if (!isArray && IsPointerArgument(varDecl.initializer, initReg)) {
         BindLocalPointer(ref, 0, varReg, initReg, true);
         return;
@@ -999,9 +1009,6 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
       // cases like loading from untyped storage buffers into typed variables.
       if (coreType == CoreType::CUSTOM && initReg < MAX_REGISTERS) {
         u32 varStructHash = local.structHash;
-        if (varStructHash == 0) {
-          varStructHash = program.registerStructTypes[varReg];
-        }
         if (varStructHash == 0 && program.registerStructTypes[initReg] != 0) {
           varStructHash = program.registerStructTypes[initReg];
           local.structHash = varStructHash;
@@ -1072,14 +1079,15 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
       }
       local.initialized = true;
     }
-  } else if (!isArray && coreType == CoreType::CUSTOM) {
+    return;
+  }
+
+  auto &local = declare();
+  if (!isArray && coreType == CoreType::CUSTOM) {
     // For single struct types without initializer, emit a zero/undef struct
     // value. Note: struct arrays are handled differently - they are
     // pointer-based and individual elements are stored via ARRAY_STORE.
     u32 structTypeHash = local.structHash;
-    if (structTypeHash == 0 && varReg < MAX_REGISTERS) {
-      structTypeHash = program.registerStructTypes[varReg];
-    }
     if (structTypeHash != 0) {
       u16 zeroStruct = EmitZeroStruct(structTypeHash);
       builder.EmitInstruction(OP_STORE_REG, varReg, zeroStruct);
@@ -1109,7 +1117,8 @@ inline u16 IRLowering::LowerModuleArrayConstant(const VariableData &data,
     return 0;
   }
   LowerVariableDecl(data.constDecl, bindingNameHash, &data);
-  return localBindings.at(bindingNameHash).reg;
+  if (const auto *binding = FindBinding(bindingNameHash)) return binding->reg;
+  return IR::UnusedOperand;
 }
 
 inline void IRLowering::LowerAssignment(NodeRef ref) {

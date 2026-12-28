@@ -1,0 +1,28 @@
+pipeline ScopedInitializers {
+    struct Box { int value; };
+    resources { output: buffer<int> }
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int x = 5;
+            int[2] table = {3, 4};
+            Box point = Box(6);
+            int^ ptr = ^x;
+            int sum = 0;
+            if (i == 1u) {
+                int x = x + 3;
+                int[2] table = {table[1], table[0] + x};
+                float2 point = float2(float(point.value), 7.0);
+                int^ ptr = ptr;
+                ptr^ += 2;
+                sum = x + table[0] + table[1] + int(point.x);
+            }
+            uint base = i * 4u;
+            resources.output[base] = sum;
+            resources.output[base + 1u] = x;
+            resources.output[base + 2u] = table[i];
+            resources.output[base + 3u] = point.value;
+        }
+    }
+}

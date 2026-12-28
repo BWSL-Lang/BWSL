@@ -540,7 +540,6 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
   program.structureInfo[branchIdx] =
       IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, loopEnd);
   program.continueInfo[branchIdx] = continueTarget;
-
 }
 
 inline void IRLowering::LowerLoop(NodeRef ref) {

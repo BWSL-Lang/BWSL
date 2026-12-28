@@ -2397,7 +2397,6 @@ inline u16 IRLowering::InlineResolvedFunction(
 
         if (structHash != 0) {
           program.registerStructTypes[paramReg] = structHash;
-          // (e.g., mat.albedo)
           binding.structHash = structHash;
         }
       }
