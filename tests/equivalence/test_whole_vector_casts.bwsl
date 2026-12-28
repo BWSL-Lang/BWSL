@@ -1,0 +1,16 @@
+pipeline WholeVectorCasts {
+    resources { output: buffer<float4> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            float4 a = float4(-3.75, -1.5, 2.75, 4.25) + float(i);
+            int4 truncated = int4(a);
+            uint4 bits = uint4(truncated);
+            resources.output[i] = float4(int4(bits));
+            resources.output[i + 2u] = float4(truncated.yx, uint2(a.wz));
+            resources.output[i + 4u] = float4(int2(bits.xy), 8.0, float(i));
+        }
+    }
+}

@@ -2517,211 +2517,102 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       inputIds[inputCount++] = op_id;
     }
 
-    // OpCompositeConstruct can take mixed vectors and scalars
-    // Handle scalar broadcast: float3(x) -> OpCompositeConstruct %v3float %x %x
-    // %x
-    const u32 requiredComponents = CoreTypeScalarComponentCount(resultType);
-    if (inputCount == 0) {
-      // No operands provided: emit a zero vector to ensure a defined ID
-      CoreType desiredScalarType = GetScalarComponentType(resultType);
-      u32 zeroId = 0;
-      if (desiredScalarType == CoreType::FLOAT) {
-        zeroId = GetFloatConstantId(0.0f);
-      } else if (desiredScalarType == CoreType::INT) {
-        zeroId = GetIntConstantId(0, false);
-      } else if (desiredScalarType == CoreType::UINT) {
-        zeroId = GetIntConstantId(0, true);
-      } else if (desiredScalarType == CoreType::BOOL) {
-        zeroId = GetBoolConstantId(false);
-      }
+    const u32 width = CoreTypeScalarComponentCount(resultType);
+    const CoreType component = GetScalarComponentType(resultType);
 
-      u32 wordCount = 3 + requiredComponents;
-      if (currentFunctionSize + wordCount > currentFunctionCapacity) {
-        GrowCurrentFunction();
-      }
-      currentFunction[currentFunctionSize++] =
-          (wordCount << 16) | spv::OpCompositeConstruct;
-      currentFunction[currentFunctionSize++] = result_type_id;
-      currentFunction[currentFunctionSize++] = dest;
-      for (u32 c = 0; c < requiredComponents; c++) {
-        currentFunction[currentFunctionSize++] = zeroId;
-      }
+    // Keep literal vectors in the module's constants so array initializers
+    // can use them directly (TranslateArrayStoreSequence).
+    bool allConstant = width > 1 && (inputCount == 1 || inputCount == width);
+    for (u32 c = 0; allConstant && c < inputCount; ++c) {
+      allConstant = IR::IsConstant(inputRegs[c]) && GetOperandType(inputRegs[c]) == component;
+    }
+    if (allConstant) {
+      u32 ops[6] = {result_type_id, dest};
+      for (u32 c = 0; c < width; ++c) ops[2 + c] = inputIds[inputCount == 1 ? 0 : c];
+      EmitToSection(&typesConstants, spv::OpConstantComposite, ops, 2 + width);
+      if (dest_reg < idCapacity) constantComposites[dest_reg] = true;
       break;
     }
 
-    if (inputCount > 0) {
-      CoreType desiredScalarType = GetScalarComponentType(resultType);
+    auto scalarConstant = [&](bool one) -> u32 {
+      if (component == CoreType::BOOL) return GetBoolConstantId(one);
+      if (component == CoreType::FLOAT) return GetFloatConstantId(one ? 1.0f : 0.0f);
+      return GetIntConstantId(one, component == CoreType::UINT);
+    };
 
-      // A vector of scalar constants is a module-scope constant. That keeps
-      // it usable in a constant array initializer (see
-      // TranslateArrayStoreSequence) instead of being rebuilt in the body.
-      bool allConstant = requiredComponents > 1 &&
-                         (inputCount == 1 || inputCount == requiredComponents);
-      for (u32 c = 0; allConstant && c < inputCount; c++) {
-        allConstant = IR::IsConstant(inputRegs[c]) &&
-                      GetOperandType(inputRegs[c]) == desiredScalarType;
+    // Numeric conversions and bitcasts work on entire vectors. Use the
+    // final destination for a whole-value cast and temporaries only for
+    // constituents that need conversion before assembly.
+    auto convert = [&](u32 value, CoreType from, u32 lanes, u32 target = 0) -> u32 {
+      if (from == component && !target) return value;
+      if (!target) target = AllocateId();
+      const u32 type = GetTypeId(GetVectorType(component, lanes));
+      spv::Op op;
+      if (from == component) {
+        op = spv::OpCopyObject;
+      } else if (from == CoreType::BOOL) {
+        // Lowering normally converts masks before construction. A remaining
+        // scalar bool is a numeric zero or one.
+        const u32 zero = scalarConstant(false);
+        const u32 one = scalarConstant(true);
+        Emit(spv::OpSelect, type, target, value, one, zero);
+        return target;
+      } else if (component == CoreType::FLOAT) {
+        op = from == CoreType::UINT ? spv::OpConvertUToF : spv::OpConvertSToF;
+      } else if (from == CoreType::FLOAT) {
+        op = component == CoreType::UINT ? spv::OpConvertFToU : spv::OpConvertFToS;
+      } else {
+        op = spv::OpBitcast;
       }
-      if (allConstant) {
-        u32 ops[6] = {result_type_id, dest};
-        for (u32 c = 0; c < requiredComponents; c++) {
-          ops[2 + c] = inputIds[inputCount == 1 ? 0 : c];
-        }
-        EmitToSection(&typesConstants, spv::OpConstantComposite, ops,
-                      2 + requiredComponents);
-        if (dest_reg < idCapacity) constantComposites[dest_reg] = true;
+      Emit(op, type, target, value);
+      return target;
+    };
+
+    if (inputCount == 1) {
+      const CoreType source = GetOperandType(inputRegs[0]);
+      const CoreType from = CoreTypeScalarType(source);
+      if (width == CoreTypeScalarComponentCount(source) && from != CoreType::INVALID &&
+          (width == 1 || from != CoreType::BOOL || component == CoreType::BOOL)) {
+        convert(inputIds[0], from, width, dest);
         break;
-      }
-
-      auto convertScalar = [&](u32 value_id, CoreType srcType) -> u32 {
-        if (srcType == desiredScalarType)
-          return value_id;
-        u32 dest_type_id = GetTypeId(desiredScalarType);
-        u32 converted = AllocateId();
-
-        if (srcType == CoreType::BOOL) {
-          u32 zero_id = 0;
-          u32 one_id = 0;
-          if (desiredScalarType == CoreType::FLOAT) {
-            zero_id = GetFloatConstantId(0.0f);
-            one_id = GetFloatConstantId(1.0f);
-          } else if (desiredScalarType == CoreType::INT) {
-            zero_id = GetIntConstantId(0, false);
-            one_id = GetIntConstantId(1, false);
-          } else if (desiredScalarType == CoreType::UINT) {
-            zero_id = GetIntConstantId(0, true);
-            one_id = GetIntConstantId(1, true);
-          }
-          Emit(spv::OpSelect, dest_type_id, converted, value_id, one_id,
-               zero_id);
-          return converted;
-        }
-
-        if (srcType == CoreType::INT && desiredScalarType == CoreType::FLOAT) {
-          Emit(spv::OpConvertSToF, dest_type_id, converted, value_id);
-          return converted;
-        }
-        if (srcType == CoreType::UINT && desiredScalarType == CoreType::FLOAT) {
-          Emit(spv::OpConvertUToF, dest_type_id, converted, value_id);
-          return converted;
-        }
-        if (srcType == CoreType::FLOAT && desiredScalarType == CoreType::INT) {
-          Emit(spv::OpConvertFToS, dest_type_id, converted, value_id);
-          return converted;
-        }
-        if (srcType == CoreType::FLOAT && desiredScalarType == CoreType::UINT) {
-          Emit(spv::OpConvertFToU, dest_type_id, converted, value_id);
-          return converted;
-        }
-        if (srcType == CoreType::INT && desiredScalarType == CoreType::UINT) {
-          Emit(spv::OpBitcast, dest_type_id, converted, value_id);
-          return converted;
-        }
-        if (srcType == CoreType::UINT && desiredScalarType == CoreType::INT) {
-          Emit(spv::OpBitcast, dest_type_id, converted, value_id);
-          return converted;
-        }
-
-        Emit(spv::OpBitcast, dest_type_id, converted, value_id);
-        return converted;
-      };
-
-      // If result is scalar (requiredComponents == 1), just copy the value
-      // OpCompositeConstruct requires at least 2 constituents
-      if (requiredComponents == 1 && inputCount == 1) {
-        // Just assign the scalar directly via OpCopyObject
-        Emit(spv::OpCopyObject, result_type_id, dest, inputIds[0]);
-        break;
-      }
-
-      // Check input types and decompose vectors into scalars
-      // This handles float3(uv, 2.0) where uv is float2
-      // We only extract enough components to satisfy requiredComponents
-      u32 scalarIds[8]; // Enough for 2 * vec4 = 8 components max
-      u32 scalarCount = 0;
-
-      for (u32 c = 0; c < inputCount && scalarCount < requiredComponents; c++) {
-        u16 op_reg = inputRegs[c];
-        if (op_reg == 0xFFFF)
-          continue;
-
-        const CoreType opType = GetOperandType(op_reg);
-        const u32 opComponents = CoreTypeScalarComponentCount(opType);
-        CoreType opScalarType = GetScalarComponentType(opType);
-        // If type is CUSTOM or unknown, use it as-is without conversion
-        // (CUSTOM types shouldn't be components of vectors)
-        if (opType == CoreType::CUSTOM || opType == CoreType::ENUM ||
-            opType == CoreType::INVALID || opType == CoreType::VOID) {
-          scalarIds[scalarCount++] = inputIds[c];
-          continue;
-        }
-        if (opComponents == 1) {
-          // Scalar - use directly
-          scalarIds[scalarCount++] = convertScalar(inputIds[c], opScalarType);
-        } else {
-          // Vector - extract each component (but only as many as we still need)
-          u32 componentsToExtract =
-              (opComponents < (requiredComponents - scalarCount))
-                  ? opComponents
-                  : (requiredComponents - scalarCount);
-          u32 op_scalar_type_id = GetTypeId(opScalarType);
-          for (u32 comp = 0; comp < componentsToExtract; comp++) {
-            u32 extracted = AllocateId();
-            // OpCompositeExtract: result_type result_id composite index...
-            if (currentFunctionSize + 5 > currentFunctionCapacity) {
-              GrowCurrentFunction();
-            }
-            currentFunction[currentFunctionSize++] =
-                (5 << 16) | spv::OpCompositeExtract;
-            currentFunction[currentFunctionSize++] = op_scalar_type_id;
-            currentFunction[currentFunctionSize++] = extracted;
-            currentFunction[currentFunctionSize++] = inputIds[c];
-            currentFunction[currentFunctionSize++] = comp;
-            scalarIds[scalarCount++] = convertScalar(extracted, opScalarType);
-          }
-        }
-      }
-
-      // If we have fewer scalars than required components, broadcast/splat
-      // This handles float3(0.0) -> OpCompositeConstruct %v3float %0 %0 %0
-      u32 actualCount = scalarCount;
-      if (scalarCount == 1 && requiredComponents > 1) {
-        // Scalar broadcast - replicate the single input
-        u32 scalarId = scalarIds[0];
-        for (u32 c = 1; c < requiredComponents; c++) {
-          scalarIds[c] = scalarId;
-        }
-        actualCount = requiredComponents;
-      }
-
-      if (actualCount < requiredComponents) {
-        u32 zeroId = 0;
-        if (desiredScalarType == CoreType::FLOAT) {
-          zeroId = GetFloatConstantId(0.0f);
-        } else if (desiredScalarType == CoreType::INT) {
-          zeroId = GetIntConstantId(0, false);
-        } else if (desiredScalarType == CoreType::UINT) {
-          zeroId = GetIntConstantId(0, true);
-        } else if (desiredScalarType == CoreType::BOOL) {
-          zeroId = GetBoolConstantId(false);
-        }
-
-        while (actualCount < requiredComponents) {
-          scalarIds[actualCount++] = zeroId;
-        }
-      }
-
-      u32 wordCount = 3 + actualCount;
-      if (currentFunctionSize + wordCount > currentFunctionCapacity) {
-        GrowCurrentFunction();
-      }
-      currentFunction[currentFunctionSize++] =
-          (wordCount << 16) | spv::OpCompositeConstruct;
-      currentFunction[currentFunctionSize++] = result_type_id;
-      currentFunction[currentFunctionSize++] = dest;
-      for (u32 c = 0; c < actualCount; c++) {
-        currentFunction[currentFunctionSize++] = scalarIds[c];
       }
     }
+
+    // OpCompositeConstruct accepts a mixture of vectors and scalars.
+    // Count constituent IDs separately from the lanes they contribute.
+    u32 parts[4];
+    u32 count = 0, filled = 0;
+    for (u32 c = 0; c < inputCount && filled < width; ++c) {
+      const CoreType type = GetOperandType(inputRegs[c]);
+      const u32 lanes = CoreTypeScalarComponentCount(type);
+      const CoreType from = CoreTypeScalarType(type);
+      if (from == CoreType::INVALID) {
+        parts[count++] = inputIds[c];
+        ++filled;
+      } else if (lanes > width - filled ||
+                 (lanes > 1 && from == CoreType::BOOL && component != CoreType::BOOL)) {
+        // Only a prefix of this operand fits, or it requires scalar selects.
+        for (u32 i = 0; i < lanes && filled < width; ++i, ++filled) {
+          const u32 lane = AllocateId();
+          Emit(spv::OpCompositeExtract, GetTypeId(from), lane, inputIds[c], i);
+          parts[count++] = convert(lane, from, 1);
+        }
+      } else {
+        parts[count++] = convert(inputIds[c], from, lanes);
+        filled += lanes;
+      }
+    }
+    if (filled < width) {
+      const u32 pad = filled == 1 ? parts[0] : scalarConstant(false);
+      for (; filled < width; ++filled) parts[count++] = pad;
+    }
+
+    const u32 wordCount = 3 + count;
+    if (currentFunctionSize + wordCount > currentFunctionCapacity) GrowCurrentFunction();
+    currentFunction[currentFunctionSize++] = (wordCount << 16) | spv::OpCompositeConstruct;
+    currentFunction[currentFunctionSize++] = result_type_id;
+    currentFunction[currentFunctionSize++] = dest;
+    for (u32 c = 0; c < count; ++c) currentFunction[currentFunctionSize++] = parts[c];
     break;
   }
 

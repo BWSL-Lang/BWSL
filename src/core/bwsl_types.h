@@ -304,6 +304,21 @@ inline CoreType CoreTypeScalarType(CoreType type) {
     }
 }
 
+// A single component keeps its scalar type. Vector families are stored
+// in increasing order of width in CoreType.
+inline CoreType GetVectorType(CoreType scalar, u32 width) {
+    if (width < 2 || width > 4) return scalar;
+    CoreType pair;
+    switch (scalar) {
+        case CoreType::BOOL:  pair = CoreType::BOOL2; break;
+        case CoreType::INT:   pair = CoreType::INT2; break;
+        case CoreType::UINT:  pair = CoreType::UINT2; break;
+        case CoreType::FLOAT: pair = CoreType::FLOAT2; break;
+        default: return scalar;
+    }
+    return static_cast<CoreType>(static_cast<u32>(pair) + width - 2);
+}
+
 // A single user location carries one 32-bit numeric scalar or vector.
 // Both implicit varyings and explicitly declared color outputs use it.
 inline bool IsStageLocationType(CoreType type) {
