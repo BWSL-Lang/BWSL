@@ -1,0 +1,21 @@
+pipeline IntegerWrap {
+    resources { output: buffer<uint> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            uint2 v = uint2(2u, 3u);
+            uint2 neg = -v;
+            resources.output[0] = neg.x;
+            resources.output[1] = neg.y;
+            resources.output[2] = -v.y;
+            uint large = 4000000000u;
+            resources.output[3] = large + large;
+            resources.output[4] = v.x - v.y;
+            resources.output[5] = 123456789u * 77u;
+            resources.output[6] = 0x80000000u << 1u;
+            int n = 2147483647;
+            resources.output[7] = uint(n + 3);
+        }
+    }
+}

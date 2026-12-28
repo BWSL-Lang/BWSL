@@ -7,6 +7,7 @@ on:
       - 'src/**'
       - 'tests/equivalence/**'
       - 'tests/equivalence_common.py'
+      - 'tests/raster_reference.py'
       - 'tests/wgsl/**'
       - 'tests/wgsl_benchmarks/**'
       - 'tests/wgsl_render/**'
@@ -30,6 +31,7 @@ on:
       - 'src/**'
       - 'tests/equivalence/**'
       - 'tests/equivalence_common.py'
+      - 'tests/raster_reference.py'
       - 'tests/wgsl/**'
       - 'tests/wgsl_benchmarks/**'
       - 'tests/wgsl_render/**'
@@ -99,6 +101,11 @@ jobs:
       # Lavapipe, Mesa's CPU Vulkan driver, runs the WGSL output on wgpu.
       - name: Run WGSL compute and raster equivalence on Lavapipe
         run: python3 tests/wgsl_equivalence_tests.py --require-gpu
+
+      - name: Check WGSL integer wraparound without constant folding
+        run: >-
+          python3 tests/wgsl_equivalence_tests.py --require-gpu --optimizations off
+          test_integer_wrap test_constant_propagation test_eval_vector_updates
 
       - name: Check in-process and CLI equivalence and record samples
         run: |

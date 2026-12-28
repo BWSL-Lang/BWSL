@@ -143,6 +143,8 @@ def run_test(source: Path, args: argparse.Namespace) -> tuple[str, str, list[str
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
     compile_args = [args.compiler, source, "-modules", ROOT / "modules", *config.get("bwslc_args", [])]
+    if args.optimizations is not None:
+        compile_args.extend(["--optimizations", args.optimizations])
     options = ["-bindings"] if raster else []
     wgsl = command([*compile_args, "-wgsl", *options, "-o", directory / "wgsl"])
     if wgsl.returncode != 0:
@@ -220,6 +222,7 @@ def main() -> int:
     parser.add_argument("--oracle", type=Path, default=ROOT / "build/wgsl-oracle/release" / executable)
     parser.add_argument("--output", type=Path, default=ROOT / "build/wgsl-equivalence")
     parser.add_argument("--require-gpu", action="store_true")
+    parser.add_argument("--optimizations", help="override the compiler optimization policy")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("tests", nargs="*", help="test names to run (default: all)")
     args = parser.parse_args()

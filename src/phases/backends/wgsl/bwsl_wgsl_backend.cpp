@@ -1235,6 +1235,19 @@ void WGSLBuilder::CountUse(u16 operand, u32 count) {
     }
 }
 
+// WGSL rejects certain overflows in constant expressions. BWSL integer
+// arithmetic wraps at runtime. Copy elimination and expression inlining can
+// expose all-constant operands even when constant propagation is disabled.
+bool WGSLBuilder::NeedsRuntimeIntegerOperand(u32 instruction) const {
+    const u16 opcode = ir->opcodes[instruction];
+    if (opcode != IR::OP_IADD && opcode != IR::OP_ISUB && opcode != IR::OP_IMUL &&
+        opcode != IR::OP_INEG && opcode != IR::OP_SHL) {
+        return false;
+    }
+    return IsConstantExpression(ir->GetOperand(instruction, 0), true) &&
+           (opcode == IR::OP_INEG || IsConstantExpression(ir->GetOperand(instruction, 1), true));
+}
+
 void WGSLBuilder::PlanExpressions() {
     for (u32 value = 0; value < values.count; ++value) {
         values.useCounts[value] = 0;
@@ -1315,7 +1328,7 @@ void WGSLBuilder::PlanExpressions() {
             opcode == IR::OP_VEC_INSERT_DYNAMIC || opcode == IR::OP_LOCAL_LOAD ||
             opcode == IR::OP_STRUCT_INSERT || opcode == IR::OP_STRUCT_ARRAY_INSERT ||
             (opcode >= IR::OP_ATOMIC_ADD && opcode <= IR::OP_ATOMIC_CMP_XCHG) ||
-            WaveOperation(opcode) != nullptr ||
+            WaveOperation(opcode) != nullptr || NeedsRuntimeIntegerOperand(instruction) ||
             (opcode == IR::OP_SELECT && IsAggregate(static_cast<CoreType>(values.types[value]),
                                                      values.arrayLengths[value]))) {
             continue;
@@ -2117,7 +2130,7 @@ bool WGSLBuilder::WriteStorageAddress(TextWriter& writer, u32 valueId) {
     return true;
 }
 
-bool WGSLBuilder::WriteExpression(TextWriter& writer, u32 instruction, u32 valueId) {
+bool WGSLBuilder::WriteExpression(TextWriter& writer, u32 instruction, u32 valueId, bool runtimeLeft) {
     u16 opcode = ir->opcodes[instruction];
     u16 first = ir->GetOperand(instruction, 0);
     u16 second = ir->GetOperand(instruction, 1);
@@ -2158,7 +2171,10 @@ bool WGSLBuilder::WriteExpression(TextWriter& writer, u32 instruction, u32 value
             writer.Text("(");
         }
         writer.Text("(");
-        if (!WriteConvertedOperand(writer, first, shiftType)) {
+        if (runtimeLeft) {
+            writer.Text("bwsl_lhs_");
+            writer.Number(valueId);
+        } else if (!WriteConvertedOperand(writer, first, shiftType)) {
             return false;
         }
         writer.Text(" ");
@@ -2344,7 +2360,10 @@ bool WGSLBuilder::WriteExpression(TextWriter& writer, u32 instruction, u32 value
             } else {
                 writer.Text(opcode == IR::OP_NOT ? (Scalar(type) == CoreType::BOOL ? "!" : "~") : "-");
             }
-            if (!WriteOperand(writer, first)) {
+            if (runtimeLeft) {
+                writer.Text("bwsl_lhs_");
+                writer.Number(valueId);
+            } else if (!WriteOperand(writer, first)) {
                 return false;
             }
             writer.Text(")");
@@ -2699,6 +2718,18 @@ bool WGSLBuilder::WriteInstruction(TextWriter& writer, u32 instruction) {
     if (values.inlineDepths[valueId] != 0) {
         return true;
     }
+    const bool runtimeLeft = NeedsRuntimeIntegerOperand(instruction);
+    if (runtimeLeft) {
+        // A let is a runtime value in WGSL, even with a literal initializer.
+        writer.Indent();
+        writer.Text("let bwsl_lhs_");
+        writer.Number(valueId);
+        writer.Text(" = ");
+        if (!WriteConvertedOperand(writer, first, static_cast<CoreType>(values.types[valueId]))) {
+            return false;
+        }
+        writer.Text(";\n");
+    }
     bool insertion = opcode == IR::OP_VEC_INSERT || opcode == IR::OP_VEC_INSERT_DYNAMIC;
     writer.Indent();
     if (!values.functionScope[valueId]) {
@@ -2725,7 +2756,7 @@ bool WGSLBuilder::WriteInstruction(TextWriter& writer, u32 instruction) {
         if (!WriteOperand(writer, opcode == IR::OP_VEC_INSERT ? third : second)) {
             return false;
         }
-    } else if (!WriteExpression(writer, instruction, valueId)) {
+    } else if (!WriteExpression(writer, instruction, valueId, runtimeLeft)) {
         return false;
     }
     writer.Text(";\n");

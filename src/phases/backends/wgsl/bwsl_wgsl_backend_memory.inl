@@ -637,9 +637,10 @@ u32 WGSLBuilder::ArrayFillLength(u32 first, u32 end) const {
     return ir->localArrayRegisters[array] == base ? count : 0;
 }
 
-// True if the operand is written as constants only, so it can move to the
-// top of the function.
-bool WGSLBuilder::IsConstantExpression(u16 operand) const {
+// Constant array fills can hoist only literals and vector constructors.
+// Integer emission also needs to recognize operations inlined on those
+// literals, such as a swizzle of a constant vector.
+bool WGSLBuilder::IsConstantExpression(u16 operand, bool includeOperations) const {
     if (IR::IsConstant(operand)) {
         return true;
     }
@@ -650,12 +651,12 @@ bool WGSLBuilder::IsConstantExpression(u16 operand) const {
     const u32 value = registerToValue[operand];
     const u32 producer = values.producerInstructions[value];
     if (producer == InvalidId || values.inlineDepths[value] == 0 ||
-        ir->opcodes[producer] != IR::OP_VEC_CONSTRUCT) {
+        (!includeOperations && ir->opcodes[producer] != IR::OP_VEC_CONSTRUCT)) {
         return false;
     }
     const u32 mask = OperandMask(producer);
     for (u32 argument = 0; argument < 4; ++argument) {
-        if ((mask & (1u << argument)) != 0 && !IsConstantExpression(ir->GetOperand(producer, argument))) {
+        if ((mask & (1u << argument)) != 0 && !IsConstantExpression(ir->GetOperand(producer, argument), includeOperations)) {
             return false;
         }
     }
