@@ -93,10 +93,11 @@ inline bool IRLowering::CheckArrayArguments(const FunctionCallData &call,
                                             const FunctionDeclData &fn,
                                             const u16 *args, u32 argCount) {
   for (u32 i = 0; i < argCount && i < fn.parameters.count; ++i) {
+    const auto *dims = i < fn.parameterArraySizes.count ? &fn.parameterArraySizes[i] : nullptr;
+    if ((!dims || !dims->count) && !IsArrayValue(args[i])) continue;
     NodeRef arg = i < call.arguments.count ? call.arguments[i] : NodeRef::Null();
     if (IsPointerParameter(fn, i) ||
         GetResourceHandleType(arg, args[i]) != CoreType::INVALID) continue;
-    const auto *dims = i < fn.parameterArraySizes.count ? &fn.parameterArraySizes[i] : nullptr;
     StructArrayValueInfo array;
     const bool isArray = GetArrayValue(args[i], &array);
     if (dims && dims->count) {
@@ -104,8 +105,6 @@ inline bool IRLowering::CheckArrayArguments(const FunctionCallData &call,
       const auto type = ResolveCoreTypeFromHash(fn.parameters[i].second.nameHash, &hash);
       for (u32 j = 0; j < dims->count; ++j) length *= (*dims)[j];
       if (isArray && ArrayMatches(args[i], array, type, hash, length, dims)) continue;
-    } else if (!isArray) {
-      continue;
     }
     ReportErrorAt(arg, "Error: argument must match the parameter's array dimensions and element type\n");
     return false;
@@ -116,10 +115,14 @@ inline bool IRLowering::CheckArrayArguments(const FunctionCallData &call,
 inline void IRLowering::StoreArrayValue(NodeRef target, u16 dest, u16 source,
                                         const LocalPlace *field) {
   StructArrayValueInfo array;
-  const u32 index = IR::LocalArrayIndex(&program, dest);
-  const u32 length = field ? field->arrayLength : program.localArraySizes[index];
-  const auto type = field ? field->type : static_cast<CoreType>(program.localArrayTypes[index]);
-  const u32 hash = field ? field->structHash : program.localArrayStructTypes[index];
+  StructArrayValueInfo local{};
+  if (!field && !GetArrayValue(dest, &local)) {
+    ReportErrorAt(target, "Error: expected a fixed-size local array destination\n");
+    return;
+  }
+  const u32 length = field ? field->arrayLength : local.length;
+  const auto type = field ? field->type : local.elemType;
+  const u32 hash = field ? field->structHash : local.elemStructHash;
   if (!GetArrayValue(source, &array) ||
       !ArrayMatches(source, array, type, hash, length, field ? nullptr : ArrayDimensions(dest))) {
     ReportErrorAt(target, "Error: array assignment requires matching dimensions and element type\n");
@@ -397,10 +400,15 @@ inline bool IRLowering::ReportPointerArgumentMismatch(
   return true;
 }
 
-inline bool IRLowering::ReportPointerArgumentToBuiltin(
-    const FunctionCallData &call, const u16 *args, u32 argCount) {
+inline bool IRLowering::ReportInvalidBuiltinArgument(
+    const FunctionCallData &call, const u16 *args, u32 argCount, bool allowArray) {
   for (u32 i = 0; i < argCount; i++) {
     NodeRef argument = i < call.arguments.count ? call.arguments[i] : NodeRef::Null();
+    if (!allowArray && IsArrayValue(args[i]) &&
+        GetResourceHandleType(argument, args[i]) == CoreType::INVALID) {
+      ReportErrorAt(argument, "Error: cannot pass a whole array to a built-in function or type constructor\n");
+      return true;
+    }
     if (!IsPointerArgument(argument, args[i])) continue;
     std::string name = call.name.isHashOnly()
                            ? ReverseLookup::GetString(call.name.nameHash)
@@ -1089,7 +1097,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
   }
 
   if (call.flags & FunctionCallFlags::IS_INTRINSIC) {
-    if (ReportPointerArgumentToBuiltin(call, args, argCount)) {
+    if (ReportInvalidBuiltinArgument(call, args, argCount)) {
       SetRegisterType(dest, CoreType::INVALID);
       return dest;
     }
@@ -1580,7 +1588,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         return dest;
       }
 
-      if (ReportPointerArgumentToBuiltin(call, args, argCount)) {
+      if (ReportInvalidBuiltinArgument(call, args, argCount)) {
         SetRegisterType(dest, CoreType::INVALID);
         return dest;
       }
@@ -1945,7 +1953,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         if (resolved == CoreType::CUSTOM && customHash != 0) {
           u32 structTypeHash = LookupOrRegisterStructType(customHash);
           if (structTypeHash != 0 &&
-              ReportPointerArgumentToBuiltin(call, args, argCount)) {
+              ReportInvalidBuiltinArgument(call, args, argCount, true)) {
             SetRegisterType(dest, CoreType::INVALID);
             return dest;
           }

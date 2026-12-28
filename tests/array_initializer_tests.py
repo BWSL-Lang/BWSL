@@ -408,6 +408,8 @@ def run_array_initializer_tests(compiler: Path) -> tuple[int, int]:
             assign = "array assignment requires matching dimensions and element type"
             scalar = "cannot assign a whole array to a non-array value"
             argument = "argument must match the parameter's array dimensions and element type"
+            operand = "expected a single value, got a whole array"
+            builtin = "cannot pass a whole array to a built-in function or type constructor"
             cases = [
                 ("float[2] y = {1, 2, 3};", "too many elements in array initializer"),
                 ("float[2] y = 1.0;", assign),
@@ -425,6 +427,13 @@ def run_array_initializer_tests(compiler: Path) -> tuple[int, int]:
                 ("float[3] y; float z = readFirst(y);", argument),
                 ("float[3][2] y; float z = readGrid(y);", argument),
                 ("float z = readValue(x);", argument),
+                ("float y = x + 1.0;", operand),
+                ("float y = -x;", operand),
+                ("float y = x ? 1.0 : 2.0;", operand),
+                ("Box b = Box(x); float y = 2.0 + b.values;", operand),
+                ("int[2] indices = {0, 1}; float y = x[indices];", operand),
+                ("float y = abs(x);", builtin),
+                ("float2 y = float2(1.0, x);", builtin),
             ]
             for body, message in cases:
                 with self.subTest(body=body):
