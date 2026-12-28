@@ -1,0 +1,46 @@
+pipeline GenericControlFlow {
+    constraint Num = float | int | uint;
+    resources { output: buffer<float> }
+
+    accumulate :: (Num x) -> Num {
+        Num n = x;
+        loop (5) { n += x; } until (n == x + x);
+
+        int[3] counts = {1, 2, 3};
+        for (limit in counts) {
+            for (i in 0..limit) {
+                Num term = x;
+                n += term;
+            }
+        }
+        for (int j = 0; j < 5; ++j) {
+            skip if (j == 1);
+            break if (j == 4);
+            n += x;
+        }
+        int k = 0;
+        while (k < 2) { ++k; n += x; }
+        for (i in 1..=5 by 2) { n += x; }
+
+        switch (2) {
+            case 2:
+                n += x;
+                break;
+                n += x;
+            default: n += x;
+        }
+        // (2 + 6 + 3 + 2 + 3 + 1 + 1) * x
+        loop (3) { return n + x; }
+        return n;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            resources.output[i] = accumulate(float(i) + 0.5);
+            resources.output[i + 4u] = float(accumulate(int(i) - 2));
+            resources.output[i + 8u] = float(accumulate(i + 1u));
+        }
+    }
+}
