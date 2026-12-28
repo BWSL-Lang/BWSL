@@ -316,7 +316,8 @@ private:
     bool WriteOperand(TextWriter& writer, u16 operand);
     bool WriteConvertedOperand(TextWriter& writer, u16 operand, CoreType target);
     bool WriteStorageAddress(TextWriter& writer, u32 valueId);
-    bool WriteExpression(TextWriter& writer, u32 instruction, u32 valueId);
+    bool NeedsRuntimeIntegerOperand(u32 instruction) const;
+    bool WriteExpression(TextWriter& writer, u32 instruction, u32 valueId, bool runtimeLeft = false);
     bool OperandType(u16 operand, CoreType& type);
     bool ValueId(u16 reg, u32& valueId);
     bool NumericOperand(u16 operand, CoreType& type);
@@ -340,7 +341,7 @@ private:
     bool WriteStructExpression(TextWriter& writer, u32 instruction, u32 valueId, bool& handled);
     bool IsMutable(u16 operand) const;
     u32 ArrayFillLength(u32 first, u32 end) const;
-    bool IsConstantExpression(u16 operand) const;
+    bool IsConstantExpression(u16 operand, bool includeOperations = false) const;
     bool PrepareConstantFills();
     bool WriteArrayFillValue(TextWriter& writer, u32 first, u32 count);
     // Writes the array fill starting at `first`, if there is one: `count` is
