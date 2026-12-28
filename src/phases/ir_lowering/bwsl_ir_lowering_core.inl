@@ -112,6 +112,7 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   diagnosticStream = nullptr;
   diagnosticPassName.clear();
   currentPassData = nullptr;
+  stageOutputTypes.fill(CoreType::INVALID);
   currentStructMethodTypeHash = 0;
   currentStructMethodSelfReg = 0xFFFF;
   currentStructMethodIsConst = false;
@@ -535,12 +536,118 @@ inline void IRLowering::RecordWorkgroupSize() {
 }
 
 inline void IRLowering::LowerShaderStage(NodeRef stageRef) {
-  const ShaderStageData &stage = ast->GetShaderStage(stageRef);
-  if (!stage.body.IsNull()) {
-    LowerBlock(stage.body);
+  BindingScope locals(*this);
+  LowerStageBody(ast->GetShaderStage(stageRef).body, program.instructionCount);
+}
+
+inline void IRLowering::LowerStageBody(NodeRef body, u32 first) {
+  stageOutputTypes.fill(CoreType::INVALID);
+  readOutputMask = 0;
+  if (!body.IsNull()) {
+    const BlockData &block = ast->GetBlock(body);
+    for (u32 i = 0; i < block.statements.count; ++i)
+      LowerStatement(block.statements[i]);
   }
-  // Emit return at end of shader
-  builder.EmitInstruction(OP_RET, 0, 0);
+  if (hadError) return;
+  if (program.instructionCount == first || program.opcodes[program.instructionCount - 1] != OP_RET)
+    builder.EmitInstruction(OP_RET, 0, 0);
+  if (readOutputMask) InitializeReadOutputs(first);
+}
+
+// A slot needs its initial zero if some path reaches a read without
+// passing through a store. Propagate only newly arriving slots at joins
+// and loop headers. No work or storage is needed for write-only stages.
+inline u32 OutputsReadBeforeWrite(const IRProgram &ir, u32 first, u32 slots) {
+  struct Path { u32 instruction, unwritten; };
+  std::vector<u32> seen(ir.instructionCount - first);
+  std::vector<Path> paths;
+  u32 required = 0;
+  auto visit = [&](u32 next, u32 unwritten) {
+    if (next < first || next >= ir.instructionCount) return;
+    u32 &arrived = seen[next - first];
+    unwritten &= ~(arrived | required);
+    if (!unwritten) return;
+    arrived |= unwritten;
+    paths.push_back({next, unwritten});
+  };
+  visit(first, slots);
+  while (!paths.empty()) {
+    auto [i, unwritten] = paths.back();
+    paths.pop_back();
+    switch (ir.opcodes[i]) {
+    case OP_RET: case OP_DISCARD: continue;
+    case OP_JUMP:
+      visit(ir.metadata[i], unwritten);
+      continue;
+    case OP_BRANCH:
+      visit(ir.GetBranchTrueTarget(i), unwritten);
+      visit(ir.GetBranchFalseTarget(i), unwritten);
+      continue;
+    case OP_SWITCH: {
+      const u32 id = ir.metadata[i];
+      visit(ir.GetSwitchDefaultTarget(id), unwritten);
+      for (u32 c = 0; c < ir.GetSwitchCaseCount(id); ++c)
+        visit(ir.GetSwitchCaseTarget(id, c), unwritten);
+      continue;
+    }
+    case OP_LOAD_OUTPUT: required |= unwritten & (1u << ir.GetOperand(i, 0)); break;
+    case OP_STORE_OUTPUT: unwritten &= ~(1u << ir.GetOperand(i, 0)); break;
+    }
+    visit(i + 1, unwritten);
+  }
+  return required;
+}
+
+inline void IRLowering::InitializeReadOutputs(u32 first) {
+  const u32 needsZero = OutputsReadBeforeWrite(program, first, readOutputMask);
+  if (!needsZero) return;
+  u32 stored = 0;
+  u32 names[32] = {};
+  for (u32 i = first; i < program.instructionCount; ++i) {
+    if (program.opcodes[i] != OP_STORE_OUTPUT) continue;
+    const u32 slot = program.GetOperand(i, 0);
+    stored |= 1u << slot;
+    names[slot] = program.metadata[i];
+  }
+
+  Optimization::InstructionInsertions prologue{};
+  auto emit = [&](u16 opcode, u16 dest, const u16 operands[4], u32 metadata) {
+    Optimization::QueueInstruction(&builder, &prologue, first, opcode, dest, operands, metadata);
+    // A loop back edge targeting the original first instruction skips setup.
+    prologue.items[prologue.count - 1].after = true;
+  };
+  u16 zeros[32] = {};
+  for (u32 slots = needsZero; slots; slots &= slots - 1) {
+    const u32 slot = std::countr_zero(slots);
+    const CoreType type = stageOutputTypes[slot];
+    const u32 width = GetVectorDimension(type);
+    const u16 zero = EmitZeroConstant(GetScalarComponentType(type));
+    zeros[slot] = zero;
+    if (width > 1) {
+      zeros[slot] = AllocateRegister();
+      SetRegisterType(zeros[slot], type);
+      const u16 components[] = {zero, zero, zero, zero};
+      emit(OP_VEC_CONSTRUCT, zeros[slot], components, width);
+    }
+    if (stored & (1u << slot)) {
+      const u16 operands[] = {static_cast<u16>(slot), UnusedOperand, UnusedOperand, UnusedOperand};
+      emit(OP_STORE_OUTPUT, zeros[slot], operands, names[slot]);
+    }
+  }
+  // Reading a never-written output must not add an attachment or enable
+  // depth replacement. Use the zero directly in that case.
+  if (needsZero & ~stored) {
+    for (u32 i = first; i < program.instructionCount; ++i) {
+      if (program.opcodes[i] != OP_LOAD_OUTPUT) continue;
+      const u32 slot = program.GetOperand(i, 0);
+      if (!(needsZero & ~stored & (1u << slot))) continue;
+      program.opcodes[i] = OP_LOAD_REG;
+      program.SetOperand(i, 0, zeros[slot]);
+      program.metadata[i] = 0;
+    }
+  }
+  Optimization::ApplyInsertions(&builder, nullptr, &prologue);
+  builder.currentInstruction = program.instructionCount;
 }
 
 inline void IRLowering::LowerBlock(NodeRef blockRef) {

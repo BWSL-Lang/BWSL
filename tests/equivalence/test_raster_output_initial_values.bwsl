@@ -1,0 +1,21 @@
+pipeline OutputInitialValues {
+    pass "P" {
+        vertex {
+            float2[3] p = {float2(-1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
+            output.position += float4(p[input.vertex_id], 0.5, 1.0);
+            output.values.y = 2.0;
+        }
+        fragment {
+            // Initialize once per invocation, even when the first use is in a loop.
+            for (i in 0..3) {
+                output.color += float4(1.0, 0.0, 0.0, 0.0);
+            }
+            if (input.position.x < 1.0) {
+                output.color.y = 4.0;
+            }
+            // Reading an unwritten output must not turn on depth replacement.
+            output.color.z = output.depth;
+            output.color.w = input.values.x + input.values.y;
+        }
+    }
+}

@@ -2474,10 +2474,7 @@ CompileResult CompileShaderStage(
     lowering.LowerGlobalArrayConstants(shaderBody, pass);
     lowering.LowerPassConstants(pass);
 
-    const BlockData& block = context.ast.GetBlock(shaderBody);
-    for (u32 i = 0; i < block.statements.count; i++) {
-        lowering.LowerStatement(block.statements[i]);
-    }
+    lowering.LowerStageBody(shaderBody);
 
     // If IR lowering reported recursion, short-circuit: downstream SSA /
     // SPIR-V emission would produce spurious validator errors drowning
@@ -2499,11 +2496,6 @@ CompileResult CompileShaderStage(
         varyingContext->vertexStageLowered = true;
     }
 
-    // Ensure return
-    if (lowering.program.instructionCount == 0 ||
-        lowering.program.opcodes[lowering.program.instructionCount - 1] != OP_RET) {
-        lowering.builder.EmitInstruction(OP_RET, 0, 0);
-    }
     if (Optimizations::IsEnabled(optimizations, OptimizationId::SPLIT_STRUCTS)) {
         Optimization::SplitLocalStructs(&lowering.builder);
     }

@@ -256,6 +256,18 @@ If a pass omits `outputs`, the fragment stage defaults to the legacy surface:
 `output.color` as color attachment location 0 and `output.depth` as the depth
 builtin. Extra fragment outputs require an explicit `outputs` declaration.
 
+The first use of an implicit `output.color` sets its type for the
+stage. For example, after `output.color = float2(0.0);`, a read returns a
+`float2` and later assignments must also supply a `float2`. A first read
+or a first write through a swizzle such as `output.color.xy` assumes a `float4`.
+
+Reading a known output before it has been written returns zero in its
+declared or inferred type. Partial updates preserve the other components.
+Each invocation starts with its own initial values, including when a loop
+or branch contains the first update. Reading `output.depth` alone does not
+enable depth replacement. A vertex varying must be introduced by an
+assignment before it can be referenced by name.
+
 The `outputs` block declares color attachments only. `output.depth` remains a
 builtin depth output and is not listed in `outputs`.
 

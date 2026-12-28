@@ -1,0 +1,23 @@
+pipeline OutputUpdates {
+    pass "P" {
+        vertex {
+            float2[3] p = {float2(-1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
+            output.position = float4(p[input.vertex_id], 0.0, 1.0);
+            output.values = int2(1, 4);
+            output.values.yx = output.values.xy;
+            output.values[1] += 2;
+            output.weight = 2.0;
+            output.weight++;
+        }
+        fragment {
+            output.color = float4(float2(input.values), input.weight, 0.25);
+            output.color.xy = output.color.yx;
+            output.color[2] += 2.0;
+            switch (int(input.position.x)) {
+                case 0: { output.depth = 0.125; }
+                default: {}
+            }
+            output.depth += output.color.w;
+        }
+    }
+}
