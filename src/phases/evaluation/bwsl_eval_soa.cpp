@@ -379,6 +379,7 @@ bool CompileTimeEvaluatorSoA::CanEvaluateNode(EvalStateSoA* state, NodeRef node)
                 const auto lookup = state->lookupComptimeBinding(state->comptimeUser, ident.name.nameHash, nullptr);
                 if (lookup != ComptimeLookup::Missing) return lookup == ComptimeLookup::Value;
             }
+            if (ident.requiresLocalBinding) return false;
             if (state->parser->allowBareVariantLookup &&
                 state->parser->LookupActiveVariantBinding(ident.name.nameHash)) {
                 return true;
@@ -388,7 +389,7 @@ bool CompileTimeEvaluatorSoA::CanEvaluateNode(EvalStateSoA* state, NodeRef node)
                 if (sym->kind == SymbolKind::EVAL_CONSTANT) return true;
                 if (sym->kind == SymbolKind::VARIABLE) {
                     VariableData& var = state->parser->symbolTable.variables[sym->index];
-                    if (var.isEval) return true;
+                    if (var.isEval && var.hasEvalValue) return true;
                 }
             }
             return false;
@@ -499,7 +500,7 @@ bool CompileTimeEvaluatorSoA::CanEvaluateNode(EvalStateSoA* state, NodeRef node)
                 if (sym && sym->kind == SymbolKind::EVAL_CONSTANT) return true;
                 if (sym && sym->kind == SymbolKind::VARIABLE) {
                     VariableData& var = state->parser->symbolTable.variables[sym->index];
-                    if (var.isEval) return true;
+                    if (var.isEval && var.hasEvalValue) return true;
                 }
             }
             return false;
@@ -1149,6 +1150,7 @@ bool CompileTimeEvaluatorSoA::EvaluateNode(EvalStateSoA* state, NodeRef node, Li
                 const auto lookup = state->lookupComptimeBinding(state->comptimeUser, ident.name.nameHash, outValue);
                 if (lookup != ComptimeLookup::Missing) return lookup == ComptimeLookup::Value;
             }
+            if (ident.requiresLocalBinding) return false;
             if (state->parser->allowBareVariantLookup &&
                 state->parser->LookupActiveVariantBinding(ident.name.nameHash, outValue)) {
                 return true;
@@ -1166,7 +1168,7 @@ bool CompileTimeEvaluatorSoA::EvaluateNode(EvalStateSoA* state, NodeRef node, Li
 
             if (sym->kind == SymbolKind::VARIABLE) {
                 VariableData& var = state->parser->symbolTable.variables[sym->index];
-                if (var.isEval) {
+                if (var.isEval && var.hasEvalValue) {
                     *outValue = var.evalValue;
                     return true;
                 }
@@ -1258,7 +1260,7 @@ bool CompileTimeEvaluatorSoA::EvaluateNode(EvalStateSoA* state, NodeRef node, Li
 
                 if (sym->kind == SymbolKind::VARIABLE) {
                     VariableData& var = state->parser->symbolTable.variables[sym->index];
-                    if (var.isEval) {
+                    if (var.isEval && var.hasEvalValue) {
                         *outValue = var.evalValue;
                         return true;
                     }

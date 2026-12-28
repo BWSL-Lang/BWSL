@@ -295,7 +295,7 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
             // downstream passes (e.g. IR lowering's variants.X handler) can
             // still recognize special identifiers after cloning.
             NodeRef cloned = ASTFactory::MakeIdentifier(ast, src.name, line, col);
-            ast->GetIdentifier(cloned).identifierKind = src.identifierKind;
+            ast->GetIdentifier(cloned) = src;
             ast->identifierConstBindingHashes[cloned.Index()] =
                 ast->identifierConstBindingHashes[node.Index()];
             return cloned;
@@ -524,59 +524,13 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
         }
 
         case ASTNodeType::SWITCH: {
-            const SwitchData& src = ast->GetSwitch(node);
-            NodeRef srcExpression = src.expression;
-            NodeRef srcDefaultCase = src.defaultCase;
-            bool isExhaustive = src.isExhaustive;
-            ArenaArray<NodeRef> cases;
-            cases.Init(arena, src.cases.count > 0 ? src.cases.count : 1);
-            for (u32 i = 0; i < src.cases.count; i++) {
-                cases.Push(arena, src.cases[i]);
-            }
-
-            NodeRef expression = CloneNodeWithParams(srcExpression, subs, subCount);
-            FoldSwitchConstant(expression);
-            NodeRef newSwitch = ASTFactory::MakeSwitch(ast, expression, line, col);
-            ast->GetSwitch(newSwitch).isExhaustive = isExhaustive;
-
-            for (u32 i = 0; i < cases.count; i++) {
-                NodeRef caseRef = cases[i];
-                const SwitchCaseData& srcCase = ast->GetSwitchCase(caseRef);
-                bool isDefault = srcCase.isDefault;
-                u32 caseLine = ast->GetLine(caseRef);
-                u32 caseCol = ast->GetColumn(caseRef);
-                ArenaArray<NodeRef> values;
-                values.Init(arena, srcCase.values.count > 0 ? srcCase.values.count : 1);
-                for (u32 v = 0; v < srcCase.values.count; v++) {
-                    values.Push(arena, srcCase.values[v]);
-                }
-
-                NodeRef body = CloneNodeWithParams(srcCase.body, subs, subCount);
-                NodeRef clonedCase = ASTFactory::MakeSwitchCase(ast, body, isDefault,
-                                                                 caseLine, caseCol);
-                for (u32 v = 0; v < values.count; v++) {
-                    NodeRef value = values[v];
-                    NodeRef clonedValue = CloneNodeWithParams(value, subs, subCount);
-                    if (clonedValue.IsValid()) {
-                        FoldSwitchConstant(clonedValue);
-                        ast->GetSwitchCase(clonedCase).values.Push(arena, clonedValue);
-                    }
-                }
-                ast->GetSwitch(newSwitch).cases.Push(arena, clonedCase);
-            }
-
-            if (srcDefaultCase.IsValid()) {
-                const SwitchCaseData& srcDefault = ast->GetSwitchCase(srcDefaultCase);
-                NodeRef srcDefaultBody = srcDefault.body;
-                u32 defaultLine = ast->GetLine(srcDefaultCase);
-                u32 defaultCol = ast->GetColumn(srcDefaultCase);
-                NodeRef body = CloneNodeWithParams(srcDefaultBody, subs, subCount);
-                ast->GetSwitch(newSwitch).defaultCase =
-                    ASTFactory::MakeSwitchCase(ast, body, true,
-                                               defaultLine, defaultCol);
-            }
-
-            return newSwitch;
+            auto clone = [&](NodeRef child) { return CloneNodeWithParams(child, subs, subCount); };
+            auto operand = [&](NodeRef value) {
+                NodeRef copy = clone(value);
+                if (ast->SwitchOperand(value) == value) FoldSwitchConstant(copy);
+                return copy;
+            };
+            return ASTClone::CloneSwitch(ast, node, operand, clone);
         }
 
         case ASTNodeType::FOR_CSTYLE: {

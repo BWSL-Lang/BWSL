@@ -1,0 +1,12 @@
+pipeline SwitchEval {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            eval int key = 2;
+            switch (1) {
+                case 1: break;
+                case key: break;
+                case 2: break;
+            }
+        }
+    }
+}

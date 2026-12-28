@@ -68,11 +68,10 @@ struct StageInstance {
     const LiteralValue* arguments;
     u32 firstAssignment;
     u32 firstUnaryOp;
-    u32 firstSwitch;
 
     StageInstance(const AST& ast, const LiteralValue* values)
         : arguments(values), firstAssignment(ast.assignments.count),
-          firstUnaryOp(ast.unaryOps.count), firstSwitch(ast.switches.count) {}
+          firstUnaryOp(ast.unaryOps.count) {}
 
     bool Expand(CompilationContext* context, Parser* parser, NodeRef pipeline,
                 NodeRef function, NodeRef stage) const;

@@ -1,0 +1,21 @@
+pipeline EvalSwitchIterations {
+    resources { output: buffer<int> }
+    variants { enabled: bool = true; }
+    const int key = 100;
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            int key = int(input.global_id.x);
+            int score = 0;
+            eval for (i in 0..4) {
+                switch (key + 1) {
+                    case i + 1: score += 10 * (i + 1);
+                    default: score += 1;
+                }
+            }
+            if (variants.enabled && key == 2) { score += 100; }
+            resources.output[key] = score;
+        }
+    }
+}

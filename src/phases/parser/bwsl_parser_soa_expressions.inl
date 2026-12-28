@@ -571,6 +571,10 @@ NodeRef Parser::ParsePrimary() {
         // Regular identifier - use source-backed ArenaString so we can reconstruct name later
         ArenaString identArena = ArenaString::Make(sourceBase(), stream->GetOffset(previous), stream->GetLength(previous));
         NodeRef node = ASTFactory::MakeIdentifier(ast, identArena, line, col);
+        if (sym && sym->kind == SymbolKind::VARIABLE && sym->scopeLevel &&
+            !symbolTable.variables[sym->index].hasEvalValue) {
+            ast->GetIdentifier(node).requiresLocalBinding = true;
+        }
 
         // Use hash comparison instead of std::string allocation
         static constexpr u32 OUTPUT_HASH = Utils::HashStr("output");

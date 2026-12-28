@@ -420,7 +420,7 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
                 if (lit.IsValid()) return lit;
             }
             NodeRef cloned = ASTFactory::MakeIdentifier(state->ast, src.name, line, col);
-            state->ast->GetIdentifier(cloned).identifierKind = src.identifierKind;
+            state->ast->GetIdentifier(cloned) = src;
             state->ast->identifierConstBindingHashes[cloned.Index()] =
                 state->ast->identifierConstBindingHashes[node.Index()];
             return cloned;
@@ -565,6 +565,26 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
                 }
             }
             return cloned;
+        }
+        case ASTNodeType::SWITCH: {
+            AST& ast = *state->ast;
+            auto operand = [&](NodeRef value) {
+                NodeRef copy = CloneNode(state, value);
+                if (copy.IsNull() || copy.Type() == ASTNodeType::LITERAL ||
+                    copy.Type() == ASTNodeType::IDENTIFIER || ast.SwitchOperand(value) != value) return copy;
+                // A substituted eval variable or call can make an expression
+                // constant for the first time, including in an unrolled loop.
+                LiteralValue folded;
+                if (EvalExpression(state, copy, &folded, false) &&
+                    (folded.type == LiteralValue::INT || folded.type == LiteralValue::UINT ||
+                     folded.type == LiteralValue::BOOL || folded.type == LiteralValue::FLOAT)) {
+                    NodeRef literal = MakeLiteralNode(&ast, folded, ast.GetLine(copy), ast.GetColumn(copy));
+                    ast.switchConstants.Set(state->arena, copy.packed, literal.Index() + 1);
+                }
+                return copy;
+            };
+            auto body = [&](NodeRef block) { return CloneNode(state, block, true); };
+            return ASTClone::CloneSwitch(&ast, node, operand, body);
         }
         case ASTNodeType::FOR_CSTYLE: {
             const auto src = state->ast->GetForCStyle(node);
@@ -1337,6 +1357,14 @@ static bool ValidateNoEvalNodes(ComptimeState* state, NodeRef node) {
             }
             return true;
         }
+        case ASTNodeType::SWITCH: {
+            const auto& sw = state->ast->GetSwitch(node);
+            for (u32 i = 0; i < sw.cases.count; ++i) {
+                if (!ValidateNoEvalNodes(state, state->ast->GetSwitchCase(sw.cases[i]).body)) return false;
+            }
+            return sw.defaultCase.IsNull() ||
+                   ValidateNoEvalNodes(state, state->ast->GetSwitchCase(sw.defaultCase).body);
+        }
         case ASTNodeType::FOR_CSTYLE: {
             const ForCStyleData& loop = state->ast->GetForCStyle(node);
             return ValidateNoEvalNodes(state, loop.init) &&
@@ -1406,11 +1434,9 @@ bool StageInstance::Expand(CompilationContext* context, Parser* parser, NodeRef 
 
     // Read-only inputs can fold directly to literals. A write to a shadowing
     // local with the same spelling only makes this test more conservative.
-    // Switch arms currently bypass the interpreter, so they need locals too.
-    const u8 initial = firstSwitch == ast.switches.count ? BINDING_HAS_VALUE : BINDING_STAGE_INPUT;
     for (u32 i = 0; i < fn.parameters.count; ++i) {
         const auto& [name, type] = fn.parameters[i];
-        AddBinding(&state, name.nameHash, TypeInfoFromTypeName(type), arguments[i], initial);
+        AddBinding(&state, name.nameHash, TypeInfoFromTypeName(type), arguments[i]);
     }
     auto requireLocal = [&](NodeRef target) {
         while (target.Type() == ASTNodeType::MEMBER_ACCESS || target.Type() == ASTNodeType::ARRAY_ACCESS) {

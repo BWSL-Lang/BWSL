@@ -1,0 +1,32 @@
+// Each runtime arm gets its own compile-time declarations. Labels and loop
+// bodies can use the enclosing eval values without losing their scopes.
+pipeline EvalSwitchArms {
+    resources { output: buffer<int> }
+
+    eval next :: (int k) -> int { return k + 1; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            int id = int(input.global_id.x);
+            eval int key = 1;
+            int value = 0;
+            switch (id) {
+                case key - 1:
+                    eval int n = 2;
+                    n++;
+                    eval if (n == 3) { value = next(n); }
+                case key, next(key):
+                    eval int n = 4;
+                    eval for (i in 0..n) { value += i + id; }
+                default:
+                    eval int n = 8;
+                    switch (id - key) {
+                        case next(1): value = n + key;
+                        default: value = 100;
+                    }
+            }
+            resources.output[id] = value;
+        }
+    }
+}

@@ -726,7 +726,7 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
         return readScalar(symbols->evalConstants[sym->index]);
       if (sym->kind == SymbolKind::VARIABLE) {
         const auto &variable = symbols->variables[sym->index];
-        if (variable.isConst && variable.isEval) return readScalar(variable.evalValue);
+        if (variable.isConst && variable.hasEvalValue) return readScalar(variable.evalValue);
       }
     }
 
@@ -754,7 +754,11 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
 
   // Resolve labels once, before lowering any arm can change the scope.
   std::vector<s32> labels;
-  labels.reserve(caseArmCount);
+  if (!constantSelector) labels.reserve(caseArmCount);
+  // Only allocate a second set for labels which were unresolved at parse
+  // time. Duplicate labels are invalid even in unselected arms.
+  std::unordered_set<s32> seenLabels;
+  if (!sw.labelsChecked) seenLabels.reserve(caseArmCount);
   for (u32 i = 0; i < caseArmCount; i++) {
     NodeRef caseRef = sw.cases[i];
     const auto &values = ast->GetSwitchCase(caseRef).values;
@@ -767,13 +771,11 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
             : "Error: switch case values must be compile-time constants\n");
         return;
       }
-      if (constantSelector && value == selectorVal) {
-        if (selectedCase.IsValid()) {
-          ReportErrorAt(values[v], "Error: Duplicate switch case value\n");
-          return;
-        }
-        selectedCase = caseRef;
+      if (!sw.labelsChecked && !seenLabels.insert(value).second) {
+        ReportErrorAt(values[v], "Error: Duplicate switch case value\n");
+        return;
       }
+      if (constantSelector && value == selectorVal) selectedCase = caseRef;
       if (!constantSelector) labels.push_back(value);
     }
   }
