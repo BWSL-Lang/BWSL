@@ -301,8 +301,8 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         indexed = """pipeline Indices {
     struct Pair { float x; float y; }
     enum Mode { Idle, Active(float x) }
-    resources { data: buffer<Pair> numbers: buffer<float> }
-    pass "P" { use resources { data, numbers } compute "C" [1, 1, 1] {
+    resources { data: buffer<Pair> numbers: buffer<float> vectors: buffer<float4> }
+    pass "P" { use resources { data, numbers, vectors } compute "C" [1, 1, 1] {
         float2 v = float2(1.0, 2.0);
         mat2 m = mat2(1.0);
         BODY
@@ -331,6 +331,11 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             ("field", "Pair p = Pair(1.0, 2.0); p.y.z = 3.0;", "a scalar only has"),
             ("lane", "float a = v[0].b;", "a scalar only has"),
             ("storage", "resources.numbers[0].y = 1.0;", "a scalar only has"),
+            ("storage_range", "resources.vectors[0].wz.z = 1.0;", "out of range for FLOAT2"),
+            ("storage_index", "resources.vectors[0].wz[2] = 1.0;", "out of bounds for float2"),
+            ("storage_duplicate", "resources.vectors[0].yw.xx = v;", "duplicate components"),
+            ("storage_repeated", "resources.vectors[0].ww.y = 1.0;", "duplicate components"),
+            ("storage_invalid", "resources.vectors[0].xyz.xr = v;", "invalid swizzle"),
             ("repeated", "float2 a = v.x.xx;", "a scalar only has"),
             ("pointer", "float a = 1.0; float^ p = ^a; float b = p.r;", "dereference a pointer"),
             ("pointer_write", "float a = 1.0; float^ p = ^a; p.x = 2.0;", "dereference a pointer"),
@@ -338,6 +343,38 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             ("unknown", "float a = 1.0; a.missing = 2.0;", "invalid swizzle"),
         ):
             check_lowering_error(f"component_{name}", indexed, body, expected)
+
+        # GPU results alone cannot tell a component store from an
+        # unnecessary read/modify/write of the entire storage vector.
+        source = _write_lf(root / "lanes.bwsl", """pipeline LaneStore {
+    struct Sample {
+        float4 value;
+        edit :: (uint i) -> void {
+            value.wzy[i] = 7.0;
+            self.value.xy.yx = float2(2.0, 3.0);
+        }
+    }
+    resources { samples: buffer<Sample> vectors: buffer<float4> }
+    pass "P" {
+        use resources { samples, vectors }
+        compute "C" [3, 1, 1] {
+            uint i = input.global_id.x;
+            resources.samples[i].edit(i);
+            resources.vectors[i].wxy.zx = float2(4.0, 5.0);
+        }
+    }
+}
+""")
+        result = _run([compiler, source, "-spv", "-validation", "strict", "-o", root], root)
+        binary = root / "lanes.comp.spv"
+        ops = list(instructions(binary)) if result.returncode == 0 and binary.exists() else []
+        floats = {a[0] for op, a in ops if op == 22}  # OpTypeFloat
+        pointers = {a[0]: a[2] for op, a in ops if op == 32 and a[1] == 12}  # StorageBuffer
+        chains = {a[1]: pointers[a[0]] for op, a in ops if op == 65 and a[0] in pointers}
+        loads = [a[2] for op, a in ops if op == 61 and a[2] in chains]
+        stores = [chains[a[0]] for op, a in ops if op == 62 and a[0] in chains]
+        check("storage_component_stores", not loads and len(stores) == 5 and set(stores) == floats,
+              f"{result.stdout}\n{loads=} {stores=} {floats=}")
 
         # A known name with the wrong arguments used to fall through to an
         # invalid constructor or an unlocated "Function not found" message.
