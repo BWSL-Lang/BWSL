@@ -1,0 +1,38 @@
+// Two shared branch merges, a variable read by a different web, and a
+// loop-carried value with a live back edge. Every old value must survive
+// in the blocks that read it, even when other variables can share storage.
+pipeline PhiBranchVariables {
+    resources { output: buffer<uint> }
+    pass "P" {
+        use resources { output }
+        compute "C" [8, 1, 1] {
+            uint i = input.global_id.x;
+            uint a = i + 1u;
+            uint b = i + 3u;
+            @branch if ((i & 1u) != 0u) {
+                a += 2u;
+                b ^= 3u;
+            } else {
+                a ^= 8u;
+                b += 4u;
+            }
+            uint old = b;
+            @branch if ((i & 2u) != 0u) {
+                a += 5u;
+                b += 8u;
+            } else {
+                a ^= 4u;
+                b ^= 5u;
+            }
+            uint z = 1u;
+            for (uint j = 0u; j < i + 1u; j++) {
+                @branch if ((j & 1u) == 0u) {
+                    z = z * 2u + a;
+                } else {
+                    z = z * 3u + b;
+                }
+            }
+            resources.output[i] = old * 10000u + z;
+        }
+    }
+}

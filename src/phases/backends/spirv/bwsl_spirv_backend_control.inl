@@ -662,8 +662,7 @@ void SPIRVBuilder::PlanPhiVariables() {
         u32 elementPointerTypeId;
         u16 value;
     };
-    // Everything is per register, phi, block or phi operand; without the
-    // memory, every phi stays an OpPhi.
+    // Without space for the plan, every phi stays an OpPhi.
     auto allocate = [&](size_t bytes) {
         void* memory = arena->Allocate(std::max<size_t>(bytes, 1), 64);
         if (memory) memset(memory, 0, std::max<size_t>(bytes, 1));
@@ -676,16 +675,16 @@ void SPIRVBuilder::PlanPhiVariables() {
     u32* loadElementPointerTypeIds = (u32*)allocate(idCapacity * sizeof(u32));
     u32* phiOfReg = (u32*)allocate(regCount * sizeof(u32));
     bool* candidate = (bool*)allocate(phiCount * sizeof(bool));
-    bool* planned = (bool*)allocate(phiCount * sizeof(bool));
-    u32* members = (u32*)allocate(phiCount * sizeof(u32));
-    u32* memberAt = (u32*)allocate(blockCount * sizeof(u32));
+    u32* readHeads = (u32*)allocate(phiCount * sizeof(u32));
+    u32* allMembers = (u32*)allocate(phiCount * sizeof(u32));
+    u32* blocks = (u32*)allocate(blockCount * sizeof(u32));
     u32* held = (u32*)allocate(blockCount * sizeof(u32));
     PendingStore* pending = (PendingStore*)allocate(operandCount * sizeof(PendingStore));
     u32* storeOffsets = (u32*)allocate((blockCount + 1) * sizeof(u32));
     PhiEdgeStore* stores = (PhiEdgeStore*)allocate(operandCount * sizeof(PhiEdgeStore));
     if (!variableIds || !variables || !loadVariables || !loadTypeIds || !loadElementPointerTypeIds ||
-        !phiOfReg || !candidate ||
-        !planned || !members || !memberAt || !held || !pending || !storeOffsets || !stores)
+        !phiOfReg || !candidate || !readHeads || !allMembers ||
+        !blocks || !held || !pending || !storeOffsets || !stores)
         return;
     for (u32 reg = 0; reg < regCount; reg++) phiOfReg[reg] = NONE;
 
@@ -698,6 +697,7 @@ void SPIRVBuilder::PlanPhiVariables() {
         return IsEdgeEmitted(ir->GetPhiOperandBlock(phi, op), ir->phiBlockIndices[phi]);
     };
 
+    u32 webCount = 0;
     for (u32 phi = 0; phi < phiCount; phi++) {
         u16 trivialValue;
         u32 block = ir->phiBlockIndices[phi];
@@ -713,54 +713,124 @@ void SPIRVBuilder::PlanPhiVariables() {
             if (isLive(phi, op) && !IR::IsConstant(value)) plainOperands &= isPlainRegister(value);
         }
         if (!plainOperands) continue;
+        webCount = std::max(webCount, u32(ir->phiVariables[phi]) + 1);
         candidate[phi] = true;
         phiOfReg[ir->phiResultRegs[phi]] = phi;
     }
 
-    u32 variableCount = 0;
-    u32 pendingCount = 0;
-    for (u32 first = 0; first < phiCount; first++) {
-        if (!candidate[first] || planned[first]) continue;
-        u16 web = ir->phiVariables[first];
-        u32 memberCount = 0;
-        for (u32 phi = first; phi < phiCount; phi++) {
-            if (candidate[phi] && ir->phiVariables[phi] == web) {
-                members[memberCount++] = phi;
-                planned[phi] = true;
-            }
-        }
+    // Group eligible phis by original SSA variable. Reverse placement in
+    // cumulative counts preserves the old member order, and visiting the
+    // first member below preserves variable ID and edge store order.
+    if (!webCount) return;
+    struct Web {
+        u32 begin;
+        bool atBranch;
+        bool blocked;
+    };
+    Web* webs = (Web*)allocate((webCount + 1) * sizeof(Web));
+    if (!webs) return;
+    for (u32 phi = 0; phi < phiCount; phi++) {
+        if (!candidate[phi]) continue;
+        Web& group = webs[ir->phiVariables[phi]];
+        ++group.begin;
+        group.atBranch |= branchMerge[ir->phiBlockIndices[phi]];
+    }
+    for (u32 i = 1; i <= webCount; i++) webs[i].begin += webs[i - 1].begin;
+    for (u32 phi = phiCount; phi-- > 0;) {
+        if (candidate[phi]) allMembers[--webs[ir->phiVariables[phi]].begin] = phi;
+    }
+    bool anyWeb = false;
+    for (u32 i = 0; i < webCount; i++) {
         // A lone phi gains nothing: SPIRV-Cross assigns it per edge either way.
-        if (memberCount < 2) continue;
-        bool atBranch = false;
-        for (u32 m = 0; m < memberCount; m++) atBranch |= branchMerge[ir->phiBlockIndices[members[m]]];
-        if (!usePhiVariables && !atBranch) continue;
+        webs[i].blocked = webs[i + 1].begin - webs[i].begin < 2 ||
+                          (!usePhiVariables && !webs[i].atBranch);
+        anyWeb |= !webs[i].blocked;
+    }
+    if (!anyWeb) return;
 
-        bool valid = true;
-        for (u32 block = 0; block < blockCount; block++) memberAt[block] = NONE;
-        for (u32 m = 0; m < memberCount; m++) {
-            u32 block = ir->phiBlockIndices[members[m]];
-            if (memberAt[block] != NONE) valid = false;
-            memberAt[block] = members[m];
+    auto memberPhi = [&](u16 value) {
+        return !IR::IsConstant(value) && value < regCount ? phiOfReg[value] : NONE;
+    };
+    // Members are loaded at each use. Index the blocks that read each
+    // member, coalescing repeated uses in the same block.
+    struct Read { u32 block, next; };
+    std::vector<Read> reads;
+    auto recordRead = [&](u16 value, u32 block, bool blocked) {
+        u32 phi = memberPhi(value);
+        if (phi == NONE) return;
+        Web& web = webs[ir->phiVariables[phi]];
+        web.blocked |= blocked;
+        if (web.blocked) return;
+        u32& head = readHeads[phi];
+        if (head && reads[head - 1].block == block) return;
+        reads.push_back({block, head});
+        head = static_cast<u32>(reads.size());
+    };
+    for (u32 i = 0; i < ir->instructionCount; i++) {
+        u32 block = cfg->instToBlock[i];
+        if (block >= blockCount || blockEmission[block] != BlockEmission::REACHABLE) continue;
+        u16 op = ir->opcodes[i];
+        // These operands are read without GetSpirvId or after a merge.
+        bool blocked = op == IR::OP_SWITCH || op == IR::OP_WAVE_READ_LANE;
+        for (u32 k = 0; k < 4; k++) recordRead(ir->GetOperand(i, k), block, blocked);
+        if (op == IR::OP_STORE_OUTPUT || op == IR::OP_ARRAY_STORE)
+            recordRead(ir->destinations[i], block, false);
+    }
+
+    // A phi outside the web cannot take a member as an operand. Inside
+    // the web, a live operand reads the variable on its predecessor edge.
+    for (u32 phi = 0; phi < phiCount; phi++) {
+        for (u32 op = 0; op < ir->GetPhiOperandCount(phi); op++) {
+            u16 value = ir->GetPhiOperandValue(phi, op);
+            u32 member = memberPhi(value);
+            if (member == NONE) continue;
+            u16 web = ir->phiVariables[member];
+            if (!candidate[phi] || ir->phiVariables[phi] != web) webs[web].blocked = true;
+            else if (isLive(phi, op)) recordRead(value, ir->GetPhiOperandBlock(phi, op), false);
         }
-        if (!valid) continue;
+    }
 
-        // Which member the variable holds in each block. Only edges into a
-        // member's block change it, so a block holds what it was entered
-        // with.
-        for (u32 block = 0; block < blockCount; block++) held[block] = NONE;
+    // Only the blocks between a use and a reaching member can affect the
+    // value read. Start with the defining blocks, then walk backwards from
+    // the uses, stopping at definitions. Each block enters the list once.
+    constexpr u32 UNSEEN = 0xFFFFFFFD;
+    std::fill_n(held, blockCount, UNSEEN);
+    u32 touched = 0;
+    auto visit = [&](u32 block, u32 state) {
+        if (held[block] != UNSEEN) return false;
+        blocks[touched++] = block;
+        held[block] = state;
+        return true;
+    };
+    auto readsMatch = [&](const u32* members, u32 memberCount) {
+        while (touched) held[blocks[--touched]] = UNSEEN;
+        for (u32 m = 0; m < memberCount; m++) {
+            if (!visit(ir->phiBlockIndices[members[m]], members[m])) return false;
+        }
+        for (u32 m = 0; m < memberCount; m++)
+            for (u32 r = readHeads[members[m]]; r; r = reads[r - 1].next)
+                visit(reads[r - 1].block, NONE);
+        for (u32 i = memberCount; i < touched; i++) {
+            u32 block = blocks[i];
+            if (blockEmission[block] != BlockEmission::REACHABLE) continue;
+            for (u32 k = cfg->predecessorOffsets[block]; k < cfg->predecessorOffsets[block + 1]; k++)
+                if (edgeEmitted[k]) visit(cfg->predecessorData[k], NONE);
+        }
+
+        // The first memberCount entries are the fixed definitions. Solve
+        // the same forward data flow on the remaining blocks, including
+        // back edges, until every read has a stable value or a conflict.
         for (bool changed = true; changed;) {
             changed = false;
-            for (u32 block = 0; block < blockCount; block++) {
+            for (u32 i = touched; i > memberCount; --i) {
+                u32 block = blocks[i - 1];
                 if (blockEmission[block] != BlockEmission::REACHABLE) continue;
-                u32 state = memberAt[block];
-                if (state == NONE) {
-                    for (u32 k = cfg->predecessorOffsets[block];
-                         k < cfg->predecessorOffsets[block + 1]; k++) {
-                        u32 pred = cfg->predecessorData[k];
-                        if (!edgeEmitted[k] || held[pred] == NONE) continue;
-                        if (state == NONE) state = held[pred];
-                        else if (state != held[pred]) state = CONFLICT;
-                    }
+                u32 state = NONE;
+                for (u32 k = cfg->predecessorOffsets[block]; k < cfg->predecessorOffsets[block + 1]; k++) {
+                    u32 pred = cfg->predecessorData[k];
+                    if (!edgeEmitted[k] || held[pred] == NONE) continue;
+                    if (state == NONE) state = held[pred];
+                    else if (state != held[pred]) state = CONFLICT;
                 }
                 if (state != held[block]) {
                     held[block] = state;
@@ -769,7 +839,29 @@ void SPIRVBuilder::PlanPhiVariables() {
             }
         }
 
-        // This web's stores go after the accepted webs' until it's accepted.
+        // A variable must still hold the expected member in every block
+        // that reads it, including output and array stores.
+        for (u32 m = 0; m < memberCount; m++) {
+            u32 phi = members[m];
+            for (u32 r = readHeads[phi]; r; r = reads[r - 1].next)
+                if (held[reads[r - 1].block] != phi) return false;
+        }
+        return true;
+    };
+
+    u32 variableCount = 0;
+    u32 pendingCount = 0;
+    for (u32 first = 0; first < phiCount; first++) {
+        if (!candidate[first]) continue;
+        u16 web = ir->phiVariables[first];
+        const Web& group = webs[web];
+        u32* members = allMembers + group.begin;
+        if (group.blocked || members[0] != first) continue;
+        u32 memberCount = webs[web + 1].begin - group.begin;
+        bool atBranch = group.atBranch;
+
+        // Append tentatively. Rewind if any edge store or read is invalid.
+        bool valid = true;
         u32 webStores = pendingCount;
         for (u32 m = 0; m < memberCount && valid; m++) {
             u32 phi = members[m];
@@ -777,50 +869,16 @@ void SPIRVBuilder::PlanPhiVariables() {
                 if (!isLive(phi, op)) continue;
                 u32 pred = ir->GetPhiOperandBlock(phi, op);
                 u16 value = ir->GetPhiOperandValue(phi, op);
-                bool member = !IR::IsConstant(value) && value < regCount &&
-                              phiOfReg[value] != NONE && ir->phiVariables[phiOfReg[value]] == web;
-                if (member) {
-                    valid = held[pred] == phiOfReg[value];
-                } else if (IR::IsConstant(value) || !IsUndefRegister(value)) {
+                u32 member = memberPhi(value);
+                if (member != NONE && ir->phiVariables[member] == web) continue;
+                if (IR::IsConstant(value) || !IsUndefRegister(value)) {
                     valid = GetEmittedSuccessorCount(pred) == 1;
                     pending[pendingCount++] = {pred, 0, 0, value};
                 }
             }
         }
 
-        // Members are read where they're used (see GetSpirvId), so the
-        // variable must hold the member in every block that reads it. A phi
-        // outside the web can't take one as an incoming value: it would
-        // read it among the phis of its own block. A switch selector or
-        // wave lane would be read without GetSpirvId or after a merge.
-        auto isMember = [&](u16 value) {
-            return !IR::IsConstant(value) && value < regCount && phiOfReg[value] != NONE &&
-                   ir->phiVariables[phiOfReg[value]] == web;
-        };
-        for (u32 i = 0; i < ir->instructionCount && valid; i++) {
-            u32 block = cfg->instToBlock[i];
-            if (block >= blockCount || blockEmission[block] != BlockEmission::REACHABLE)
-                continue;
-            u16 op = ir->opcodes[i];
-            for (u32 k = 0; k < 4 && valid; k++) {
-                u16 value = ir->GetOperand(i, k);
-                if (!isMember(value)) continue;
-                valid = held[block] == phiOfReg[value] && op != IR::OP_SWITCH &&
-                        op != IR::OP_WAVE_READ_LANE;
-            }
-            // These read their destination: the stored value, the array.
-            if (valid && (op == IR::OP_STORE_OUTPUT || op == IR::OP_ARRAY_STORE) &&
-                isMember(ir->destinations[i])) {
-                valid = held[block] == phiOfReg[ir->destinations[i]];
-            }
-        }
-        for (u32 phi = 0; phi < phiCount && valid; phi++) {
-            if (candidate[phi] && ir->phiVariables[phi] == web) continue;
-            for (u32 op = 0; op < ir->GetPhiOperandCount(phi) && valid; op++) {
-                valid = !isMember(ir->GetPhiOperandValue(phi, op));
-            }
-        }
-        if (!valid) {
+        if (!valid || !readsMatch(members, memberCount)) {
             pendingCount = webStores;
             continue;
         }
@@ -851,9 +909,9 @@ void SPIRVBuilder::PlanPhiVariables() {
     // Each block's stores together, in the order they were planned.
     for (u32 k = 0; k < pendingCount; k++) storeOffsets[pending[k].block + 1]++;
     for (u32 block = 0; block < blockCount; block++) storeOffsets[block + 1] += storeOffsets[block];
-    for (u32 block = 0; block < blockCount; block++) memberAt[block] = storeOffsets[block];
+    for (u32 block = 0; block < blockCount; block++) blocks[block] = storeOffsets[block];
     for (u32 k = 0; k < pendingCount; k++) {
-        stores[memberAt[pending[k].block]++] = {pending[k].variableId, pending[k].value,
+        stores[blocks[pending[k].block]++] = {pending[k].variableId, pending[k].value,
                                                 pending[k].elementPointerTypeId};
     }
 
