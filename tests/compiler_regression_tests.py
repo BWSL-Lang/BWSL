@@ -918,6 +918,44 @@ pipeline BadIdentPipe {
             detail = f"sidecar={sidecar} bindings={bindings}"
         check("attribute_reflection_locations", ok, detail)
 
+        # Declared inputs reserve the same resource prefix for both stages.
+        # Vertex buffers themselves pack only active locations, even when
+        # the pass lists the inputs in reverse order.
+        source = _write_lf(root / "pulled.bwsl", """pipeline Pulled {
+    attributes { position: float3 unused: float2 tint: float4 }
+    resources { scale: float data: buffer<float> }
+    pass "P" {
+        use attributes { tint, unused, position }
+        use resources { scale, data }
+        vertex {
+            output.c = attributes.tint;
+            output.position = float4(attributes.position * resources.scale, resources.data[0]);
+        }
+        fragment { output.color = input.c * resources.scale + resources.data[1]; }
+    }
+}""")
+        for selected in ("both", "vertex", "fragment"):
+            directory = root / f"pulled_{selected}"
+            flags = [] if selected == "both" else ["-stage", selected]
+            result = _run([compiler, source, "-bindings", "-spv", "-metal", "-o", directory, *flags], root)
+            if result.returncode:
+                check(f"pulling_{selected}", False, result.stdout)
+                continue
+            metadata = json.loads((directory / "pulled.bindings.json").read_text())
+            attrs = {a["location"]: (a["bufferSet"], a["bufferBinding"])
+                     for a in metadata["attributes"] if "bufferBinding" in a}
+            slots = {r["name"]: (r["set"], r["binding"]) for r in metadata["resources"]}
+            check(f"pulling_{selected}_reflection",
+                  attrs == ({} if selected == "fragment" else {0: (0, 0), 2: (0, 1)})
+                  and slots == {"scale": (0, 3), "data": (1, 4)}, str(metadata))
+            for stage in ("vertex", "fragment"):
+                if selected not in ("both", stage):
+                    continue
+                path = directory / f"pulled.{stage[:4]}.metal"
+                buffers = sorted(map(int, re.findall(r"\[\[buffer\((\d+)\)\]\]", path.read_text())))
+                check(f"pulling_{selected}_{stage}", buffers == ([0, 1, 3, 4] if stage == "vertex" else [3, 4]),
+                      str(buffers))
+
     print(f"Compiler regressions: {passed} passed, {failed} failed")
     return passed, failed
 

@@ -4493,12 +4493,10 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
             reflectionConfig.vertexPullingMode = config.outputGlslEs
                 ? ResourceReflectionConfig::VertexPullingMode::Disabled
                 : ResourceReflectionConfig::VertexPullingMode::SeparateBuffers;
-            reflectionConfig.attributeMask = 0;
-            if (!config.outputGlslEs) {
-                reflectionConfig.attributeMask = haveVertexReflectionAnalysis
-                    ? static_cast<u16>(vertexReflectionAnalysis.usedAttributeMask)
-                    : BuildPassAttributeMask(context.ast, specializedPipelineRef, pipeline.passes[passIdx]);
-            }
+            // Both SPIR-V stages reserve the entire pass interface, including
+            // unused inputs. Only the emitted attribute buffers use the live mask.
+            reflectionConfig.attributeMask = config.outputGlslEs ? 0
+                : BuildPassAttributeMask(context.ast, specializedPipelineRef, pipeline.passes[passIdx]);
             reflectionConfig.baseBufferBinding = 0;
             reflectionConfig.descriptorSet = 0;
 
@@ -4527,7 +4525,8 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
 
             std::vector<ReflectedAttributeBinding> attributes;
             if (!pass.vertexShader.IsNull()) {
-                attributes = BuildResolvedAttributeReflection(&context.ast, &pipeline, &pass, sourceBase);
+                attributes = BuildResolvedAttributeReflection(&context.ast, &pipeline, &pass, sourceBase,
+                    &reflectionConfig, haveVertexReflectionAnalysis ? &vertexReflectionAnalysis : nullptr);
             }
             std::string bindingsPath = outputStemPath + ".bindings.json";
             std::string bindingsJson = BuildResourceBindingsJson(

@@ -195,6 +195,14 @@ use attributes { position, normal? }
 
 This introduces an implicit variant fact named `has_normal`.
 
+The CLI's `-bindings` output preserves each attribute's declaration
+`location`. For a vertex shader using separate storage buffers, an active
+attribute also has `bufferSet` and `bufferBinding`. Streams are packed by
+active location. For example, active locations 0 and 2 use buffers 0 and 1
+even when the pass lists location 2 first. An unused input has no buffer
+fields. The pass still reserves its full declared input range when assigning
+resource bindings, so a separate fragment build uses the same layout.
+
 ## `use resources`
 
 Passes opt into resource use with:

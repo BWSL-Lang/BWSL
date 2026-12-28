@@ -177,6 +177,10 @@ inline std::string BuildPrettyResourceBindingsJson(
             json += "    {\n";
             json += "      \"name\": \"" + EscapeJsonString(attr.name) + "\",\n";
             json += "      \"type\": \"" + EscapeJsonString(attr.type) + "\",\n";
+            if (attr.bufferBinding != UINT32_MAX) {
+                json += "      \"bufferSet\": " + std::to_string(attr.bufferSet) + ",\n";
+                json += "      \"bufferBinding\": " + std::to_string(attr.bufferBinding) + ",\n";
+            }
             json += "      \"location\": " + std::to_string(attr.location) + "\n";
             json += "    }";
             if (i + 1 < attributes->size()) json += ",";
