@@ -1,0 +1,7 @@
+pipeline InvalidScalarConstructor {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            uint x = uint(1, 2);
+        }
+    }
+}

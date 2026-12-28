@@ -1236,6 +1236,7 @@ inline u16 IRLowering::TryConvertScalarConstant(u16 reg, CoreType targetType) {
   else if (sourceType == CoreType::UINT) value = program.uintConstants[IR::UintConstantIndex(reg)];
   else if (sourceType == CoreType::BOOL) value = program.boolConstants[IR::BoolConstantIndex(reg)];
   else return 0xFFFF;
+  if (targetType == CoreType::BOOL) return builder.EmitConstantBool(value != 0.0);
   if (targetType == CoreType::FLOAT) return builder.EmitConstant(static_cast<float>(value));
   if (targetType != CoreType::INT && targetType != CoreType::UINT) return 0xFFFF;
   if (sourceType == CoreType::FLOAT) {
@@ -1358,7 +1359,7 @@ inline u16 IRLowering::TryFoldVectorArithmetic(OpCode op, u16 left, u16 right) {
   return dest;
 }
 
-inline u16 IRLowering::ConvertRegisterToType(u16 reg, CoreType targetType) {
+inline u16 IRLowering::ConvertRegisterToType(u16 reg, CoreType targetType, u16 dest) {
   CoreType sourceType = GetRegisterType(reg);
   if (sourceType == targetType) {
     return reg;
@@ -1385,10 +1386,10 @@ inline u16 IRLowering::ConvertRegisterToType(u16 reg, CoreType targetType) {
 
   u16 constant = TryConvertScalarConstant(reg, targetType);
   if (constant != 0xFFFF) return constant;
-  u16 converted = AllocateRegister();
-  builder.EmitInstruction(convOp, converted, reg);
-  SetRegisterType(converted, targetType);
-  return converted;
+  if (dest == IR::UnusedOperand) dest = AllocateRegister();
+  builder.EmitInstruction(convOp, dest, reg);
+  SetRegisterType(dest, targetType);
+  return dest;
 }
 
 // Type name as written in source, for diagnostics.

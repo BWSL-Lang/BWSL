@@ -1096,7 +1096,8 @@ struct IRLowering {
   // Helper functions
   //==========================================================================
 
-  u16 EnsureBoolCondition(u16 condReg, NodeRef expr = NodeRef::Null());
+  u16 EnsureBoolCondition(u16 condReg, NodeRef expr = NodeRef::Null(),
+                          u16 boolReg = IR::UnusedOperand);
 
   // True when `ref` can be evaluated unconditionally: no side effects, no
   // loads that a guard could be protecting (array indexing, dereference),
@@ -1125,7 +1126,7 @@ struct IRLowering {
 
   u16 EmitConstantUint(u32 value);
 
-  u16 ConvertRegisterToType(u16 reg, CoreType targetType);
+  u16 ConvertRegisterToType(u16 reg, CoreType targetType, u16 dest = IR::UnusedOperand);
   // Reports a value that can't be stored as `targetType` without an explicit
   // conversion. `targetStructHash` names the target struct when it is known.
   bool CheckStoreShape(NodeRef node, u16 valueReg, CoreType targetType,
