@@ -1,0 +1,28 @@
+pipeline EvalArrayVectors {
+    resources { output: buffer<int> }
+
+    columns :: (int[2][3] table) -> int {
+        eval int n = table[0].length;
+        return n;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            eval int result = 0;
+            eval {
+                const int2[2] pairs = {int2(3, 5), int2(7, 11)};
+                result = pairs[0][1] + pairs[1].x;
+                resources.output[0] = pairs[1][1] + pairs.length;
+            }
+            resources.output[1] = result;
+
+            eval uint3 lanes = uint3(1u, 2u, 3u);
+            eval uint lane = lanes[lanes[0]];
+            resources.output[2] = int(lane);
+
+            int[2][3] table = {10, 11, 12, 13, 14, 15};
+            resources.output[3] = columns(table);
+        }
+    }
+}

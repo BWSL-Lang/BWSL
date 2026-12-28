@@ -36,6 +36,7 @@ struct EvalStateSoA {
     void* comptimeUser;
     ComptimeLookup (*lookupComptimeBinding)(void* user, u32 nameHash, LiteralValue* outValue);
     bool (*updateComptimeBinding)(void* user, u32 nameHash, const LiteralValue& value);
+    bool (*evaluateComptimeArray)(EvalStateSoA* state, NodeRef expr, LiteralValue* outValue);
     bool (*evaluateComptimeFunction)(void* user, NodeRef call, const LiteralValue* args,
                                     u32 argCount, LiteralValue* outValue);
 };
@@ -57,6 +58,9 @@ public:
     static bool EvaluateUnaryOp(EvalStateSoA* state, NodeRef node, LiteralValue* outValue);
     static bool EvaluateFunctionCall(EvalStateSoA* state, NodeRef node, LiteralValue* outValue);
     static bool EvaluateSwizzle(EvalStateSoA* state, NodeRef node, LiteralValue* outValue);
+
+    // Read one checked lane using the same scalar type as a one-component swizzle.
+    static LiteralValue VectorElement(const LiteralValue& vector, u32 index);
 
     // Writes value into the components of vector named by a swizzle member
     // (e.g. .xz). One component takes a scalar, converted like an eval

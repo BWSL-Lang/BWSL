@@ -19,6 +19,8 @@ struct ArrayBinding {
     ArenaArray<u32> dimensions;
     u32 length;
     u32 firstValue = INVALID_U32;
+    NodeRef globalDecl{};
+    bool compileOnly = false;
 };
 
 struct ComptimeState {
@@ -321,6 +323,8 @@ static bool EvalUpdateHook(void* user, u32 nameHash, const LiteralValue& value) 
     return UpdateBinding(static_cast<ComptimeState*>(user), nameHash, value);
 }
 
+static bool EvalArrayHook(EvalStateSoA* eval, NodeRef expr, LiteralValue* result);
+
 static bool EvalExpression(ComptimeState* state, NodeRef expr, LiteralValue* outValue,
                            bool includeStageInputs = true) {
     EvalStateSoA evalState;
@@ -329,6 +333,7 @@ static bool EvalExpression(ComptimeState* state, NodeRef expr, LiteralValue* out
     evalState.lookupComptimeBinding = includeStageInputs ? EvalLookupHook<true> : EvalLookupHook<false>;
     evalState.updateComptimeBinding = EvalUpdateHook;
     evalState.evaluateComptimeFunction = EvalFunctionHook;
+    evalState.evaluateComptimeArray = EvalArrayHook;
     return CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, expr) &&
            CompileTimeEvaluatorSoA::EvaluateNode(&evalState, expr, outValue);
 }
@@ -365,7 +370,8 @@ static void AddArrayBinding(ComptimeState* state, u32 nameHash, const ArrayBindi
 static void BindArray(ComptimeState* state, NodeRef node, bool requireValues) {
     const auto decl = state->ast->GetVariableDecl(node);
     ArrayBinding array{decl.type, decl.arraySizes, decl.arrayLength};
-    if (requireValues || state->ast->forCollections.count) {
+    array.compileOnly = requireValues;
+    if (requireValues || decl.isConst) {
         const u32 first = state->values.count;
         if (CollectArrayValues(state, decl, TypeInfoFromTypeName(decl.type), requireValues)) {
             array.firstValue = first;
@@ -405,14 +411,120 @@ static bool FindArray(ComptimeState* state, NodeRef source, ArrayBinding* array)
     if (!variable.isConst || !IsArray(variable.typeInfo) || variable.constDecl.IsNull()) return false;
     const auto decl = ast.GetVariableDecl(variable.constDecl);
     *array = {decl.type, decl.arraySizes, decl.arrayLength};
-    // Pipeline and module initializers cannot refer to a caller's locals.
+    array->globalDecl = variable.constDecl;
+    return true;
+}
+
+static bool EvalIndex(EvalStateSoA* eval, NodeRef index, u32 length, u32* value) {
+    auto* state = static_cast<ComptimeState*>(eval->comptimeUser);
+    LiteralValue coordinate{};
+    if (!CompileTimeEvaluatorSoA::EvaluateNode(eval, index, &coordinate)) return false;
+    if (coordinate.type != LiteralValue::INT && coordinate.type != LiteralValue::UINT) {
+        Report(state, index, "A compile-time index must be an int or uint scalar");
+        return false;
+    }
+    *value = coordinate.type == LiteralValue::UINT ? coordinate.uintValue : u32(coordinate.intValue);
+    if (*value >= length) {
+        Report(state, index, "Compile-time index is out of bounds");
+        return false;
+    }
+    return true;
+}
+
+// A null result is a feasibility query from CanEvaluateNode. Do not execute
+// any indices or check their values until evaluation selects this expression.
+static bool EvalArrayHook(EvalStateSoA* eval, NodeRef expr, LiteralValue* result) {
+    auto* state = static_cast<ComptimeState*>(eval->comptimeUser);
+    AST& ast = *state->ast;
+    const bool length = expr.Type() == ASTNodeType::MEMBER_ACCESS;
+    NodeRef source = length ? ast.GetMemberAccess(expr).object : expr;
+    std::vector<NodeRef> indices;
+    while (source.Type() == ASTNodeType::ARRAY_ACCESS) {
+        const auto& access = ast.GetArrayAccess(source);
+        indices.push_back(access.index);
+        source = access.array;
+    }
+
+    ArrayBinding array{};
+    const bool foundArray = FindArray(state, source, &array);
+    const u32 rank = array.dimensions.count;
+    if (length) {
+        // Like runtime lowering, .length is a property of the dimension.
+        // Partial subscripts select the dimension without reading elements.
+        if (indices.size() >= rank) return false;
+        if (result) {
+            result->type = LiteralValue::INT;
+            result->intValue = static_cast<int>(array.dimensions[indices.size()]);
+        }
+        return true;
+    }
+    // A subscript after the last array dimension indexes a vector, as
+    // does a subscript on an eval variable or a constructor result.
+    if (!foundArray || indices.size() > rank) {
+        const auto access = ast.GetArrayAccess(expr);
+        if (!result) {
+            return CompileTimeEvaluatorSoA::CanEvaluateNode(eval, access.array) &&
+                   CompileTimeEvaluatorSoA::CanEvaluateNode(eval, access.index);
+        }
+        LiteralValue vector{};
+        if (!CompileTimeEvaluatorSoA::EvaluateNode(eval, access.array, &vector)) return false;
+        if (!vector.IsVector()) {
+            Report(state, expr, "A compile-time subscript requires an array or vector");
+            return false;
+        }
+        u32 index;
+        if (!EvalIndex(eval, access.index, vector.VectorSize(), &index)) return false;
+        *result = CompileTimeEvaluatorSoA::VectorElement(vector, index);
+        return true;
+    }
+    if (array.firstValue == INVALID_U32 && array.globalDecl.IsNull()) return false;
+    if (!result) {
+        for (auto index : indices)
+            if (!CompileTimeEvaluatorSoA::CanEvaluateNode(eval, index)) return false;
+        return true;
+    }
+    if (indices.size() != rank) {
+        Report(state, expr, "Compile-time array access requires one index per dimension");
+        return false;
+    }
+    u32 offset = 0;
+    for (u32 dim = 0; dim < rank; ++dim) {
+        NodeRef index = indices[rank - 1 - dim];
+        u32 value;
+        if (!EvalIndex(eval, index, array.dimensions[dim], &value)) return false;
+        offset = offset * array.dimensions[dim] + value;
+    }
+    if (array.firstValue != INVALID_U32) {
+        *result = state->values[array.firstValue + offset].value;
+        return true;
+    }
+
+    // Global arrays may be large. Read just the selected initializer under
+    // its own lexical scope and share the evaluator's depth and work limits.
+    const auto decl = ast.GetVariableDecl(array.globalDecl);
+    if (decl.initializer.Type() != ASTNodeType::BLOCK) return false;
+    const auto items = ast.GetBlock(decl.initializer).statements;
+    if (offset >= items.count) return false;
     const u32 savedFirst = state->firstFunctionBinding;
     state->firstFunctionBinding = state->bindings.count;
-    const u32 first = state->values.count;
-    if (CollectArrayValues(state, decl, TypeInfoFromTypeName(decl.type), false))
-        array->firstValue = first;
+    const bool ok = CompileTimeEvaluatorSoA::EvaluateNode(eval, items[offset], result) &&
+                    CoerceLiteralToType(TypeInfoFromTypeName(decl.type), result);
     state->firstFunctionBinding = savedFirst;
-    return true;
+    return ok;
+}
+
+// Only declarations consumed by an eval block need substitution in emitted
+// statements. Ordinary arrays retain normal runtime reads and diagnostics.
+static bool IsEvalArray(ComptimeState* state, NodeRef object) {
+    if (!state->arrays.count) return false;
+    while (object.Type() == ASTNodeType::ARRAY_ACCESS)
+        object = state->ast->GetArrayAccess(object).array;
+    if (object.Type() != ASTNodeType::IDENTIFIER ||
+        state->ast->identifierConstBindingHashes[object.Index()]) return false;
+    u32 index;
+    if (!LookupBindingIndex(state, state->ast->GetIdentifier(object).name.nameHash, &index)) return false;
+    const u32 slot = state->bindings[index].arraySlot;
+    return slot != INVALID_U32 && state->arrays[slot].compileOnly;
 }
 
 static bool CheckExecutedBudget(ComptimeState* state, NodeRef node) {
@@ -500,9 +612,23 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
     u32 line = state->ast->GetLine(node);
     u32 col = state->ast->GetColumn(node);
 
+    if ((node.Type() == ASTNodeType::ARRAY_ACCESS && IsEvalArray(state, node)) ||
+        (node.Type() == ASTNodeType::MEMBER_ACCESS &&
+         state->ast->GetMemberAccess(node).member.nameHash == Utils::HashStr("length") &&
+         IsEvalArray(state, state->ast->GetMemberAccess(node).object))) {
+        LiteralValue value{};
+        if (EvalExpression(state, node, &value)) return MakeLiteralNode(state->ast, value, line, col);
+        if (!state->hadError) Report(state, node, "An eval array requires compile-time indices");
+        return NodeRef::Null();
+    }
+
     switch (node.Type()) {
         case ASTNodeType::IDENTIFIER: {
             const IdentifierData& src = state->ast->GetIdentifier(node);
+            if (IsEvalArray(state, node)) {
+                Report(state, node, "An eval array must be indexed before use in a runtime expression");
+                return NodeRef::Null();
+            }
             LiteralValue value;
             if (LookupBindingValue(state, src.name.nameHash, &value)) {
                 NodeRef lit = MakeLiteralNode(state->ast, value, line, col);
@@ -778,6 +904,10 @@ static bool ExecuteSwizzleAssignmentIfComptime(ComptimeState* state, NodeRef stm
 
 static bool ExecuteAssignmentIfComptime(ComptimeState* state, NodeRef stmt) {
     const AssignmentData& assign = state->ast->GetAssignment(stmt);
+    if (IsEvalArray(state, assign.target)) {
+        Report(state, assign.target, "Cannot assign to a compile-time constant array");
+        return true;
+    }
     if (assign.target.Type() == ASTNodeType::MEMBER_ACCESS) {
         return ExecuteSwizzleAssignmentIfComptime(state, stmt);
     }
@@ -868,6 +998,15 @@ static bool ExecuteEvalForCollection(ComptimeState* state, NodeRef stmt, BlockDa
         return false;
     }
     const auto elementType = TypeInfoFromTypeName(array.type);
+    if (array.globalDecl.IsValid()) {
+        // Only a collection loop needs all the global elements.
+        const auto decl = ast.GetVariableDecl(array.globalDecl);
+        const u32 savedFirst = state->firstFunctionBinding;
+        state->firstFunctionBinding = state->bindings.count;
+        const u32 first = state->values.count;
+        if (CollectArrayValues(state, decl, elementType, false)) array.firstValue = first;
+        state->firstFunctionBinding = savedFirst;
+    }
     const NodeRef iterator = loop.iteratorVar;
     ArenaString name;
     if (iterator.Type() == ASTNodeType::VARIABLE_DECL) {
@@ -1248,26 +1387,31 @@ static bool EvalFunctionHook(void* user, NodeRef call, const LiteralValue* args,
     return ok;
 }
 
-static bool ProcessBlock(ComptimeState* state, NodeRef blockRef) {
-    if (blockRef.IsNull() || blockRef.Type() != ASTNodeType::BLOCK) return true;
-    ArenaArray<NodeRef> inputStatements = state->ast->GetBlock(blockRef).statements;
+// Keep the lifetime of a statement list separate from its lexical scope.
+// Pass constants remain visible while processing the functions and stages.
+static ArenaArray<NodeRef> ProcessStatements(ComptimeState* state, ArenaArray<NodeRef> inputStatements) {
     u32 inputCount = inputStatements.count;
     BlockData rewritten{};
     rewritten.statements.Init(state->arena, inputCount > 0 ? inputCount : 1);
 
     u32 listStart = state->emittedStatements.count;
-    PushScope(state);
     for (u32 i = 0; i < inputCount && !state->hadError; i++) {
         ExecuteStatement(state, inputStatements[i], rewritten, false);
     }
-    PopScope(state);
 
     ComptimeEmitList emitList{};
     emitList.firstStatement = listStart;
     emitList.statementCount = state->emittedStatements.count - listStart;
     state->emitLists.Push(state->arena, emitList);
 
-    state->ast->GetBlock(blockRef).statements = rewritten.statements;
+    return rewritten.statements;
+}
+
+static bool ProcessBlock(ComptimeState* state, NodeRef blockRef) {
+    if (blockRef.IsNull() || blockRef.Type() != ASTNodeType::BLOCK) return true;
+    BindingScope scope(state);
+    const auto statements = state->ast->GetBlock(blockRef).statements;
+    state->ast->GetBlock(blockRef).statements = ProcessStatements(state, statements);
     return !state->hadError;
 }
 
@@ -1335,15 +1479,10 @@ static bool ProcessPass(ComptimeState* state, NodeRef passRef) {
         return stage.body.IsNull() || ProcessBlock(state, stage.body);
     };
 
-    if (pass.consts.count > 0) {
-        NodeRef wrapper = ASTFactory::MakeBlock(state->ast, state->ast->GetLine(pass.consts[0]),
-                                                state->ast->GetColumn(pass.consts[0]));
-        for (u32 i = 0; i < pass.consts.count; i++) {
-            state->ast->GetBlock(wrapper).statements.Push(state->arena, pass.consts[i]);
-        }
-        if (!ProcessBlock(state, wrapper)) return false;
-        const BlockData& processed = state->ast->GetBlock(wrapper);
-        pass.consts = processed.statements;
+    BindingScope scope(state);
+    if (pass.consts.count) {
+        pass.consts = ProcessStatements(state, pass.consts);
+        if (state->hadError) return false;
     }
 
     for (u32 i = 0; i < pass.functions.count; i++) {

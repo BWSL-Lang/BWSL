@@ -274,6 +274,25 @@ eval float g = tint.y;
 tint = float3(tint.x, 1.0, tint.z);
 ```
 
+### Compile-time Array and Vector Reads
+
+Compile-time expressions can read elements of a named `const` array with
+compile-time elements. They can also index numeric vectors. Each index must
+be an `int` or `uint` scalar within the corresponding dimension. The indices
+are evaluated from left to right. A read of a multidimensional array needs
+one index per dimension.
+
+The `.length` property gives the size of the next dimension, including on
+fixed-size runtime arrays and array parameters. An array declared inside an
+`eval` block only exists during expansion. Use a compile-time index when
+reading it in an emitted statement.
+
+```bwsl
+const int[2][3] grid = {3, 4, 5, 6, 7, 8};
+eval int columns = grid[0].length; // 3
+eval int last = grid[1][columns - 1]; // 8
+```
+
 ### Eval Functions
 
 Pipeline-scope eval functions can be called with compile-time arguments from eval
