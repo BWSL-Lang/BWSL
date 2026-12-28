@@ -60,11 +60,15 @@ python3 tests/run_tests.py --all-validators --equivalence
 make wasm
 node tests/wasm_smoke.mjs
 python3 tests/run_compiler_service_smoke.py --runner build/equiv_runner
+python3 tests/run_compiler_service_smoke.py --spirv-tools-library build/spirv-tools-build/source/libSPIRV-Tools.a
 ```
 
 The service smoke test can run without `--runner` for compilation and reflection
 checks. With the runner it also draws a triangle in both vertex pulling modes
-and checks the pixels with optimizations on and off.
+and dispatches a compute pass with optimizations on and off. By default the
+service uses the external `spirv-val` tool. The library option builds it with
+`USE_SPIRV_TOOLS_LIB` to validate in memory. Both runs check concurrent
+validation of valid and incomplete modules.
 
 On a Mac with a Metal device, run `python3 tests/run_metal_service_smoke.py`
 to check native library creation, pipeline setup, pixel readback and hot reload.

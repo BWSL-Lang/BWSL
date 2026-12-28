@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bwsl_spirv_tools.h"
 #include "bwsl_spirv_backend.h"
 #include "bwsl_ir_lowering.h"
 #include "bwsl_ir_analysis.h"
@@ -83,7 +84,7 @@ struct CompilationConfig {
     bool preserveBindings = true;  // Keep original binding numbers through spirv-cross
 
     // Validation options
-    bool validateSpirv = true;     // Run spirv-val on generated SPIR-V
+    bool validateSpirv = true;     // Validate generated SPIR-V
 
     // Which optimizations run (see bwsl_optimizations.h)
     OptimizationSet optimizations = Optimizations::Default();
@@ -121,43 +122,20 @@ inline std::string MakeVariantKey(const std::string& pipeline, const std::string
 // SPIR-V Validation Utility
 // ============================================================================
 
-// Runs spirv-val on the given SPIR-V binary
-// Returns empty string on success, error message on failure
-inline std::string ValidateSpirvBinary(const std::vector<u32>& spirv, const std::string& stageName = "") {
-    // Write to temp file
-    std::string tempPath = "/tmp/bwsl_validate_" + stageName + ".spv";
-    std::ofstream outFile(tempPath, std::ios::binary);
-    if (!outFile.is_open()) {
-        return "Failed to write temp file for validation";
-    }
-    outFile.write(reinterpret_cast<const char*>(spirv.data()), spirv.size() * sizeof(u32));
-    outFile.close();
-
-    // Run spirv-val
-    std::string cmd = "spirv-val \"" + tempPath + "\" 2>&1";
-    std::array<char, 4096> buffer;
-    std::string result;
-
-    FILE* pipe = popen(cmd.c_str(), "r");
-    if (!pipe) {
-        return "Failed to run spirv-val (not installed?)";
-    }
-
-    while (fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
-        result += buffer.data();
-    }
-
-    int status = pclose(pipe);
-
-    // Clean up temp file
-    std::filesystem::remove(tempPath);
-
-    // Check result - empty or no "error" means success
-    if (status == 0 && (result.empty() || result.find("error") == std::string::npos)) {
-        return "";  // Success
-    }
-
-    return result.empty() ? "spirv-val returned error code " + std::to_string(status) : result;
+// Keep the stage parameter for source compatibility. It is not a filename.
+inline std::string ValidateSpirvBinary(const std::vector<u32>& spirv, const std::string& = "") {
+#ifdef USE_SPIRV_TOOLS_LIB
+    return ToolCommon::ValidateSpirvInMemory(spirv);
+#else
+    ToolCommon::TemporarySpirv input;
+    if (!input.Write(spirv)) return "Failed to write temp file for validation";
+    auto result = ToolCommon::RunCommandWithStatus(
+        "spirv-val " + ToolCommon::ShellQuote(input.Path()) + " 2>&1");
+    if (!result.launched) return "Failed to run spirv-val";
+    if (result.exitCode == 0) return {};
+    if (!result.output.empty()) return result.output;
+    return "spirv-val returned error code " + std::to_string(result.exitCode);
+#endif
 }
 
 // ============================================================================

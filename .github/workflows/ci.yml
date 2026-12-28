@@ -76,8 +76,11 @@ jobs:
       - name: Build equivalence runner
         run: make equiv_runner
 
-      - name: Exercise the compiler service, runtime cache and vertex draws
+      - name: Exercise the compiler service with external validation, draw and dispatch
         run: python3 tests/run_compiler_service_smoke.py --runner build/equiv_runner
+
+      - name: Check in-memory SPIR-V validation through the compiler service
+        run: python3 tests/run_compiler_service_smoke.py --spirv-tools-library build/spirv-tools-build/source/libSPIRV-Tools.a
 
       - name: Run numerical equivalence tests
         run: python3 tests/run_tests.py --equivalence --no-spirv-val

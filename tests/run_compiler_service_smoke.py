@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, default=ROOT / 'build/compiler-service-smoke')
 parser.add_argument('--runner', type=Path, help='Run vertex draws and compute dispatches with this equiv_runner')
+parser.add_argument('--spirv-tools-library', type=Path, help='Validate in memory using libSPIRV-Tools.a')
 args = parser.parse_args()
 output = args.output.resolve()
 output.mkdir(parents=True, exist_ok=True)
@@ -29,13 +30,18 @@ for name, source in [('LoweringOverflow', lowering_overflow_shader()),
     (fixtures / f'{name}.bwsl').write_text(source, encoding='utf-8')
 includes = sorted({p.parent for p in (ROOT / 'src').rglob('*.h')})
 binary = output / 'service-smoke'
+tools_flags = []
+if args.spirv_tools_library:
+    tools_flags = ['-DUSE_SPIRV_TOOLS_LIB', f'-I{ROOT / "vendor/SPIRV-Tools/include"}',
+                   f'-I{ROOT / "vendor/SPIRV-Headers/include"}', str(args.spirv_tools_library)]
 subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O0',
                 *[f'-I{p}' for p in includes], f'-I{ROOT / "vendor"}',
-                str(ROOT / 'tests/compiler_service_smoke.cpp'), '-o', str(binary)], check=True)
+                str(ROOT / 'tests/compiler_service_smoke.cpp'), *tools_flags, '-o', str(binary)], check=True)
 result = subprocess.run([str(binary), str(fixtures)], capture_output=True,
-                        text=True, check=True, timeout=60)
+                        text=True, timeout=60)
 print(result.stdout, end='')
 print(result.stderr, end='')
+result.check_returncode()
 for message in ['Shader register limit exceeded', 'SSA register limit exceeded']:
     assert re.search(r'line [1-9]\d*:[1-9]\d*: ' + message, result.stderr), result.stderr
     assert result.stderr.count(message) == 1, result.stderr
