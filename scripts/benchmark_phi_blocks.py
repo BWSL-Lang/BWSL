@@ -34,6 +34,35 @@ def shader(count: int) -> str:
 """
 
 
+def variable_shader(count: int, group_size: int) -> str:
+    """Carry each variable across two branch merges that share a live range."""
+    lines = [f"uint a{n} = i + {n + 1}u;" for n in range(count)]
+    width = group_size or count
+    for start in range(0, count, width):
+        group = range(start, min(start + width, count))
+        for bit in (0, 1):
+            lines.append(f"@branch if ((i & {1 << bit}u) != 0u) {{")
+            lines.extend(f"    a{n} += {n + bit + 2}u;" for n in group)
+            lines.append("} else {")
+            lines.extend(f"    a{n} ^= {n + bit + 5}u;" for n in group)
+            lines.append("}")
+        lines.extend(f"sum ^= a{n};" for n in group)
+    body = "\n            ".join(lines)
+    return f"""pipeline Variables {{
+    resources {{ output: buffer<uint> }}
+    pass "P" {{
+        use resources {{ output }}
+        compute "C" [8, 1, 1] {{
+            uint i = input.global_id.x;
+            uint sum = 0u;
+            {body}
+            resources.output[i] = sum;
+        }}
+    }}
+}}
+"""
+
+
 def measure(compiler: Path, source: Path, output: Path):
     result = subprocess.run(
         [str(compiler.resolve()), str(source), "-timing", "-validation", "strict", "-o", str(output)],
@@ -50,16 +79,20 @@ def main():
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, default=Path("build/bwslc"))
     parser.add_argument("--runs", type=int, default=9)
+    parser.add_argument("--variables", choices=("wide", "grouped"),
+                        help="Measure variable planning across two @branch merges, all at once or in groups of four")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
 
     print("Median milliseconds, excluding validation. Every module is validated and byte-compared.")
-    print("branches  compiler   CFG + SSA   SPIR-V gen   BWSL compile")
+    axis = "variables" if args.variables else "branches"
+    print(f"{axis:>9}  compiler   CFG + SSA   SPIR-V gen   BWSL compile")
     with TemporaryDirectory() as tmp:
         for count in (64, 256, 512, 1024):
-            source = Path(tmp) / f"branches_{count}.bwsl"
-            source.write_text(shader(count), encoding="utf-8")
+            source = Path(tmp) / f"{axis}_{count}.bwsl"
+            text = variable_shader(count, 4 if args.variables == "grouped" else 0) if args.variables else shader(count)
+            source.write_text(text, encoding="utf-8")
             timings = {"baseline": [], "candidate": []}
             reference = None
             for n in range(args.runs + 1):
@@ -68,12 +101,12 @@ def main():
                     if reference is None:
                         reference = binary
                     if binary != reference:
-                        raise RuntimeError(f"Different SPIR-V at {count} branches on {name}, run {n}")
+                        raise RuntimeError(f"Different SPIR-V at {count} {axis} on {name}, run {n}")
                     if n:
                         timings[name].append(times)
             for name, samples in timings.items():
                 cfg, spirv, total = map(median, zip(*samples))
-                print(f"{count:8} {name:>10} {cfg:11.3f} {spirv:12.3f} {total:14.3f}")
+                print(f"{count:9} {name:>10} {cfg:11.3f} {spirv:12.3f} {total:14.3f}")
 
 
 if __name__ == "__main__":

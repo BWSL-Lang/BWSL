@@ -1,5 +1,6 @@
 {
     "output_size": 32,
     "output_type": "float",
-    "tolerance": 1e-3
+    "tolerance": 1e-3,
+    "expected_values": [10.0575, 21.2755, 24.496, 94.4665, 130.687, 53.9075, 63.1254, 74.3458]
 }
