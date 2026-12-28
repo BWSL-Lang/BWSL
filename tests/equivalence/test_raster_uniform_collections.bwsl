@@ -1,0 +1,25 @@
+pipeline RasterUniformCollections {
+    struct Entry { float length; float value; };
+    resources { weights: float[3] entries: Entry[2] }
+    pass "P" {
+        use resources { weights, entries }
+        vertex {
+            float2[3] p;
+            p[0] = float2(-1.0, -1.0);
+            p[1] = float2(3.0, -1.0);
+            p[2] = float2(-1.0, 3.0);
+            output.position = float4(p[input.vertex_id], 0.0, 1.0);
+        }
+        fragment {
+            float sum = 0.0;
+            for (float weight in resources.weights) { sum += weight; }
+            float total = 0.0;
+            for (entry in resources.entries) {
+                entry.length += 1.0;
+                total += entry.length * entry.value;
+            }
+            output.color = float4(sum, total, float(resources.weights.length),
+                                  float(resources.entries.length) + resources.entries[1].length);
+        }
+    }
+}

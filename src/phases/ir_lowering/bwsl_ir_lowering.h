@@ -687,7 +687,10 @@ struct IRLowering {
     ~LowerDepthGuard() { --d; }
   };
 
-  u16 LowerExpression(NodeRef ref, bool discardResult = false);
+  // A buffer or fixed uniform array can provide elements, but cannot be
+  // used as a single value even though its register has the element type.
+  enum class ExpressionUse { Value, Statement, Collection };
+  u16 LowerExpression(NodeRef ref, ExpressionUse use = ExpressionUse::Value);
   u16 LowerNonArrayExpression(NodeRef ref);
   bool IsArrayValue(u16 reg) const {
     return IR::LocalArrayIndex(&program, reg) < program.localArrayCount ||
@@ -1012,7 +1015,7 @@ struct IRLowering {
 
   u16 LowerStoragePointerForAtomic(NodeRef ref);
 
-  u16 LowerMemberAccess(NodeRef ref);
+  u16 LowerMemberAccess(NodeRef ref, ExpressionUse use);
   const EnumData *ResolveEnumQualifier(NodeRef object) const;
 
   u16 LowerFunctionCall(NodeRef ref);
@@ -1072,6 +1075,7 @@ struct IRLowering {
 
   u16 LowerTextureSample(NodeRef ref);
 
+  const ResourceData* FindResource(NodeRef expr) const;
   // Texture arrays ("textures: texture2D[4]") bind element i at slot
   // bindingIndex + i. A constant index lowers to that slot's texture; a
   // dynamic one, only allowed as a texture function's texture argument,

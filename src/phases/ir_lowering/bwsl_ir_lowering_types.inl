@@ -1145,7 +1145,7 @@ inline bool IRLowering::LowerSubscript(const ArrayAccessData &access,
   if (depth == 1 || root.Type() == ASTNodeType::IDENTIFIER ||
       (root.Type() == ASTNodeType::MEMBER_ACCESS &&
        ast->GetMemberAccess(root).isModuleQualified)) {
-    base = LowerExpression(root);
+    base = LowerExpression(root, ExpressionUse::Collection);
     if (const auto *dims = ArrayDimensions(base)) {
       if (depth < dims->count) {
         ReportErrorAt(access.index, "Error: expected one index for each array dimension\n");
@@ -1165,9 +1165,11 @@ inline bool IRLowering::LowerSubscript(const ArrayAccessData &access,
     return CheckConstIndexInBounds(index, access.index, it->second.length);
   if (IR::IsRegister(base)) {
     const u32 storage = program.registerStorageInfo[base];
-    const u32 shared = storage >> IRProgram::STORAGE_BINDING_SHIFT;
-    if ((storage & IRProgram::STORAGE_IS_SHARED) && shared < program.sharedVarCount)
-      return CheckConstIndexInBounds(index, access.index, program.sharedArraySizes[shared]);
+    const u32 binding = storage >> IRProgram::STORAGE_BINDING_SHIFT;
+    if ((storage & IRProgram::STORAGE_IS_SHARED) && binding < program.sharedVarCount)
+      return CheckConstIndexInBounds(index, access.index, program.sharedArraySizes[binding]);
+    if ((storage & IRProgram::STORAGE_IS_UNIFORM_ARRAY) && binding < 32)
+      return CheckConstIndexInBounds(index, access.index, program.uniformArrayLengths[binding]);
     if (storage & IRProgram::STORAGE_IS_PTR) return true;
   }
   if (mask(GetRegisterType(base)) & TypeMasks::SCALAR_TYPES) {

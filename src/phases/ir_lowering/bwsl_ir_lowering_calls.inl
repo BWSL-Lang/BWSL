@@ -2507,9 +2507,9 @@ inline u16 IRLowering::LowerTextureSample(NodeRef ref) {
     return dest;
 }
 
-// ============= Texture arrays =============
+// ============= Resource lookup and texture arrays =============
 
-inline const ResourceData *IRLowering::FindTextureArrayResource(NodeRef expr) const {
+inline const ResourceData *IRLowering::FindResource(NodeRef expr) const {
   if (expr.IsNull() || expr.Type() != ASTNodeType::MEMBER_ACCESS)
     return nullptr;
   const MemberAccessData &access = ast->GetMemberAccess(expr);
@@ -2520,10 +2520,13 @@ inline const ResourceData *IRLowering::FindTextureArrayResource(NodeRef expr) co
                                           access.member.nameHash);
   if (!sym || sym->kind != SymbolKind::RESOURCE || sym->index >= symbols->resources.count)
     return nullptr;
-  const ResourceData &resource = symbols->resources[sym->index];
-  if (resource.type != ResourceBinding::Texture || resource.arraySize == 0)
-    return nullptr;
-  return &resource;
+  return &symbols->resources[sym->index];
+}
+
+inline const ResourceData *IRLowering::FindTextureArrayResource(NodeRef expr) const {
+  const ResourceData *resource = FindResource(expr);
+  return resource && resource->type == ResourceBinding::Texture && resource->arraySize
+             ? resource : nullptr;
 }
 
 inline CoreType IRLowering::GetResourceHandleType(NodeRef expr, u16 reg) const {
@@ -2537,21 +2540,11 @@ inline CoreType IRLowering::GetResourceHandleType(NodeRef expr, u16 reg) const {
         const ResourceData* textures = FindTextureArrayResource(ast->GetArrayAccess(expr).array);
         return textures ? static_cast<CoreType>(textures->coreType) : CoreType::INVALID;
     }
-    if (expr.Type() != ASTNodeType::MEMBER_ACCESS)
-        return CoreType::INVALID;
-    const MemberAccessData& access = ast->GetMemberAccess(expr);
-    if (access.object.IsNull() || access.object.Type() != ASTNodeType::IDENTIFIER ||
-        ast->GetIdentifier(access.object).identifierKind != SpecialIdentifier::RESOURCES)
-        return CoreType::INVALID;
-    Symbol* sym = SymbolTable::LookupByHash(const_cast<SymbolTableData*>(symbols),
-                                            access.member.nameHash);
-    if (!sym || sym->kind != SymbolKind::RESOURCE || sym->index >= symbols->resources.count)
-        return CoreType::INVALID;
-    const ResourceData& resource = symbols->resources[sym->index];
+    const ResourceData *resource = FindResource(expr);
     // An unindexed texture array is not a handle; its access already reported.
-    if ((resource.type == ResourceBinding::Texture && resource.arraySize == 0) ||
-        resource.type == ResourceBinding::Sampler)
-        return static_cast<CoreType>(resource.coreType);
+    if (resource && ((resource->type == ResourceBinding::Texture && !resource->arraySize) ||
+                     resource->type == ResourceBinding::Sampler))
+        return static_cast<CoreType>(resource->coreType);
     return CoreType::INVALID;
 }
 
