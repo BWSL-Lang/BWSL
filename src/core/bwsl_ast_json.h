@@ -1078,7 +1078,21 @@ inline void AppendNode(std::ostringstream& json, const AST& ast, NodeRef ref, u3
             if (node.statements.count > 2) {
                 AppendNodeField(json, first, "elseBranch", ast, node.statements[2], depth);
             }
-            AppendNodeArrayField(json, first, "statements", ast, node.statements, depth);
+            // These are aliases of the named fields above. Recursively
+            // serializing them again doubles the subtree at every nested if.
+            AppendFieldName(json, first, "statements");
+            json << "[";
+            for (u32 i = 0; i < node.statements.count; ++i) {
+                if (i) json << ",";
+                if (node.statements[i].IsNull()) {
+                    json << "null";
+                    continue;
+                }
+                json << "{\"ref\":";
+                AppendStringValue(json, NodeRefId(node.statements[i]));
+                json << "}";
+            }
+            json << "]";
             break;
         }
         case ASTNodeType::FUNCTION_CALL: {
@@ -1468,7 +1482,8 @@ inline void AppendReferenceIndex(std::ostringstream& json, const AST& ast,
         if (!symbol.type.empty()) {
             AppendStringField(json, symbolFirst, "type", symbol.type);
             if (symbol.kind == "parameter" || symbol.kind == "variable" || symbol.kind == "constant" ||
-                symbol.kind == "struct-field" || symbol.kind == "function" || symbol.kind == "method") {
+                symbol.kind == "struct-field" || symbol.kind == "function" || symbol.kind == "method" ||
+                symbol.kind == "loop-iterator") {
                 AppendFieldName(json, symbolFirst, "typeInfo");
                 AppendDeclarationTypeInfo(json, symbol.type, symbol.arraySizes);
             }

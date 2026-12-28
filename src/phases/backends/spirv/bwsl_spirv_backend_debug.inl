@@ -42,14 +42,7 @@ void AppendLiteral(std::vector<u32>& words, const char* text, u32 length) {
 }  // namespace
 
 u32 SPIRVBuilder::DebugConstant(u32 value) {
-  for (const auto& entry : debugConstants) {
-    if (entry.first == value) return entry.second;
-  }
-  u32 id = AllocateId();
-  u32 ops[] = {GetTypeId(CoreType::UINT), id, value};
-  EmitToSection(&typesConstants, spv::OpConstant, ops, 3);
-  debugConstants.push_back({value, id});
-  return id;
+  return GetIntConstantId(value, true);
 }
 
 // An OpString of `text`, shortened to fit one instruction.

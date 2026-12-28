@@ -4967,14 +4967,9 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       if (lane_id == boolFalseId) {
         return GetIntConstantId(0, true);
       }
-      for (u32 i = 0; i < ir->intCount; i++) {
-        if (uintConstantIds[i] == lane_id) {
-          return lane_id;
-        }
-        if (intConstantIds[i] == lane_id) {
-          return GetIntConstantId(ir->intConstants[i], true);
-        }
-      }
+      u32 bits;
+      if (uintConstantIds.FindKey(lane_id, &bits)) return lane_id;
+      if (intConstantIds.FindKey(lane_id, &bits)) return GetIntConstantId(bits, true);
       return 0;
     };
 

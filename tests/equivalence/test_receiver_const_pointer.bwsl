@@ -1,0 +1,21 @@
+pipeline ConstPointerReceiver {
+    struct Cell {
+        int value;
+        add :: (int n) -> void { value += n; }
+    }
+    struct Row { Cell item; }
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            Row row = Row(Cell(int(i)));
+            const Row^ p = ^row;
+            p^.item.add(3);
+            const Cell^ q = ^p^.item;
+            q^.add(4);
+            resources.output[i] = row.item.value;
+        }
+    }
+}

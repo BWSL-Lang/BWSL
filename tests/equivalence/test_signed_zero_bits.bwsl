@@ -1,0 +1,20 @@
+// The sign of a floating-point zero is observable through a bitcast.
+// Check both literal orders, including components and constant array reads.
+pipeline SignedZeroBits {
+    resources { output: buffer<uint> }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            const float positive = 0.0;
+            const float negative = -0.0;
+            float2 pair = float2(negative, positive);
+            const float[2] table = {positive, negative};
+            resources.output[0] = asuint(positive);
+            resources.output[1] = asuint(negative);
+            resources.output[2] = asuint(pair.x);
+            resources.output[3] = asuint(pair.y);
+            resources.output[4] = asuint(table[0]);
+            resources.output[5] = asuint(table[1]);
+        }
+    }
+}

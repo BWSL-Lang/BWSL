@@ -5,60 +5,24 @@
 
 namespace BWSL {
 
-u32 SPIRVBuilder::GetFloatConstantId(float value) {
-  // Check for existing constant
-  for (u32 i = 0; i < ir->floatCount; i++) {
-    if (ir->floatConstants[i] == value && floatConstantIds[i] != 0) {
-      return floatConstantIds[i];
-    }
-  }
+u32 SPIRVBuilder::GetNumericConstantId(CoreType type, u32 bits) {
+  auto& cache = type == CoreType::FLOAT ? floatConstantIds
+                : type == CoreType::UINT ? uintConstantIds : intConstantIds;
+  if (u32 id = cache.Find(bits)) return id;
 
-  // Create new constant
-  u32 const_id = AllocateId();
-  u32 type_id = GetTypeId(CoreType::FLOAT);
-
-  // Emit OpConstant
-  u32 ops[] = {type_id, const_id, *(u32 *)&value};
+  u32 id = AllocateId();
+  u32 ops[] = {GetTypeId(type), id, bits};
   EmitToSection(&typesConstants, spv::OpConstant, ops, 3);
+  cache.Set(arena, bits, id);
+  return id;
+}
 
-  // Cache it
-  for (u32 i = 0; i < ir->floatCount; i++) {
-    if (ir->floatConstants[i] == value) {
-      floatConstantIds[i] = const_id;
-      break;
-    }
-  }
-
-  return const_id;
+u32 SPIRVBuilder::GetFloatConstantId(float value) {
+  return GetNumericConstantId(CoreType::FLOAT, std::bit_cast<u32>(value));
 }
 
 u32 SPIRVBuilder::GetIntConstantId(u32 value, bool isUnsigned) {
-  // Similar to float constants, but handle both signed and unsigned
-  // Use separate caches for signed vs unsigned constants
-  u32 *cacheArray = isUnsigned ? uintConstantIds : intConstantIds;
-
-  // First check cache
-  for (u32 i = 0; i < ir->intCount; i++) {
-    if (ir->intConstants[i] == value && cacheArray[i] != 0) {
-      return cacheArray[i];
-    }
-  }
-
-  u32 const_id = AllocateId();
-  u32 type_id = GetTypeId(isUnsigned ? CoreType::UINT : CoreType::INT);
-
-  u32 ops[] = {type_id, const_id, value};
-  EmitToSection(&typesConstants, spv::OpConstant, ops, 3);
-
-  // Cache the result
-  for (u32 i = 0; i < ir->intCount; i++) {
-    if (ir->intConstants[i] == value) {
-      cacheArray[i] = const_id;
-      break;
-    }
-  }
-
-  return const_id;
+  return GetNumericConstantId(isUnsigned ? CoreType::UINT : CoreType::INT, value);
 }
 
 u32 SPIRVBuilder::GetBoolConstantId(bool value) {

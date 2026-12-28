@@ -283,8 +283,9 @@ bool WGSLBuilder::PrepareMemoryInstruction(u32 instruction, bool& handled) {
         case IR::OP_LOCAL_STORE: {
             const u32 base = valueOf(first);
             CoreType type = CoreType::INVALID;
-            if (base == InvalidId || values.kinds[base] != static_cast<u8>(ValueKind::Reference)) {
-                return Fail("WGSL store through a pointer requires a local pointer");
+            if (base == InvalidId || (values.kinds[base] != static_cast<u8>(ValueKind::Reference) &&
+                                      values.kinds[base] != static_cast<u8>(ValueKind::StorageElement))) {
+                return Fail("WGSL store through a pointer requires a writable address");
             }
             if (!OperandType(second, type)) {
                 return false;

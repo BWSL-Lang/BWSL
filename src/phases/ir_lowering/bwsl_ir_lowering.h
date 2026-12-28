@@ -264,6 +264,7 @@ struct IRLowering {
     u32 structHash = 0;
     CoreType resourceType = CoreType::INVALID;
     u8 callDepth = 0;
+    bool storageReceiver = false;
   };
   struct BindingChange {
     u32 name;
@@ -646,6 +647,7 @@ struct IRLowering {
     u32 rootNameHash = 0;
     u32 fieldOwnerHash = 0;
     u32 fieldIndex = 0;
+    bool inStorage = false;   // self is a storage buffer element or a field of one
   };
   bool IsInPlaceStructVariable(u16 reg) const;
   // Resolves `expr` to a place without emitting anything when !emit, or
@@ -972,10 +974,14 @@ struct IRLowering {
   void RecordParameterArrayDimensions(u16 paramReg, const FunctionDeclData &fn,
                                       u32 paramIndex);
 
-  u16 PrepareMethodReceiver(NodeRef object, bool &isConst);
+  struct MethodReceiver {
+    u16 reg = IR::UnusedOperand;
+    bool isConst = false;
+    bool inStorage = false;
+  };
+  MethodReceiver PrepareMethodReceiver(NodeRef object);
   u16 TryLowerStructMethodCall(NodeRef ref, const FunctionCallData &call,
-                               u16 receiverReg, u16 *args, u32 argCount,
-                               u16 dest, bool receiverIsConst);
+                               MethodReceiver receiver, u16 *args, u32 argCount, u16 dest);
 
   // Try to inline a function call, returns the result register or 0xFFFF if
   // inlining failed
