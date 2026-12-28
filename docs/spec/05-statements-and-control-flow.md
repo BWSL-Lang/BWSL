@@ -184,6 +184,14 @@ such as a `bool` variant, keeps only the matching arm and may be a `bool`.
 A runtime `bool` or `float` selector, or a `float` case label, is a source
 error.
 
+An eval function can switch on a compile-time integer, bool or enum value.
+All labels must be valid and distinct, even in arms that will not execute.
+Inside an eval expansion, a known selector executes only the selected arm.
+A runtime selector emits a runtime switch. It cannot choose an update to an
+enclosing eval variable or a `break` or `skip` targeting a compile-time loop.
+An ordinary switch with a known selector applies only the selected arm's
+updates to enclosing eval variables.
+
 ## Discard
 
 `discard;` is accepted as a statement form. It is intended for fragment-stage
@@ -332,7 +340,8 @@ const int TAPS = taps(2);
 ```
 
 Function execution supports typed local declarations, assignments, scalar
-increments/decrements, if statements, range loops, counted loops, and while loops.
+increments/decrements, if statements, switches, range loops, collection loops,
+counted loops, and while loops.
 Returns stop execution immediately, including within loops. Arguments and return
 values must match their declared types using the eval assignment rules above.
 Nested calls and recursion share the execution budgets and have a maximum call

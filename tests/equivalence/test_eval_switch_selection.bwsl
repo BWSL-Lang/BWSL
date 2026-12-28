@@ -1,0 +1,85 @@
+pipeline EvalSwitchSelection {
+    resources { output: buffer<int> }
+
+    eval score :: (int k, int key) -> int {
+        int value = 0;
+        switch (k) {
+            case -1, 0:
+                value = 2;
+                break;
+                value += 100;
+            case key + 1: return 5;
+            default:
+                switch (k - 1) {
+                    case 3: value = 7;
+                    default: value = 8;
+                }
+        }
+        return value;
+    }
+
+    eval iterations :: (int limit) -> int {
+        int sum = 0;
+        for (i in 0..limit) {
+            switch (i) {
+                case 1: skip;
+                case 4: break;
+                default: sum += i;
+            }
+            sum += 10;
+        }
+        return sum;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            eval int n = 0;
+            eval int key = 2;
+            eval {
+                switch (7) {
+                    case 2: n = 99;
+                    default: n += 7; break; n += 9;
+                }
+                switch (1) { case 0: ++n; }
+            }
+            resources.output[1] = n;
+
+            n = 0;
+            switch (key++) {
+                case 0: n = 10;
+                case 2:
+                    n += 3;
+                    break;
+                    n += 20;
+                default: n = 5;
+            }
+            resources.output[0] = 10 * key + n;
+
+            resources.output[2] = score(-1, 2);
+            resources.output[3] = score(3, 2);
+            resources.output[4] = score(4, 2);
+            resources.output[5] = iterations(8);
+
+            int emitted = 0;
+            eval for (i in 0..5) {
+                switch (i) {
+                    case 0, 1: emitted += 3;
+                    case 2: skip;
+                    case 3: break;
+                    default: emitted += 10;
+                }
+                emitted += 1;
+            }
+            resources.output[6] = emitted;
+
+            // The nearest enclosing loop may itself be runtime code.
+            int hits = 0;
+            loop (3) {
+                eval { switch (2) { case 2: break; } }
+                hits++;
+            }
+            resources.output[7] = hits;
+        }
+    }
+}

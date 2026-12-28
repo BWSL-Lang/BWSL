@@ -1,0 +1,8 @@
+pipeline SwitchEval {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            eval int n = 0;
+            switch (input.global_id.x) { case 0: n++; }
+        }
+    }
+}
