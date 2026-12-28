@@ -537,19 +537,16 @@ using NodeU32Map = U32Map;
 struct AST {
     BWSL_Arena* arena;
 
-    // Core node metadata - hot path for traversal
-    // Packed: line:20 | col:12 for position
-    alignas(64) u32* positions;  // Packed line/column
     u32 nodeCount;
-    u32 nodeCapacity;
-    u32* positionKeys;           // NodeRef::packed -> packed line/column
-    u32* positionValues;
-    u32 positionMapCount;
-    u32 positionMapCapacity;
-    u32* endPositionKeys;        // NodeRef::packed -> packed end line/column
-    u32* endPositionValues;
-    u32 endPositionMapCount;
-    u32 endPositionMapCapacity;
+
+    // Consecutive indices of a node kind share a page. An exit without a
+    // payload uses its global node number, so pages may be sparse. Both
+    // endpoints are packed line:20 | column:12, with zero for unknown.
+    struct Position { u32 start, end; };
+    static constexpr u32 PositionPageSize = 64;
+    static constexpr u32 NodeKinds = 1u << 8; // High byte of NodeRef::packed
+    struct PositionTable { Position** pages; u32 capacity; };
+    PositionTable* positionTables = nullptr;
 
     // Type-specific pools (cold, only touched when you need that node type)
     ArenaArray<IdentifierData> identifiers;
@@ -642,19 +639,9 @@ struct AST {
     void Init(BWSL_Arena* a, u32 estimatedNodes = 256) {
         arena = a;
         nodeCount = 0;
-        nodeCapacity = estimatedNodes;
-
-        positions = (u32*)arena->Allocate(sizeof(u32) * nodeCapacity, 64);
-        positionMapCapacity = NextPowerOfTwo(estimatedNodes * 2);
-        positionMapCount = 0;
-        positionKeys = (u32*)arena->Allocate(sizeof(u32) * positionMapCapacity, 64);
-        positionValues = (u32*)arena->Allocate(sizeof(u32) * positionMapCapacity, 64);
-        memset(positionKeys, 0xFF, sizeof(u32) * positionMapCapacity);
-        endPositionMapCapacity = positionMapCapacity;
-        endPositionMapCount = 0;
-        endPositionKeys = (u32*)arena->Allocate(sizeof(u32) * endPositionMapCapacity, 64);
-        endPositionValues = (u32*)arena->Allocate(sizeof(u32) * endPositionMapCapacity, 64);
-        memset(endPositionKeys, 0xFF, sizeof(u32) * endPositionMapCapacity);
+        constexpr size_t tableBytes = sizeof(PositionTable) * NodeKinds;
+        positionTables = static_cast<PositionTable*>(arena->Allocate(tableBytes, 64));
+        memset(positionTables, 0, tableBytes);
 
         // Initialize pools with reasonable defaults based on typical usage
         identifiers.Init(arena, 64);        // Very common
@@ -735,90 +722,45 @@ struct AST {
     }
 
     void RecordPosition(NodeRef ref, u32 line, u32 column) {
-        if (nodeCount >= nodeCapacity) {
-            u32 newCapacity = nodeCapacity * 2;
-            u32* newPositions = (u32*)arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, positions, nodeCount * sizeof(u32));
-            positions = newPositions;
-            nodeCapacity = newCapacity;
-        }
-
-        u32 packedPosition = PackPosition(line, column);
-        positions[nodeCount++] = packedPosition;
-
+        ++nodeCount;
         IndexPosition(ref, line, column);
     }
 
     void IndexPosition(NodeRef ref, u32 line, u32 column) {
-        if ((positionMapCount + 1) * 2 >= positionMapCapacity) {
-            GrowPositionMap();
-        }
-        InsertPosition(ref.packed, PackPosition(line, column));
+        if (ref.IsValid()) PositionForWrite(ref).start = PackPosition(line, column);
     }
 
     void SetEndPosition(NodeRef ref, u32 line, u32 column) {
-        if (ref.IsNull()) return;
-        if ((endPositionMapCount + 1) * 2 >= endPositionMapCapacity) {
-            GrowEndPositionMap();
-        }
-        InsertEndPosition(ref.packed, PackPosition(line, column));
+        if (ref.IsValid()) PositionForWrite(ref).end = PackPosition(line, column);
     }
 
     NodeRef MakeNodeRef(ASTNodeType type, u32 index, u32 line, u32 column) {
         NodeRef ref(type, index);
-        IndexPosition(ref, line, column);
+        RecordPosition(ref, line, column);
         return ref;
     }
 
     u32 FindPosition(NodeRef ref) const {
-        if (ref.IsNull() || positionMapCapacity == 0) return 0;
-        u32 slot = HashU32(ref.packed) & (positionMapCapacity - 1);
-        for (u32 probe = 0; probe < positionMapCapacity; probe++) {
-            u32 key = positionKeys[slot];
-            if (key == ref.packed) {
-                return positionValues[slot];
-            }
-            if (key == 0xFFFFFFFFu) {
-                return 0;
-            }
-            slot = (slot + 1) & (positionMapCapacity - 1);
-        }
-        return 0;
+        return PositionForRead(ref).start;
     }
 
     u32 FindEndPosition(NodeRef ref) const {
-        if (ref.IsNull() || endPositionMapCapacity == 0) return 0;
-        u32 slot = HashU32(ref.packed) & (endPositionMapCapacity - 1);
-        for (u32 probe = 0; probe < endPositionMapCapacity; probe++) {
-            u32 key = endPositionKeys[slot];
-            if (key == ref.packed) {
-                return endPositionValues[slot];
-            }
-            if (key == 0xFFFFFFFFu) {
-                return 0;
-            }
-            slot = (slot + 1) & (endPositionMapCapacity - 1);
-        }
-        return 0;
+        return PositionForRead(ref).end;
     }
 
     u32 GetLine(NodeRef ref) const {
-        if (ref.IsNull()) return 0;
         return FindPosition(ref) >> 12;
     }
 
     u32 GetColumn(NodeRef ref) const {
-        if (ref.IsNull()) return 0;
         return FindPosition(ref) & 0xFFF;
     }
 
     u32 GetEndLine(NodeRef ref) const {
-        if (ref.IsNull()) return 0;
         return FindEndPosition(ref) >> 12;
     }
 
     u32 GetEndColumn(NodeRef ref) const {
-        if (ref.IsNull()) return 0;
         return FindEndPosition(ref) & 0xFFF;
     }
 
@@ -960,64 +902,31 @@ struct AST {
     }
 
 private:
-    void InsertPosition(u32 key, u32 value) {
-        u32 slot = HashU32(key) & (positionMapCapacity - 1);
-        while (positionKeys[slot] != 0xFFFFFFFFu && positionKeys[slot] != key) {
-            slot = (slot + 1) & (positionMapCapacity - 1);
+    Position& PositionForWrite(NodeRef ref) {
+        auto& table = positionTables[static_cast<u8>(ref.Type())];
+        const u32 page = ref.Index() / PositionPageSize;
+        if (page >= table.capacity) {
+            const u32 capacity = NextPowerOfTwo(page + 1);
+            auto** pages = static_cast<Position**>(
+                arena->Allocate(sizeof(Position*) * capacity, alignof(Position*)));
+            if (table.capacity) memcpy(pages, table.pages, sizeof(Position*) * table.capacity);
+            memset(pages + table.capacity, 0, sizeof(Position*) * (capacity - table.capacity));
+            table = {pages, capacity};
         }
-        if (positionKeys[slot] == 0xFFFFFFFFu) {
-            positionMapCount++;
+        if (!table.pages[page]) {
+            const size_t bytes = sizeof(Position) * PositionPageSize;
+            table.pages[page] = static_cast<Position*>(arena->Allocate(bytes, 64));
+            memset(table.pages[page], 0, bytes);
         }
-        positionKeys[slot] = key;
-        positionValues[slot] = value;
+        return table.pages[page][ref.Index() % PositionPageSize];
     }
 
-    void InsertEndPosition(u32 key, u32 value) {
-        u32 slot = HashU32(key) & (endPositionMapCapacity - 1);
-        while (endPositionKeys[slot] != 0xFFFFFFFFu && endPositionKeys[slot] != key) {
-            slot = (slot + 1) & (endPositionMapCapacity - 1);
-        }
-        if (endPositionKeys[slot] == 0xFFFFFFFFu) {
-            endPositionMapCount++;
-        }
-        endPositionKeys[slot] = key;
-        endPositionValues[slot] = value;
-    }
-
-    void GrowPositionMap() {
-        u32 oldCapacity = positionMapCapacity;
-        u32* oldKeys = positionKeys;
-        u32* oldValues = positionValues;
-
-        positionMapCapacity *= 2;
-        positionMapCount = 0;
-        positionKeys = (u32*)arena->Allocate(sizeof(u32) * positionMapCapacity, 64);
-        positionValues = (u32*)arena->Allocate(sizeof(u32) * positionMapCapacity, 64);
-        memset(positionKeys, 0xFF, sizeof(u32) * positionMapCapacity);
-
-        for (u32 i = 0; i < oldCapacity; i++) {
-            if (oldKeys[i] != 0xFFFFFFFFu) {
-                InsertPosition(oldKeys[i], oldValues[i]);
-            }
-        }
-    }
-
-    void GrowEndPositionMap() {
-        u32 oldCapacity = endPositionMapCapacity;
-        u32* oldKeys = endPositionKeys;
-        u32* oldValues = endPositionValues;
-
-        endPositionMapCapacity *= 2;
-        endPositionMapCount = 0;
-        endPositionKeys = (u32*)arena->Allocate(sizeof(u32) * endPositionMapCapacity, 64);
-        endPositionValues = (u32*)arena->Allocate(sizeof(u32) * endPositionMapCapacity, 64);
-        memset(endPositionKeys, 0xFF, sizeof(u32) * endPositionMapCapacity);
-
-        for (u32 i = 0; i < oldCapacity; i++) {
-            if (oldKeys[i] != 0xFFFFFFFFu) {
-                InsertEndPosition(oldKeys[i], oldValues[i]);
-            }
-        }
+    Position PositionForRead(NodeRef ref) const {
+        if (!positionTables || ref.IsNull()) return {};
+        const auto& table = positionTables[static_cast<u8>(ref.Type())];
+        const u32 page = ref.Index() / PositionPageSize;
+        if (page >= table.capacity || !table.pages[page]) return {};
+        return table.pages[page][ref.Index() % PositionPageSize];
     }
 
 public:
@@ -1152,17 +1061,6 @@ namespace ASTFactory {
         ast->identifiers.Push(ast->arena, data);
         ast->identifierConstBindingHashes.Push(ast->arena, 0u);
 
-        // Store position
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            // Grow positions array
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::IDENTIFIER, index, line, col);
     }
 
@@ -1177,15 +1075,6 @@ namespace ASTFactory {
         data.value.floatValue = value;
         ast->literals.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::LITERAL, index, line, col);
     }
 
@@ -1195,15 +1084,6 @@ namespace ASTFactory {
         data.value.type = LiteralValue::INT;
         data.value.intValue = value;
         ast->literals.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::LITERAL, index, line, col);
     }
@@ -1215,15 +1095,6 @@ namespace ASTFactory {
         data.value.uintValue = value;
         ast->literals.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::LITERAL, index, line, col);
     }
 
@@ -1233,15 +1104,6 @@ namespace ASTFactory {
         data.value.type = LiteralValue::BOOL;
         data.value.boolValue = value;
         ast->literals.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::LITERAL, index, line, col);
     }
@@ -1254,15 +1116,6 @@ namespace ASTFactory {
         data.right = right;
         ast->binaryOps.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::BINARY_OP, index, line, col);
     }
 
@@ -1272,15 +1125,6 @@ namespace ASTFactory {
         data.op = op;
         data.operand = operand;
         ast->unaryOps.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::UNARY_OP, index, line, col);
     }
@@ -1293,15 +1137,6 @@ namespace ASTFactory {
         data.falseExpr = falseExpr;
         ast->ternaryExprs.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::TERNARY_EXPRESSION, index, line, col);
     }
 
@@ -1312,15 +1147,6 @@ namespace ASTFactory {
         data.member = member;
         ast->memberAccesses.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::MEMBER_ACCESS, index, line, col);
     }
 
@@ -1330,15 +1156,6 @@ namespace ASTFactory {
         data.array = array;
         data.index = index;
         ast->arrayAccesses.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::ARRAY_ACCESS, idx, line, col);
     }
@@ -1357,15 +1174,6 @@ namespace ASTFactory {
         data._pad[0] = 0;
         ast->assignments.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::ASSIGNMENT, index, line, col);
     }
 
@@ -1381,15 +1189,6 @@ namespace ASTFactory {
         data._pad[0] = 0;
         ast->assignments.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::RETURN, index, line, col);
     }
 
@@ -1399,15 +1198,6 @@ namespace ASTFactory {
         data.statements.Init(ast->arena, 16);
         ast->blocks.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::BLOCK, index, line, col);
     }
 
@@ -1416,15 +1206,6 @@ namespace ASTFactory {
         BlockData data;
         data.statements.Init(ast->arena, 8);
         ast->blocks.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::EVAL_BLOCK, index, line, col);
     }
@@ -1437,15 +1218,6 @@ namespace ASTFactory {
         data.statements.Init(ast->arena, 3);
         ast->blocks.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::IF_STATEMENT, index, line, col);
     }
 
@@ -1454,15 +1226,6 @@ namespace ASTFactory {
         BlockData data;
         data.statements.Init(ast->arena, 3);
         ast->blocks.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::EVAL_IF, index, line, col);
     }
@@ -1501,15 +1264,6 @@ namespace ASTFactory {
 
         ast->functionCalls.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::FUNCTION_CALL, index, line, col);
     }
 
@@ -1537,15 +1291,6 @@ namespace ASTFactory {
         data.namePosition = 0;
         ast->variableDecls.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::VARIABLE_DECL, index, line, col);
     }
 
@@ -1563,15 +1308,6 @@ namespace ASTFactory {
         data.deferredExpr = NodeRef::Null();
         ast->shaderStages.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(stageType, index, line, col);
     }
 
@@ -1588,15 +1324,6 @@ namespace ASTFactory {
         data.isInstance = false;
         ast->attributeDecls.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::ATTRIBUTE_DECL, index, line, col);
     }
 
@@ -1608,15 +1335,6 @@ namespace ASTFactory {
         data.typeName = ArenaString::MakeHashOnly(type);
         data.resourceIndex = 0xFF;
         ast->resourceDecls.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::RESOURCE_DECL, index, line, col);
     }
@@ -1645,15 +1363,6 @@ namespace ASTFactory {
         data.isPassBlockInstance = false;
         ast->passes.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::PASS, index, line, col);
     }
 
@@ -1678,15 +1387,6 @@ namespace ASTFactory {
         data.computeGraph = NodeRef::Null();
         ast->pipelines.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::PIPELINE, index, line, col);
     }
 
@@ -1695,15 +1395,6 @@ namespace ASTFactory {
         ComputeGraphData data;
         data.nodes.Init(ast->arena, 4);
         ast->computeGraphs.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::COMPUTE_GRAPH, index, line, col);
     }
@@ -1726,15 +1417,6 @@ namespace ASTFactory {
         data.isConstMethod = false;
         ast->functions.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::FUNCTION, index, line, col);
     }
 
@@ -1745,15 +1427,6 @@ namespace ASTFactory {
         data.fields.Init(ast->arena, 8);
         data.methods.Init(ast->arena, 4);
         ast->structDecls.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::STRUCT_DECL, index, line, col);
     }
@@ -1771,15 +1444,6 @@ namespace ASTFactory {
         data.isWhile = isWhile;
         ast->forCStyles.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::FOR_CSTYLE, index, line, col);
     }
 
@@ -1796,15 +1460,6 @@ namespace ASTFactory {
         data.isEval = isEval;
         ast->forRanges.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::FOR_RANGE, index, line, col);
     }
 
@@ -1819,15 +1474,6 @@ namespace ASTFactory {
         data.length = length;
         ast->forCollections.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::FOR_COLLECTION, index, line, col);
     }
 
@@ -1841,15 +1487,6 @@ namespace ASTFactory {
         data.isEval = isEval;
         ast->loops.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::LOOP, index, line, col);
     }
 
@@ -1860,15 +1497,6 @@ namespace ASTFactory {
         data.name = name;
         data.allowedTypes = allowedTypes;
         ast->constraintDecls.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::CONSTRAINT_DECL, index, line, col);
     }
@@ -1886,15 +1514,6 @@ namespace ASTFactory {
         data.associatedTypes.Init(ast->arena, 0);
         data.associatedTypeHashes.Init(ast->arena, 0);
         ast->enumDecls.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::ENUM_DECL, index, line, col);
     }
@@ -1915,15 +1534,6 @@ namespace ASTFactory {
         data.associatedTypeHashes.Init(ast->arena, 4);
         ast->enumDecls.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::VARIANT_DECL, index, line, col);
     }
 
@@ -1941,15 +1551,6 @@ namespace ASTFactory {
         data.isEval = false;
         data.isDefault = false;
         ast->patternMatches.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::PATTERN_MATCH, index, line, col);
     }
@@ -1969,15 +1570,6 @@ namespace ASTFactory {
         data.isDefault = isDefault;
         ast->patternMatches.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::PATTERN_MATCH_ARM, index, line, col);
     }
 
@@ -1987,15 +1579,6 @@ namespace ASTFactory {
         data.arms.Init(ast->arena, 4);
         data.defaultArm = NodeRef::Null();
         ast->typePatternMatches.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::TYPE_PATTERN_MATCH, index, line, col);
     }
@@ -2007,15 +1590,6 @@ namespace ASTFactory {
         data.body = body;
         data.isDefault = isDefault;
         ast->typePatternArms.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::TYPE_PATTERN_ARM, index, line, col);
     }
@@ -2038,15 +1612,6 @@ namespace ASTFactory {
         data.variantRules.Init(ast->arena, 4);
         ast->modules.Push(ast->arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
         return ast->MakeNodeRef(ASTNodeType::MODULE, index, line, col);
     }
 
@@ -2057,15 +1622,6 @@ namespace ASTFactory {
         data.body = body;
         data.isDefault = isDefault;
         ast->switchCases.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::SWITCH_CASE, index, line, col);
     }
@@ -2078,15 +1634,6 @@ namespace ASTFactory {
         data.defaultCase = NodeRef::Null();
         data.isExhaustive = false;
         ast->switches.Push(ast->arena, data);
-
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)ast->arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
 
         return ast->MakeNodeRef(ASTNodeType::SWITCH, index, line, col);
     }

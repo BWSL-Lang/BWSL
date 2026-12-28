@@ -753,6 +753,21 @@ class AstJsonTests(unittest.TestCase):
         line_key, column_key = (prefix + 'Line', prefix + 'Column') if prefix else ('line', 'column')
         self.assertEqual((entry.get(line_key), entry.get(column_key)), expected, entry)
 
+    def test_string_literals_have_source_positions(self):
+        source = '''
+            pipeline Log {
+                pass "P" {
+                    compute "C" [1, 1, 1] {
+                        debug("hello", 42);
+                    }
+                }
+            }
+        '''
+        data = self.parse(source)
+        string, number = self.nodes(data, 'LITERAL')
+        self.assert_position(string, self.position(source, 4, 'hello'))
+        self.assert_position(number, self.position(source, 4, '42'))
+
     def test_type_qualifier_nodes_and_edges_use_the_declarations_source_file(self):
         data = self.parse('pipeline P { import Qualified import Plain }', {
             'Shared.bwsl': 'module Shared { struct Box { float value; } }',

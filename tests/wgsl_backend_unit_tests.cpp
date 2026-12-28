@@ -378,6 +378,19 @@ static void TestTypedNodeMapsSurviveGrowthAndUpdates() {
             assert(ast.GetNamePosition(node) == AST::PackPosition(index + 4, kind + 3));
         }
     }
+    // Exits use the global node count as an index, so their positions
+    // can be sparse. Setting either endpoint must preserve the other.
+    const NodeRef late(ASTNodeType::BREAK_STATEMENT, 65537);
+    ast.SetEndPosition(late, 1200, 25);
+    assert(ast.FindPosition(late) == 0);
+    ast.IndexPosition(late, 1200, 20);
+    assert(ast.FindEndPosition(late) == AST::PackPosition(1200, 25));
+    ast.SetEndPosition(late, 1200, 26);
+    assert(ast.FindPosition(late) == AST::PackPosition(1200, 20));
+    assert(ast.FindEndPosition(late) == AST::PackPosition(1200, 26));
+    assert(ast.FindPosition(NodeRef(ASTNodeType::BREAK_STATEMENT, 65536)) == 0);
+    assert(ast.FindEndPosition(NodeRef(ASTNodeType::BREAK_STATEMENT, 1024)) == 0);
+    assert(ast.FindPosition(NodeRef::Null()) == 0);
 }
 
 static void TestConditionalContinuingExit() {

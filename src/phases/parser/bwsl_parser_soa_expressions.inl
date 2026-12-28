@@ -475,23 +475,13 @@ NodeRef Parser::ParsePrimary() {
     }
 
     if (Match(TokenType::STRING)) {
-        // String literals - need to add string support to literals
         u32 index = ast->literals.count;
         LiteralData data;
         data.value.type = LiteralValue::STRING;
         data.value.stringValue = ArenaString::Make(sourceBase(), stream->GetOffset(previous), stream->GetLength(previous));
         ast->literals.Push(arena, data);
 
-        if (ast->nodeCount >= ast->nodeCapacity) {
-            u32 newCapacity = ast->nodeCapacity * 2;
-            u32* newPositions = (u32*)arena->Allocate(sizeof(u32) * newCapacity, 64);
-            memcpy(newPositions, ast->positions, ast->nodeCount * sizeof(u32));
-            ast->positions = newPositions;
-            ast->nodeCapacity = newCapacity;
-        }
-        ast->positions[ast->nodeCount++] = AST::PackPosition(line, col);
-
-        return NodeRef(ASTNodeType::LITERAL, index);
+        return ast->MakeNodeRef(ASTNodeType::LITERAL, index, line, col);
     }
 
     // Special namespace tokens
