@@ -137,6 +137,12 @@ The current parser accepts:
 - indefinite loop: `loop { ... }`
 - post-condition form: `loop { ... } until (cond)`
 
+A runtime counted loop evaluates its `int` or `uint` count once on entry.
+A zero or negative count runs no iterations. A counted loop may also have
+an `until` condition, which can stop it early. The scalar condition is
+checked after each iteration, including one ended by `skip`. A `break`
+or `return` exits without evaluating that condition.
+
 ## Switch
 
 The current parser accepts:
