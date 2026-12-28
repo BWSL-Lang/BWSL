@@ -139,8 +139,13 @@ struct SSAConstructor {
     
     // Worklist for IDF computation
     u32* worklist;
-    bool* inWorklist;
-    bool* hasPhiFor;       // [blockCount * variableCount]
+    // IDF runs once per variable. A block only needs the ID of the last
+    // variable that queued it or placed a phi there.
+    struct PhiVisit {
+        u16 queuedFor;
+        u16 placedFor;
+    };
+    PhiVisit* phiVisits;
 
     // Optional blockVisited tracker used during Rename. Non-null only
     // during the dominator-tree traversal — lets the post-Rename

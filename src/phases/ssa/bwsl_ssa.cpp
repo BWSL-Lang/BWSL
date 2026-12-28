@@ -45,7 +45,8 @@ void SSAConstructor::Init(IR::IRProgram* program, CFG* controlFlow, CFGBuilder* 
     
     // Initialize worklist
     worklist = (u32*)arena->Allocate(cfg->blockCount * sizeof(u32), 64);
-    inWorklist = (bool*)arena->Allocate(cfg->blockCount * sizeof(bool), 64);
+    phiVisits = (PhiVisit*)arena->Allocate(cfg->blockCount * sizeof(PhiVisit), 64);
+    memset(phiVisits, 0xFF, cfg->blockCount * sizeof(PhiVisit));
 }
 
 //==============================================================================
@@ -65,139 +66,69 @@ bool SSAConstructor::ConvertToSSA() {
 //==============================================================================
 
 void SSAConstructor::IdentifyVariables() {
-    // Track definition sites per register
     struct RegDefs {
-        u32* blocks;
-        u32 blockCount;       // Number of unique blocks with definitions
-        u32 definitionCount;  // Total number of definition instructions
-        u32 capacity;
+        u32 definitionCount;
+        u32 firstBlock;
+        u32 offset;
+        u32 blockCount;
+        bool hasExternalUse;
     };
-
-    RegDefs* regDefs = (RegDefs*)arena->Allocate(ir->registerCount * sizeof(RegDefs), 64);
+    auto* regDefs = (RegDefs*)arena->Allocate(ir->registerCount * sizeof(RegDefs), 64);
     memset(regDefs, 0, ir->registerCount * sizeof(RegDefs));
-    
-    // Track which registers have uses in blocks OTHER than ALL their definition blocks
-    // This helps us avoid creating PHIs for pure temporaries
-    bool* hasExternalUse = (bool*)arena->Allocate(ir->registerCount * sizeof(bool), 64);
-    memset(hasExternalUse, 0, ir->registerCount * sizeof(bool));
 
-    // First pass: Scan instructions for definitions
-    for (u32 i = 0; i < ir->instructionCount; i++) {
-        u16 op = ir->opcodes[i];
+    // Count definitions first. Most registers are single-definition
+    // temporaries and need neither a block list nor a separate allocation.
+    for (u32 i = 0; i < ir->instructionCount; ++i) {
+        const u16 dest = ir->destinations[i];
+        if (dest >= ir->registerCount || !HasSSADefinition(ir->opcodes[i])) continue;
+        auto& defs = regDefs[dest];
+        if (defs.definitionCount++ == 0) defs.firstBlock = cfg->instToBlock[i];
+    }
 
-        // Skip instructions that don't define registers. OP_LOCAL_STORE /
-        // OP_ARRAY_STORE / OP_STORE_OUTPUT / OP_STORE_BUFFER emit with
-        // `dest` set to a *use* register (array base, value, or a dummy 0)
-        // — not a new definition. Without skipping them, SSA treats the
-        // dest slot as a fresh definition, which corrupts later uses of
-        // that register (confirmed: OP_LOCAL_STORE with dest=0 caused
-        // r0 = idx to be renamed away at resources.output[idx] writes).
-        if (!HasSSADefinition(op)) {
+    u32 slots = 0;
+    for (u32 reg = 0; reg < ir->registerCount; ++reg) {
+        auto& defs = regDefs[reg];
+        if (defs.definitionCount <= 1) continue;
+        defs.offset = slots;
+        slots += defs.definitionCount;
+    }
+    u32* blocks = slots ? (u32*)arena->Allocate(slots * sizeof(u32), 64) : nullptr;
+
+    for (u32 i = 0; i < ir->instructionCount; ++i) {
+        const u16 op = ir->opcodes[i];
+        const u32 block = cfg->instToBlock[i];
+        const u16 dest = ir->destinations[i];
+        if (dest < ir->registerCount && regDefs[dest].definitionCount > 1 && HasSSADefinition(op)) {
+            // Instructions in each block are contiguous. Only the last
+            // recorded site can be a duplicate, even for interleaved writes.
+            auto& defs = regDefs[dest];
+            u32* sites = blocks + defs.offset;
+            if (!defs.blockCount || sites[defs.blockCount - 1] != block)
+                sites[defs.blockCount++] = block;
+        }
+
+        // Every register with multiple definitions already needs renaming.
+        // Only single definitions require an external-use test.
+        if (op == IR::OP_NOP || op == IR::OP_LOAD_ATTR || op == IR::OP_LOAD_INPUT ||
+            op == IR::OP_LOAD_CONST || op == IR::OP_LOAD_OUTPUT || op == IR::OP_STORE_OUTPUT)
             continue;
-        }
-
-        u16 dest = ir->destinations[i];
-
-        // Skip constant references (high bits set)
-        if (IR::IsConstant(dest)) continue;
-        if (dest >= ir->registerCount) continue;
-
-        u32 block = cfg->instToBlock[i];
-
-        // Count every definition instruction (for intra-block redefinition detection)
-        regDefs[dest].definitionCount++;
-
-        // Grow per-register definition block list if needed
-        if (regDefs[dest].blockCount >= regDefs[dest].capacity) {
-            u32 newCap = regDefs[dest].capacity == 0 ? 4 : regDefs[dest].capacity * 2;
-            u32* newBlocks = (u32*)arena->Allocate(newCap * sizeof(u32), 64);
-            if (regDefs[dest].blocks) {
-                memcpy(newBlocks, regDefs[dest].blocks, regDefs[dest].blockCount * sizeof(u32));
-            }
-            regDefs[dest].blocks = newBlocks;
-            regDefs[dest].capacity = newCap;
-        }
-
-        // Add block if not already recorded for this register
-        bool found = false;
-        for (u32 j = 0; j < regDefs[dest].blockCount; j++) {
-            if (regDefs[dest].blocks[j] == block) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            regDefs[dest].blocks[regDefs[dest].blockCount++] = block;
-        }
-    }
-
-    // Second pass: Find registers that are used in a block that is NOT any of their
-    // definition blocks. This catches the case where a variable is defined in multiple
-    // blocks and used elsewhere - we need to check against ALL definition sites, not
-    // just the last one encountered.
-    for (u32 i = 0; i < ir->instructionCount; i++) {
-        u16 op = ir->opcodes[i];
-        if (op == IR::OP_NOP) continue;
-
-        u32 useBlock = cfg->instToBlock[i];
-
-        // Determine which operands are actual register references for this opcode
-        // Some opcodes use operands as indices/slots rather than registers
-        u32 firstRegOperand = 0;  // First operand that's a register
-        switch (op) {
-            case IR::OP_LOAD_ATTR:
-            case IR::OP_LOAD_INPUT:
-            case IR::OP_LOAD_CONST:
-            case IR::OP_LOAD_OUTPUT:
-                // operand[0] is an index/slot, not a register - no register operands
-                continue;  // Skip this instruction entirely for use tracking
-            case IR::OP_STORE_OUTPUT:
-                // operand[0] is output slot, not a register - skip operand 0
-                firstRegOperand = 1;  // But STORE_OUTPUT uses dest as the value reg, not operand
-                continue;  // Actually, STORE_OUTPUT has slot in operand[0], no reg operands
-            case IR::OP_BRANCH:
-            case IR::OP_JUMP:
-                // Branch/jump operands are labels, not registers
-                // But BRANCH uses operand[0] as condition register
-                firstRegOperand = 0;  // Condition is operand 0
-                break;
-            default:
-                // Most instructions have register operands starting at index 0
-                firstRegOperand = 0;
-                break;
-        }
-
-        // Check operands for uses
-        for (u32 opIdx = firstRegOperand; opIdx < 4; opIdx++) {
-            if ((op == IR::OP_VEC_INSERT || op == IR::OP_VEC_EXTRACT || op == IR::OP_ENUM_FIELD ||
-                 op == IR::OP_STRUCT_INSERT || op == IR::OP_STRUCT_EXTRACT ||
-                 op == IR::OP_STRUCT_ARRAY_EXTRACT || op == IR::OP_STRUCT_ARRAY_INSERT) && opIdx == 1) {
+        for (u32 opIdx = 0; opIdx < 4; ++opIdx) {
+            if (opIdx == 1 && (op == IR::OP_VEC_INSERT || op == IR::OP_VEC_EXTRACT ||
+                op == IR::OP_ENUM_FIELD || op == IR::OP_STRUCT_INSERT || op == IR::OP_STRUCT_EXTRACT ||
+                op == IR::OP_STRUCT_ARRAY_EXTRACT || op == IR::OP_STRUCT_ARRAY_INSERT))
                 continue;
-            }
-            u16 operand = ir->GetOperand(i, opIdx);
-            if (operand == 0 || operand == 0xFFFF) continue;
-            if (IR::IsConstant(operand)) continue;
-            if (operand >= ir->registerCount) continue;
-
-            // Check if this use is in a block different from ALL definition blocks
-            if (regDefs[operand].blockCount > 0) {
-                bool usedInDefBlock = false;
-                for (u32 j = 0; j < regDefs[operand].blockCount; j++) {
-                    if (regDefs[operand].blocks[j] == useBlock) {
-                        usedInDefBlock = true;
-                        break;
-                    }
-                }
-                if (!usedInDefBlock) {
-                    hasExternalUse[operand] = true;
-                }
-            }
+            const u16 operand = ir->GetOperand(i, opIdx);
+            if (!operand || operand >= ir->registerCount) continue;
+            auto& defs = regDefs[operand];
+            if (defs.definitionCount == 1 && defs.firstBlock != block)
+                defs.hasExternalUse = true;
         }
     }
-    
+
     // Create variables from registers with definitions
     for (u16 reg = 0; reg < ir->registerCount; reg++) {
-        if (regDefs[reg].blockCount == 0) continue;
+        auto& defs = regDefs[reg];
+        if (!defs.definitionCount) continue;
         if (ir->registerStorageInfo &&
             (ir->registerStorageInfo[reg] & IR::IRProgram::STORAGE_IS_PTR)) {
             continue;
@@ -208,63 +139,23 @@ void SSAConstructor::IdentifyVariables() {
             continue;
         }
 
-        // A register needs SSA treatment if:
-        // 1. Defined more than once ANYWHERE (intra-block redefinitions violate SSA)
-        // 2. Defined in multiple blocks (variable is assigned in different paths)
-        // 3. Defined in a single block with non-empty DF AND has uses outside that block
-        //    (the "external use" check prevents creating PHIs for pure temporaries)
-
-        bool needsSSA = regDefs[reg].definitionCount > 1;  // Catches intra-block redefinitions
-
-        if (!needsSSA && regDefs[reg].blockCount > 1) {
-            // Multiple definition blocks (shouldn't happen if definitionCount > 1, but be safe)
-            needsSSA = true;
+        if (defs.definitionCount == 1 && (!defs.hasExternalUse || !cfg->DFSize(defs.firstBlock)))
+            continue;
+        if (variableCount >= variableCapacity) {
+            variableCapacity *= 2;
+            auto* newVars = (VariableInfo*)arena->Allocate(variableCapacity * sizeof(VariableInfo), 64);
+            memcpy(newVars, variables, variableCount * sizeof(VariableInfo));
+            variables = newVars;
         }
-
-        if (!needsSSA) {
-            // Check if single definition block has non-empty DF AND register is used externally
-            u32 defBlock = regDefs[reg].blocks[0];
-            needsSSA = (cfg->DFSize(defBlock) > 0) && hasExternalUse[reg];
-        }
-
-        if (needsSSA) {
-            // Grow variable array if needed
-            if (variableCount >= variableCapacity) {
-                variableCapacity *= 2;
-                VariableInfo* newVars = (VariableInfo*)arena->Allocate(variableCapacity * sizeof(VariableInfo), 64);
-                memcpy(newVars, variables, variableCount * sizeof(VariableInfo));
-                variables = newVars;
-            }
-
-            // Check if this variable has a definition in the entry block
-            // If not, it means some paths may not have a definition, so we need
-            // to insert an implicit undef at entry
-            bool hasEntryDef = false;
-            for (u32 j = 0; j < regDefs[reg].blockCount; j++) {
-                if (regDefs[reg].blocks[j] == cfg->entryBlock) {
-                    hasEntryDef = true;
-                    break;
-                }
-            }
-
-            variables[variableCount].originalReg = reg;
-            variables[variableCount].type = ir->registerTypes[reg];
-            variables[variableCount].defBlocks = regDefs[reg].blocks;
-            variables[variableCount].defBlockCount = regDefs[reg].blockCount;
-            variables[variableCount].definitionCount = regDefs[reg].definitionCount;
-            variables[variableCount].hasEntryDef = hasEntryDef;
-
-            regToVariable[reg] = static_cast<u16>(variableCount);
-            variableCount++;
-        }
-    }
-    
-    // Allocate hasPhiFor bitmap: blockCount × variableCount
-    if (variableCount > 0) {
-        hasPhiFor = (bool*)arena->Allocate(cfg->blockCount * variableCount * sizeof(bool), 64);
-        memset(hasPhiFor, 0, cfg->blockCount * variableCount * sizeof(bool));
-    } else {
-        hasPhiFor = nullptr;
+        auto& var = variables[variableCount];
+        var.originalReg = reg;
+        var.type = ir->registerTypes[reg];
+        var.defBlocks = defs.definitionCount == 1 ? &defs.firstBlock : blocks + defs.offset;
+        var.defBlockCount = defs.definitionCount == 1 ? 1 : defs.blockCount;
+        var.definitionCount = defs.definitionCount;
+        var.hasEntryDef = defs.firstBlock == cfg->entryBlock;
+        regToVariable[reg] = static_cast<u16>(variableCount);
+        ++variableCount;
     }
 }
 
@@ -284,12 +175,11 @@ void SSAConstructor::ComputeIDF(u32 varIdx) {
     
     // Initialize worklist with definition blocks
     u32 workHead = 0, workTail = 0;
-    memset(inWorklist, 0, cfg->blockCount * sizeof(bool));
     
     for (u32 i = 0; i < var.defBlockCount; i++) {
         u32 block = var.defBlocks[i];
         worklist[workTail++] = block;
-        inWorklist[block] = true;
+        phiVisits[block].queuedFor = static_cast<u16>(varIdx);
     }
     
     // Compute iterated dominance frontier
@@ -302,14 +192,14 @@ void SSAConstructor::ComputeIDF(u32 varIdx) {
             u32 dfBlock = cfg->GetDFMember(block, di);
             
             // Insert PHI if not already present for this variable
-            if (!hasPhiFor[dfBlock * variableCount + varIdx]) {
-                hasPhiFor[dfBlock * variableCount + varIdx] = true;
+            if (phiVisits[dfBlock].placedFor != varIdx) {
+                phiVisits[dfBlock].placedFor = static_cast<u16>(varIdx);
                 InsertPhi(dfBlock, varIdx);
                 
                 // Add to worklist (PHI is a new definition)
-                if (!inWorklist[dfBlock]) {
+                if (phiVisits[dfBlock].queuedFor != varIdx) {
                     worklist[workTail++] = dfBlock;
-                    inWorklist[dfBlock] = true;
+                    phiVisits[dfBlock].queuedFor = static_cast<u16>(varIdx);
                 }
             }
         }
