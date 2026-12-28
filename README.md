@@ -563,6 +563,15 @@ Use `coreVariant` for the workgroup dimensions and buffer bindings.
 `SetComputeUpdateCallback` receives the pipeline name, pass name and new
 library after a successful reload of a compute pass.
 
+### Metal resource bindings
+
+The linked Metal service reports the actual slots in
+`MetalCompiledVariant::bindingRemaps`. Match `originalSet`, `originalBinding`
+and `stage` to a core resource. Bind `count` consecutive entries starting at
+`newBinding` in the buffer, texture or sampler table indicated by `kind`.
+A combined image can have separate texture and sampler entries. For example,
+a texture array at slots 17 and 18 can use sampler slots 0 and 1.
+
 ## Syntax Highlighting
 
 The [VS Code extension](tools/vscode-bwsl) provides BWSL syntax highlighting and

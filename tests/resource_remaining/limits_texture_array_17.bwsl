@@ -1,0 +1,8 @@
+pipeline SamplerArrayLimit {
+    resources { images: texture2D[17] }
+    pass "Main" {
+        use resources { images }
+        vertex { output.position = float4(1.0); }
+        fragment { output.color = sample(resources.images[1], float2(0.5)); }
+    }
+}

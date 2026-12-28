@@ -30,7 +30,7 @@ def run_resource_remaining_suite(compiler: Path, output_dir: Path, verbose=False
             if expected:
                 if result.returncode == 0 or expected not in row["output"]:
                     row["errors"].append("Missing nonzero exit or requested diagnostic: " + expected)
-                failed_stage = "*.frag.metal" if source.stem == "limits_textures_17" else "*.metal"
+                failed_stage = "*.frag.metal" if source.stem.startswith("limits_texture") else "*.metal"
                 if list(directory.glob(failed_stage)):
                     row["errors"].append("Failed Metal target wrote a shader artifact")
             elif result.returncode != 0:
@@ -62,7 +62,8 @@ def run_resource_remaining_suite(compiler: Path, output_dir: Path, verbose=False
         elif source.stem.startswith("limits_"):
             run(source.stem + "-spv", source, ["-spv"], artifact="*.spv")
             expected = ("Metal supports buffer bindings 0 through 30" if source.stem == "limits_buffers_31" else
-                        "Metal supports at most 16 active samplers" if source.stem == "limits_textures_17" else None)
+                        "Metal supports at most 16 active samplers" if source.stem in
+                        {"limits_textures_17", "limits_texture_array_17"} else None)
             run(source.stem + "-metal", source, ["-metal"], expected, None if expected else "*.metal")
             if expected:
                 run(source.stem + "-all", source, ["-all"], expected)

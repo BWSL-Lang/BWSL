@@ -48,6 +48,10 @@ struct MiddlewareCompilationResult {
         u32 originalBinding;
         u32 newBinding;       // Platform-specific binding (e.g., Metal buffer index)
         std::string name;
+        ShaderStage stage = ShaderStage::Vertex;
+        enum class Kind { Buffer, Texture, Sampler };
+        Kind kind = Kind::Buffer;
+        u32 count = 1;
     };
     std::vector<BindingRemap> bindingRemaps;
 };

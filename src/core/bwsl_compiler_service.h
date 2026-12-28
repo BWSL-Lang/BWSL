@@ -46,6 +46,7 @@ struct MetalCompiledVariant {
     
     // Reference to underlying platform-agnostic variant
     BWSL::CompiledVariant* coreVariant = nullptr;
+    std::vector<BWSL::MiddlewareCompilationResult::BindingRemap> bindingRemaps;
 };
 
 // Metal-specific compiler service (wraps BWSLCompilerServiceCore)
@@ -244,6 +245,7 @@ private:
         metalVariant.vertexSource = std::move(result.vertexSource);
         metalVariant.fragmentSource = std::move(result.fragmentSource);
         metalVariant.computeSource = std::move(result.computeSource);
+        metalVariant.bindingRemaps = std::move(result.bindingRemaps);
         metalVariant.vertexLib = (__bridge_transfer id<MTLLibrary>)result.handle.vertexShader;
         metalVariant.fragmentLib = (__bridge_transfer id<MTLLibrary>)result.handle.fragmentShader;
         metalVariant.computeLib = (__bridge_transfer id<MTLLibrary>)result.handle.computeShader;
