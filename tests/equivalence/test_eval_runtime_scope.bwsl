@@ -1,0 +1,44 @@
+pipeline EvalRuntimeScope {
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            int x = int(i) + 10;
+            int total = 0;
+            eval {
+                total += x;
+                int x = x + 1;
+                total += x;
+                if (true) {
+                    int x = 3;
+                    total += x;
+                }
+                total += x;
+            }
+            // Outer x, two reads of x+1, the selected branch, and outer x again.
+            resources.output[i] = total + x;
+
+            total = 0;
+            eval for (j in 0..4) {
+                int x = x + j;
+                skip if (j == 2);
+                total += x;
+            }
+            resources.output[i + 4u] = total + x;
+
+            eval loop (2) {
+                int[2] x = {int(i), 5};
+                total += x[1];
+            }
+            eval int k = 0;
+            eval while (k < 2) {
+                ++k;
+                int2 x = int2(k, 5);
+                total += x.x;
+            }
+            resources.output[i + 8u] = total + x;
+        }
+    }
+}

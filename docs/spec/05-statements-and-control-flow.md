@@ -233,8 +233,20 @@ the comptime environment. Runtime statements emitted from the block are cloned
 into the surrounding runtime block after any visible comptime bindings have
 been substituted.
 
-Compile-time scopes are block-local. Runtime declarations are allowed to shadow
-visible comptime bindings without accidentally substituting that runtime name.
+Both compile-time and emitted runtime declarations keep their lexical scope.
+Each expanded loop iteration has its own locals. An inner declaration can
+shadow a runtime or compile-time name. The outer name is visible again after
+the block.
+
+```bwsl
+int x = 10;
+int sum = 0;
+eval for (i in 0..3) {
+    int x = x + i;
+    sum += x;
+}
+// sum is 33 and x is still 10.
+```
 
 ### Eval Declarations and Assignments
 
@@ -314,8 +326,8 @@ are evaluated from left to right. A read of a multidimensional array needs
 one index per dimension.
 
 The `.length` property gives the size of the next dimension, including on
-fixed-size runtime arrays and array parameters. An array declared inside an
-`eval` block only exists during expansion. Use a compile-time index when
+fixed-size runtime arrays and array parameters. A `const` array declared inside
+an `eval` block only exists during expansion. Use a compile-time index when
 reading it in an emitted statement.
 
 ```bwsl
