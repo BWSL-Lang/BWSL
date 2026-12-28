@@ -3,6 +3,7 @@
 #include "bwsl_eval_soa.h"
 #include <climits>
 #include <cstring>
+#include <unordered_set>
 #include <vector>
 
 namespace BWSL::Comptime {
@@ -25,7 +26,7 @@ struct ArrayBinding {
 };
 
 struct RuntimeScope;
-struct EvalLoopScope;
+struct EvalControlScope;
 
 struct ComptimeState {
     CompilationContext* context;
@@ -50,7 +51,7 @@ struct ComptimeState {
     u32 functionDepth;
     u32 firstFunctionBinding;
     RuntimeScope* runtimeScope;
-    EvalLoopScope* evalLoop;
+    EvalControlScope* evalControl;
     bool hasReturn;
     LiteralValue returnValue;
 };
@@ -142,13 +143,14 @@ struct RuntimeScope {
     RuntimeScope* parent;
     u32 firstLocal;
     Execution execution;
+    bool switchArm;
     struct Change { u32 slot; LiteralValue previous; };
     std::vector<Change> changes;
 
-    RuntimeScope(ComptimeState* state, Execution execution)
+    RuntimeScope(ComptimeState* state, Execution execution, bool switchArm = false)
         : state(state), parent(state->runtimeScope), firstLocal(state->bindings.count),
-          execution(execution) {
-        if (execution != Execution::Selected) state->runtimeScope = this;
+          execution(execution), switchArm(switchArm) {
+        if (switchArm || execution != Execution::Selected) state->runtimeScope = this;
     }
     ~RuntimeScope() {
         for (auto it = changes.rbegin(); it != changes.rend(); ++it)
@@ -157,6 +159,7 @@ struct RuntimeScope {
     }
     bool BeforeWrite(NodeRef node, u32 binding) {
         if (binding >= firstLocal) return true;
+        if (execution == Execution::Selected) return !parent || parent->BeforeWrite(node, binding);
         if (execution == Execution::Unselected) {
             u32 slot = state->bindings[binding].valueSlot;
             changes.push_back({slot, state->values[slot].value});
@@ -167,23 +170,51 @@ struct RuntimeScope {
             : "An update to an eval variable requires a compile-time condition");
         return false;
     }
+    static bool HasLoop(const RuntimeScope* scope, const RuntimeScope* limit = nullptr) {
+        for (; scope && scope != limit; scope = scope->parent) {
+            if (scope->execution == Execution::Repeated) return true;
+        }
+        return false;
+    }
+
+    // A runtime break still goes to IR. An enclosing switch also needs
+    // to know if later writes to eval variables can take effect.
+    static void NoteBreak(RuntimeScope* scope) {
+        bool conditional = false;
+        for (; scope; scope = scope->parent) {
+            if (scope->execution == Execution::Repeated || scope->execution == Execution::Unselected) return;
+            if (scope->execution == Execution::Conditional) conditional = true;
+            if (scope->switchArm) {
+                scope->execution = conditional ? Execution::Conditional : Execution::Unselected;
+                return;
+            }
+        }
+    }
 };
 
-// A compile-time exit stops the current iteration, including any enclosing
-// blocks. Only its own loop consumes it. A called function cannot exit a
-// caller's loop, even when both are being evaluated at compile time.
-struct EvalLoopScope {
+// An exit stops the current iteration or switch arm, including any enclosing
+// blocks. A called function cannot exit a caller's loop or switch.
+struct EvalControlScope {
     enum class Exit { None, Break, Skip };
+    enum class Kind { Loop, Arm };
+    Kind kind;
     ComptimeState* state;
-    EvalLoopScope* parent;
+    EvalControlScope* parent;
+    RuntimeScope* runtimeBoundary;
     u32 functionDepth;
     Exit exit = Exit::None;
 
-    explicit EvalLoopScope(ComptimeState* state)
-        : state(state), parent(state->evalLoop), functionDepth(state->functionDepth) {
-        state->evalLoop = this;
+    explicit EvalControlScope(ComptimeState* state, Kind kind = Kind::Loop)
+        : kind(kind), state(state), parent(state->evalControl),
+          runtimeBoundary(state->runtimeScope), functionDepth(state->functionDepth) {
+        state->evalControl = this;
     }
-    ~EvalLoopScope() { state->evalLoop = parent; }
+    ~EvalControlScope() { state->evalControl = parent; }
+
+    static bool InLoop(const ComptimeState* state) {
+        const auto* control = state->evalControl;
+        return control && control->functionDepth == state->functionDepth && control->kind == Kind::Loop;
+    }
 
     bool FinishIteration() {
         const bool done = state->hasReturn || exit == Exit::Break;
@@ -193,7 +224,7 @@ struct EvalLoopScope {
 };
 
 static bool HasExit(const ComptimeState* state) {
-    return state->hasReturn || (state->evalLoop && state->evalLoop->exit != EvalLoopScope::Exit::None);
+    return state->hasReturn || (state->evalControl && state->evalControl->exit != EvalControlScope::Exit::None);
 }
 
 static bool LookupBindingIndex(const ComptimeState* state, u32 nameHash, u32* outIndex) {
@@ -755,6 +786,47 @@ static bool HasEvalUpdate(ComptimeState* state, NodeRef expr) {
     }, expr).IsValid();
 }
 
+// Resolve every label before executing an arm. A nonconstant selector in
+// an expansion can still be emitted as an ordinary runtime switch. Eval
+// functions, which cannot emit runtime statements, require a known selector.
+static bool SelectSwitchArm(ComptimeState* state, const SwitchData& sw,
+                            bool execute, NodeRef* selected) {
+    auto read = [&](NodeRef ref, u32* bits) {
+        ref = state->ast->FoldedOperand(ref);
+        LiteralValue value;
+        if (ref.Type() == ASTNodeType::LITERAL) value = state->ast->GetLiteral(ref).value;
+        else if (!EvalExpression(state, ref, &value, execute)) return false;
+        switch (value.type) {
+            case LiteralValue::INT: *bits = u32(value.intValue); return true;
+            case LiteralValue::UINT: *bits = value.uintValue; return true;
+            case LiteralValue::BOOL: *bits = u32(value.boolValue); return true;
+            default: return false;
+        }
+    };
+    u32 key;
+    if (!read(sw.expression, &key)) return false;
+    *selected = sw.defaultCase;
+    std::unordered_set<u32> labels;
+    for (u32 i = 0; i < sw.cases.count; ++i) {
+        const NodeRef arm = sw.cases[i];
+        const auto values = state->ast->GetSwitchCase(arm).values;
+        for (u32 j = 0; j < values.count; ++j) {
+            u32 value;
+            if ((execute && HasEvalUpdate(state, values[j])) || !read(values[j], &value)) {
+                if (execute)
+                    Report(state, values[j], "Eval switch case values must be integer, bool or enum constants");
+                return false;
+            }
+            if (execute && !sw.labelsChecked && !labels.insert(value).second) {
+                Report(state, values[j], "Duplicate switch case value");
+                return false;
+            }
+            if (value == key) *selected = arm;
+        }
+    }
+    return true;
+}
+
 // A runtime condition cannot choose which mutation to execute at compile
 // time. Evaluate the cloned condition so any earlier updates run only once.
 static bool SelectOperand(ComptimeState* state, NodeRef condition, bool* selected) {
@@ -1053,7 +1125,12 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
         }
         case ASTNodeType::SWITCH: {
             AST& ast = *state->ast;
+            const auto selector = ast.GetSwitch(node).expression;
             auto operand = [&](NodeRef value) {
+                if (value != selector && HasEvalUpdate(state, value)) {
+                    Report(state, value, "switch case values must be compile-time constants");
+                    return NodeRef::Null();
+                }
                 NodeRef copy = CloneNode(state, value);
                 if (copy.IsNull() || copy.Type() == ASTNodeType::LITERAL ||
                     copy.Type() == ASTNodeType::IDENTIFIER || ast.FoldedOperand(value) != value) return copy;
@@ -1068,8 +1145,21 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
                 }
                 return copy;
             };
-            auto body = [&](NodeRef block) { return CloneNode(state, block, true); };
-            return ASTClone::CloneSwitch(&ast, node, operand, body);
+            // Clone the header first. Updates in one arm must not change the
+            // values used to resolve labels in another arm.
+            NodeRef result = ASTClone::CloneSwitch(&ast, node, operand, [](NodeRef block) { return block; });
+            const auto sw = ast.GetSwitch(result);
+            NodeRef selected = NodeRef::Null();
+            bool known = state->values.count && SelectSwitchArm(state, sw, false, &selected);
+            auto lower = [&](NodeRef arm) {
+                RuntimeScope branch(state, !known ? Execution::Conditional :
+                    arm == selected ? Execution::Selected : Execution::Unselected, true);
+                NodeRef body = CloneNode(state, ast.GetSwitchCase(arm).body, true);
+                ast.GetSwitchCase(arm).body = body;
+            };
+            for (u32 i = 0; i < sw.cases.count; ++i) lower(sw.cases[i]);
+            if (sw.defaultCase.IsValid()) lower(sw.defaultCase);
+            return result;
         }
         case ASTNodeType::FOR_CSTYLE: {
             const auto src = state->ast->GetForCStyle(node);
@@ -1284,7 +1374,7 @@ static bool ExecuteEvalForCollection(ComptimeState* state, NodeRef stmt, BlockDa
     }
 
     const u32 line = ast.GetLine(iterator), col = ast.GetColumn(iterator);
-    EvalLoopScope control(state);
+    EvalControlScope control(state);
     for (u32 i = 0; i < array.length; ++i) {
         if (++state->budget.loopIterations > state->budget.maxLoopIterations) {
             Report(state, stmt, "Eval collection loop exceeded iteration limit");
@@ -1364,7 +1454,7 @@ static bool ExecuteEvalForRange(ComptimeState* state, NodeRef stmt, BlockData& o
         return loop.inclusive ? value >= end : value > end;
     };
 
-    EvalLoopScope control(state);
+    EvalControlScope control(state);
     for (s64 i = start; shouldContinue(i); i += step) {
         if (++state->budget.loopIterations > state->budget.maxLoopIterations) {
             Report(state, stmt, "Eval for exceeded iteration limit");
@@ -1406,7 +1496,7 @@ static bool ExecuteEvalLoop(ComptimeState* state, NodeRef stmt, BlockData& outBl
         return false;
     }
 
-    EvalLoopScope control(state);
+    EvalControlScope control(state);
     for (u32 i = 0; i < count; ++i) {
         if (++state->budget.loopIterations > state->budget.maxLoopIterations) {
             Report(state, stmt, "Eval loop exceeded iteration limit");
@@ -1433,7 +1523,7 @@ static bool ExecuteEvalLoop(ComptimeState* state, NodeRef stmt, BlockData& outBl
 
 static bool ExecuteEvalWhile(ComptimeState* state, NodeRef stmt, BlockData& outBlock) {
     const auto loop = state->ast->GetForCStyle(stmt);
-    EvalLoopScope control(state);
+    EvalControlScope control(state);
     while (true) {
         LiteralValue conditionValue;
         if (!EvalExpression(state, loop.condition, &conditionValue)) {
@@ -1465,15 +1555,46 @@ static bool ExecuteStatement(ComptimeState* state, NodeRef stmt, BlockData& outB
     switch (stmt.Type()) {
         case ASTNodeType::BREAK_STATEMENT:
         case ASTNodeType::SKIP_STATEMENT:
-            if (evalContext && state->evalLoop && state->evalLoop->functionDepth == state->functionDepth) {
-                state->evalLoop->exit = stmt.Type() == ASTNodeType::BREAK_STATEMENT
-                    ? EvalLoopScope::Exit::Break : EvalLoopScope::Exit::Skip;
+            if (EvalControlScope::InLoop(state) && state->runtimeScope != state->evalControl->runtimeBoundary) {
+                // A runtime switch can be emitted in every unrolled iteration.
+                // Its selector cannot decide how many iterations to emit.
+                if (RuntimeScope::HasLoop(state->runtimeScope, state->evalControl->runtimeBoundary)) break;
+                Report(state, stmt, "Exiting an eval loop requires a compile-time condition");
+                return false;
+            }
+            if (evalContext && state->evalControl && state->evalControl->functionDepth == state->functionDepth &&
+                (stmt.Type() == ASTNodeType::BREAK_STATEMENT || EvalControlScope::InLoop(state))) {
+                state->evalControl->exit = stmt.Type() == ASTNodeType::BREAK_STATEMENT
+                    ? EvalControlScope::Exit::Break : EvalControlScope::Exit::Skip;
                 return true;
             }
             if (state->functionDepth) {
                 Report(state, stmt, stmt.Type() == ASTNodeType::BREAK_STATEMENT
                     ? "break outside a loop in an eval function" : "skip outside a loop in an eval function");
                 return false;
+            }
+            if (stmt.Type() == ASTNodeType::BREAK_STATEMENT) RuntimeScope::NoteBreak(state->runtimeScope);
+            break;
+        case ASTNodeType::SWITCH:
+            if (evalContext) {
+                const auto sw = state->ast->GetSwitch(stmt);
+                NodeRef selected = NodeRef::Null();
+                if (SelectSwitchArm(state, sw, true, &selected)) {
+                    if (selected.IsNull()) return true;
+                    NodeRef body = state->ast->GetSwitchCase(selected).body;
+                    // In a loop, break exits the loop even from inside an arm.
+                    if (EvalControlScope::InLoop(state) ||
+                        (!state->functionDepth && RuntimeScope::HasLoop(state->runtimeScope))) {
+                        return ExecuteStatement(state, body, outBlock, true);
+                    }
+                    EvalControlScope control(state, EvalControlScope::Kind::Arm);
+                    return ExecuteStatement(state, body, outBlock, true);
+                }
+                if (state->hadError) return false;
+                if (state->functionDepth) {
+                    Report(state, sw.expression, "Eval switch selector must be a compile-time integer, bool or enum value");
+                    return false;
+                }
             }
             break;
         case ASTNodeType::EVAL_BLOCK:
