@@ -1,6 +1,4 @@
-// Error case: passing a struct through a vertex-to-fragment varying.
-// Currently rejected only when the emitted SPIR-V fails validation; a
-// front-end diagnostic ("varyings must be scalar/vector") would be better.
+// Structs must be split into individual numeric stage locations.
 pipeline StructAsVarying {
     attributes {
         position: float3

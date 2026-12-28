@@ -1169,6 +1169,12 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
       root = member.object;
     }
   }
+  if (currentStage == ShaderStage::Compute &&
+      root.Type() == ASTNodeType::IDENTIFIER &&
+      ast->GetIdentifier(root).identifierKind == SpecialIdentifier::OUTPUT) {
+    ReportErrorAt(target, "Error: output.* is not available in compute shaders; write to a resource instead\n");
+    return;
+  }
   if (indexed) {
     u32 rootHash = 0;
     if (root.Type() == ASTNodeType::IDENTIFIER) {
@@ -1405,8 +1411,8 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
             nameBuf[len] = '\0';
             nameStr = nameBuf;
           }
-          u16 slot = (u16)ResolveOutputSlotForStore(outputNameHash, outputType,
-                                               nameStr, interpolation, sampling);
+          u16 slot = (u16)ResolveOutputSlotForStore(
+              outputNameHash, outputType, nameStr, interpolation, sampling, target);
 
           u16 outputReg = AllocateRegister();
           SetRegisterType(outputReg, outputType);
@@ -1515,10 +1521,27 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
       const IdentifierData &obj = ast->GetIdentifier(access.object);
       if (obj.identifierKind == SpecialIdentifier::OUTPUT) {
         u32 nameHash = access.member.nameHash;
+        CoreType targetType = GetBuiltinOutputType(nameHash);
+        if (!CheckStoreShape(target, valueReg, targetType)) return;
         CoreType valueType = GetRegisterType(valueReg);
-        if (IsBuiltinOutput(nameHash) &&
-            !CheckStoreShape(target, valueReg, GetBuiltinOutputType(nameHash)))
+        if (valueType == CoreType::INVALID && hadError) return;
+        if (currentStage == ShaderStage::Fragment &&
+            targetType != CoreType::INVALID && valueType != targetType) {
+          if (nameHash != Utils::HashStr("depth")) {
+            ReportErrorAt(target, "Error: fragment output assignment type does not match outputs declaration\n");
+            return;
+          }
+          // Depth has a fixed float type. CheckStoreShape permits numeric
+          // scalar conversions, so perform the conversion before storing.
+          valueReg = ConvertRegisterToType(valueReg, targetType);
+          valueType = targetType;
+        }
+        if (targetType == CoreType::INVALID && !IsStageLocationType(valueType)) {
+          ReportErrorAt(target, currentStage == ShaderStage::Vertex
+              ? "Error: varyings must be numeric scalars or vectors\n"
+              : "Error: fragment color outputs must be numeric scalars or vectors\n");
           return;
+        }
 
         // Extract name string for GLES output
         const char *nameStr = nullptr;
@@ -1535,12 +1558,6 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
         }
         u16 slot = (u16)ResolveOutputSlotForStore(nameHash, valueType, nameStr,
                                              interpolation, sampling, target);
-        CoreType declaredOutputType = GetFragmentOutputType(nameHash);
-        if (currentStage == ShaderStage::Fragment &&
-            declaredOutputType != CoreType::INVALID &&
-            valueType != declaredOutputType) {
-          ReportError("Error: fragment output assignment type does not match outputs declaration\n");
-        }
 
         // Emit OP_STORE_OUTPUT with slot in operand
         builder.EmitInstruction(OP_STORE_OUTPUT, valueReg, slot);
@@ -2764,6 +2781,10 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
   }
 
   case SpecialIdentifier::OUTPUT: {
+    if (currentStage == ShaderStage::Compute) {
+      ReportErrorAt(ref, "Error: output.* is not available in compute shaders\n");
+      return InvalidValue();
+    }
     u16 dest = AllocateRegister();
     u32 nameHash = access.member.nameHash;
     u32 slot = ResolveOutputSlotForLoad(nameHash);
@@ -3032,6 +3053,13 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
       return 0;
     }
 
+    if (currentStage == ShaderStage::Compute) {
+      std::string message = "Error: input." + ReverseLookup::GetString(memberHash) +
+                            " is not available in compute shaders\n";
+      ReportErrorAt(ref, message.c_str());
+      return InvalidValue();
+    }
+
     // Fragment shader reading interpolated varyings from vertex output
     // input.xxx -> OP_LOAD_INPUT with slot index
 
@@ -3235,52 +3263,27 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
 }
 
 inline bool IRLowering::IsBuiltinOutput(u32 nameHash) {
-  static const u32 HASH_POSITION = Utils::HashStr("position");
-  static const u32 HASH_DEPTH = Utils::HashStr("depth");
-  if (nameHash == HASH_POSITION)
-    return currentStage == ShaderStage::Vertex;
-  if (currentStage == ShaderStage::Fragment) {
-    return nameHash == HASH_DEPTH || IsAllowedFragmentOutput(nameHash);
-  }
-  return false;
+  if (currentStage == ShaderStage::Vertex)
+    return nameHash == Utils::HashStr("position");
+  return currentStage == ShaderStage::Fragment && IsAllowedFragmentOutput(nameHash);
 }
 
 inline u32 IRLowering::GetBuiltinOutputSlot(u32 nameHash) {
-  static const u32 HASH_POSITION = Utils::HashStr("position");
-  static const u32 HASH_COLOR = Utils::HashStr("color");
-  static const u32 HASH_DEPTH = Utils::HashStr("depth");
-  if (nameHash == HASH_POSITION)
+  if (currentStage == ShaderStage::Vertex)
     return OutputSlot::POSITION;
-  if (nameHash == HASH_DEPTH)
+  if (nameHash == Utils::HashStr("depth"))
     return OutputSlot::DEPTH;
-  if (currentStage == ShaderStage::Fragment) {
-    const FragmentOutputDeclData *decl = FindFragmentOutput(nameHash);
-    if (decl) {
-      return OutputSlot::FragmentColor(decl->location);
-    }
-    if (nameHash == HASH_COLOR && (!currentPassData || !currentPassData->hasFragmentOutputs)) {
-      return OutputSlot::COLOR;
-    }
-  }
-  return OutputSlot::VARYING0; // Fallback
+  if (const FragmentOutputDeclData *decl = FindFragmentOutput(nameHash))
+    return OutputSlot::FragmentColor(decl->location);
+  return OutputSlot::COLOR;
 }
 
 inline CoreType IRLowering::GetBuiltinOutputType(u32 nameHash) {
-  static const u32 HASH_POSITION = Utils::HashStr("position");
-  static const u32 HASH_COLOR = Utils::HashStr("color");
-  static const u32 HASH_DEPTH = Utils::HashStr("depth");
-  if (nameHash == HASH_POSITION)
+  if (currentStage == ShaderStage::Vertex && nameHash == Utils::HashStr("position"))
     return CoreType::FLOAT4;
-  if (nameHash == HASH_DEPTH)
-    return CoreType::FLOAT;
   if (currentStage == ShaderStage::Fragment) {
-    CoreType fragmentType = GetFragmentOutputType(nameHash);
-    if (fragmentType != CoreType::INVALID) {
-      return fragmentType;
-    }
-    if (nameHash == HASH_COLOR && (!currentPassData || !currentPassData->hasFragmentOutputs)) {
-      return CoreType::INVALID;
-    }
+    if (nameHash == Utils::HashStr("depth")) return CoreType::FLOAT;
+    return GetFragmentOutputType(nameHash);
   }
   return CoreType::INVALID;
 }
@@ -3339,7 +3342,7 @@ inline u32 IRLowering::ResolveOutputSlotForStore(
       snprintf(msg, sizeof(msg),
                "Error: fragment output is not declared in this pass's outputs block\n");
     }
-    ReportError(msg);
+    ReportErrorAt(diagnosticNode, msg);
     return OutputSlot::COLOR;
   }
   if (IsBuiltinOutput(nameHash)) {

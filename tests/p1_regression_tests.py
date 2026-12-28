@@ -1,7 +1,9 @@
 """Validation-mode and numerical-comparison regressions from the P1 QA fixes."""
 from pathlib import Path
+import json
 import struct
 import subprocess
+import tempfile
 import unittest
 
 
@@ -73,20 +75,22 @@ def run_p1_regression_tests(compiler: Path, output: Path) -> tuple[int, int]:
             self.assertEqual(missing_equivalence_backends({"required_backends": ["spirv"]},
                                                         ["spirv"]), [])
 
-        def test_validation_precedes_every_text_backend(self):
+        def test_invalid_interface_precedes_every_backend(self):
             source = Path(__file__).parent / "error_cases" / "struct_as_varying.bwsl"
-            for mode in ("-spv", "-metal", "-hlsl", "-glsl", "-gles", "-all"):
-                with self.subTest(mode=mode):
-                    target = output / mode[1:]
-                    target.mkdir(parents=True, exist_ok=True)
-                    result = subprocess.run(
-                        [str(compiler), str(source), mode, "-validation", "strict", "-o", str(target)],
-                        capture_output=True, text=True, timeout=30)
-                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    self.assertIn("SPIR-V validation failed", result.stdout + result.stderr)
-                    self.assertFalse(any(target.glob("*.metal")))
-                    self.assertFalse(any(target.glob("*.hlsl")))
-                    self.assertFalse(any(target.glob("*.glsl")))
+            output.mkdir(parents=True, exist_ok=True)
+            for mode in ("-spv", "-metal", "-hlsl", "-glsl", "-gles", "-wgsl", "-all"):
+                for validation in ("strict", "off"):
+                    with self.subTest(mode=mode, validation=validation), tempfile.TemporaryDirectory(dir=output) as target:
+                        result = subprocess.run(
+                            [str(compiler), str(source), mode, "-validation", validation,
+                             "-errors-json", "-o", target],
+                            capture_output=True, text=True, timeout=30)
+                        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                        errors = [d for d in json.loads(result.stdout)["diagnostics"] if d["severity"] == "error"]
+                        self.assertEqual(len(errors), 1, result.stdout)
+                        self.assertEqual(errors[0]["phase"], "lowering")
+                        self.assertIn("varyings must be numeric scalars or vectors", errors[0]["message"])
+                        self.assertFalse(any(Path(target).iterdir()))
 
     tests = unittest.defaultTestLoader.loadTestsFromTestCase(P1RegressionTests)
     result = unittest.TextTestRunner(verbosity=1).run(tests)

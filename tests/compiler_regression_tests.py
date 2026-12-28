@@ -47,7 +47,7 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         mods = root / "mods"
         mods.mkdir()
 
-        def check_call_error(name, shader, body, expected):
+        def check_lowering_error(name, shader, body, expected):
             body_line = shader.splitlines().index("        BODY") + 1
             source = _write_lf(root / f"{name}.bwsl", shader.replace("BODY", body))
             result = _run([compiler, source, "-check", "-validation", "off", "-errors-json"], root)
@@ -57,6 +57,37 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
                 errors = []
             check(name, result.returncode != 0 and len(errors) == 1 and
                   errors[0].get("line") == body_line and expected in errors[0]["message"], result.stdout)
+
+        # Invalid interface values used to reach a backend or silently
+        # disappear. Check their source locations even with validation off.
+        for stage, cases in (
+            ("vertex", (
+                ("array", "float[2] a = {1.0, 2.0}; output.a = a;", "cannot assign a whole array"),
+                ("pointer", "int k = 1; output.p = ^k;", "cannot store a pointer"),
+                ("mask", "output.bits = int2(1) == int2(2);", "varyings must be numeric"),
+                ("matrix", "output.m = mat3(1.0);", "varyings must be numeric"),
+            )),
+            ("fragment", (
+                ("bool", "output.color = true;", "fragment color outputs must be numeric"),
+                ("struct", "output.color = Pair(1.0, 2.0);", "fragment color outputs must be numeric"),
+                ("matrix", "output.color = mat2(1.0);", "fragment color outputs must be numeric"),
+            )),
+            ('compute "C" [1,1,1]', (
+                ("store", "output.value = 1;", "output.* is not available in compute"),
+                ("swizzle", "output.color.xy = float2(1.0);", "output.* is not available in compute"),
+                ("load", "float x = output.color.x;", "output.* is not available in compute"),
+                ("varying", "float x = input.value;", "input.value is not available in compute"),
+            )),
+        ):
+            shader = """pipeline StageValues {
+    struct Pair { float a; float b; }
+    pass "P" { STAGE {
+        BODY
+    } }
+}
+""".replace("STAGE", stage)
+            for name, body, expected in cases:
+                check_lowering_error(f"stage_{stage.split()[0]}_{name}", shader, body, expected)
 
         # A known name with the wrong arguments used to fall through to an
         # invalid constructor or an unlocated "Function not found" message.
@@ -80,7 +111,7 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             ("reserved_vector", "float2 x = double2(1.0);", "64-bit types are reserved"),
             ("reserved_matrix", "mat2 x = dmat2(1.0);", "64-bit types are reserved"),
         ):
-            check_call_error(name, overload_shader, body, expected)
+            check_lowering_error(name, overload_shader, body, expected)
 
         # A handle and an ordinary uint can have identical IR operands.
         # Check both direct bindings and parameters inside an inlined helper.
@@ -139,7 +170,7 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
              "requires float2"),
             ("cube_load", "load(resources.sky, int3(0), 0);", "cube textures do not support"),
         ):
-            check_call_error(name, handle_shader, body, expected)
+            check_lowering_error(name, handle_shader, body, expected)
 
         # A long chain of constants needs just the final value at runtime.
         # Lowering each arithmetic tree used to run out of uint operands.

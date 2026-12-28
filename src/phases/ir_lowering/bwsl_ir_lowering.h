@@ -1163,7 +1163,7 @@ struct IRLowering {
   // ==========================================================================
 
   // Check if an output name is a builtin (stage-aware).
-  // - Position is always a builtin output.
+  // - Position is a builtin output only in the vertex stage.
   // - Color/depth are builtin outputs only in fragment stage.
   bool IsBuiltinOutput(u32 nameHash);
 

@@ -4368,6 +4368,9 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
             if (!result.success) {
                 AddCompileResultDiagnostics(diagnostics, result, config.inputFile, passName, "vertex");
                 errorCount++;
+                // A failed vertex lowering leaves no usable interface. Guessing
+                // fragment input types here only creates secondary diagnostics.
+                if (!passVaryings.vertexStageLowered) continue;
             } else {
                 vertexReflectionAnalysis = result.analysis;
                 vertexReflectionSamplerUses = result.explicitSamplerUses;

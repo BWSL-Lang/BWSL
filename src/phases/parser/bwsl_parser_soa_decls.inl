@@ -1392,26 +1392,6 @@ void Parser::ValidateResourceTypes(NodeRef owner, bool ownerIsPipeline, u32 firs
 // Pass parsing
 //==============================================================================
 
-static bool IsValidFragmentOutputCoreType(CoreType type) {
-    switch (type) {
-        case CoreType::FLOAT:
-        case CoreType::FLOAT2:
-        case CoreType::FLOAT3:
-        case CoreType::FLOAT4:
-        case CoreType::INT:
-        case CoreType::INT2:
-        case CoreType::INT3:
-        case CoreType::INT4:
-        case CoreType::UINT:
-        case CoreType::UINT2:
-        case CoreType::UINT3:
-        case CoreType::UINT4:
-            return true;
-        default:
-            return false;
-    }
-}
-
 NodeRef Parser::ParsePass() {
     TokenRef declToken = previous;  // The PASS keyword; a doc block precedes it
     SourceLocation loc = getLocation(stream->GetOffset(previous));
@@ -1736,7 +1716,7 @@ void Parser::ParsePassOutputs(NodeRef pass) {
         SourceLocation outputTypeLoc = getLocation(stream->GetOffset(previous));
         TypeInfo typeInfo = GetTypeInfoFromToken(typeToken);
 
-        if (!IsValidFragmentOutputCoreType(typeInfo.coreType)) {
+        if (!IsStageLocationType(typeInfo.coreType)) {
             Error("Fragment outputs must use float/int/uint scalar or vector types");
         }
 
@@ -1784,7 +1764,7 @@ void Parser::ParsePassOutputs(NodeRef pass) {
         if (!duplicateName && !duplicateLocation &&
             location < FragmentOutput::MAX_COLOR_ATTACHMENTS &&
             name.nameHash != HASH_DEPTH &&
-            IsValidFragmentOutputCoreType(typeInfo.coreType)) {
+            IsStageLocationType(typeInfo.coreType)) {
             FragmentOutputDeclData decl{};
             decl.name = name;
             decl.typeName = typeName;
