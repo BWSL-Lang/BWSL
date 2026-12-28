@@ -1,0 +1,24 @@
+// The offset is measured in texels, independently of normalized coordinates.
+// Each read starts at red. Offsets select green, blue and then white.
+pipeline RasterTextureOffsets {
+    resources { tex: texture2D samp: sampler }
+
+    read :: (texture2D t, sampler s, int2 shift) -> float4 {
+        float2 uv = float2(0.25);
+        float4 right = sample_offset(t, s, uv, shift);
+        float4 down = sample_lod_offset(t, s, uv, 0.0, shift.yx);
+        float4 diagonal = load_offset(t, int2(0), 0, int2(1));
+        return float4(right.g, down.b, diagonal.g, right.r + down.r);
+    }
+
+    pass "P" {
+        use resources { tex, samp }
+        vertex {
+            float2[3] points = {float2(-1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
+            output.position = float4(points[input.vertex_id], 0.0, 1.0);
+        }
+        fragment {
+            output.color = read(resources.tex, resources.samp, int2((8 / 2) % 3, int(2u >> 1u) - 1));
+        }
+    }
+}

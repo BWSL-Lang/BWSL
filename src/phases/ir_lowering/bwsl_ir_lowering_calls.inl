@@ -2443,9 +2443,8 @@ inline bool IRLowering::CheckTextureArguments(NodeRef ref, const FunctionCallDat
 
   const bool fetch = op == Intrinsic::LOAD || op == Intrinsic::LOAD_OFFSET;
   const bool gather = op == Intrinsic::GATHER || op == Intrinsic::GATHER_OFFSET;
-  const bool offset = op == Intrinsic::SAMPLE_OFFSET || op == Intrinsic::SAMPLE_LOD_OFFSET ||
-                      op == Intrinsic::SAMPLE_BIAS_OFFSET || op == Intrinsic::GATHER_OFFSET ||
-                      op == Intrinsic::LOAD_OFFSET;
+  const bool offset = IR::HasTextureOffset(IntrinsicToOpcode(op));
+  program.hasTextureOffsets |= offset;
   if (texture == CoreType::TEXTURECUBE && (fetch || offset)) {
     ReportErrorAt(first, "Error: cube textures do not support texel loads or offsets\n");
     return false;

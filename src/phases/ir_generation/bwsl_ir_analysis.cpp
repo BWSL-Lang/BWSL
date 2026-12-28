@@ -296,11 +296,7 @@ void AnalyzeIR(IRAnalysis *analysis, const IR::IRProgram *ir) {
             if (op == IR::OP_TEX_SIZE || op == IR::OP_TEX_LEVELS) {
                 analysis->capabilityFlags |= IRAnalysis::CAP_IMAGE_QUERY;
             }
-            if (op == IR::OP_TEX_SAMPLE_OFFSET ||
-                    op == IR::OP_TEX_SAMPLE_LOD_OFFSET ||
-                    op == IR::OP_TEX_SAMPLE_BIAS_OFFSET ||
-                    op == IR::OP_TEX_GATHER_OFFSET ||
-                    op == IR::OP_TEX_FETCH_OFFSET) {
+            if (op == IR::OP_TEX_GATHER_OFFSET) {
                 analysis->capabilityFlags |= IRAnalysis::CAP_IMAGE_GATHER_EXT;
             }
             // Texture register is a resource handle for its binding

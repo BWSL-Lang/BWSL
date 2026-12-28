@@ -5039,7 +5039,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       u32 offset_id = GetSpirvId(ir->GetOperand(ir_idx, 2));
       u32 extras[1] = {offset_id};
       emitImageInst(spv::OpImageSampleImplicitLod, result_type,
-                    spv::ImageOperandsOffsetMask, extras, 1);
+                    spv::ImageOperandsConstOffsetMask, extras, 1);
       break;
     }
     case IR::OP_TEX_SAMPLE_LOD: {
@@ -5054,7 +5054,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       u32 offset_id = GetSpirvId(ir->GetOperand(ir_idx, 3));
       u32 extras[2] = {lod_id, offset_id};
       emitImageInst(spv::OpImageSampleExplicitLod, result_type,
-                    spv::ImageOperandsLodMask | spv::ImageOperandsOffsetMask,
+                    spv::ImageOperandsLodMask | spv::ImageOperandsConstOffsetMask,
                     extras, 2);
       break;
     }
@@ -5070,7 +5070,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       u32 offset_id = GetSpirvId(ir->GetOperand(ir_idx, 3));
       u32 extras[2] = {bias_id, offset_id};
       emitImageInst(spv::OpImageSampleImplicitLod, result_type,
-                    spv::ImageOperandsBiasMask | spv::ImageOperandsOffsetMask,
+                    spv::ImageOperandsBiasMask | spv::ImageOperandsConstOffsetMask,
                     extras, 2);
       break;
     }
@@ -5120,7 +5120,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u32 extraCount = 1;
     if (op == IR::OP_TEX_FETCH_OFFSET) {
       extras[1] = GetSpirvId(ir->GetOperand(ir_idx, 3));
-      imageOperands |= spv::ImageOperandsOffsetMask;
+      imageOperands |= spv::ImageOperandsConstOffsetMask;
       extraCount = 2;
     }
 
@@ -5157,7 +5157,8 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u32 offset_id = 0;
     u32 extraCount = 0;
     if (op == IR::OP_TEX_GATHER_OFFSET) {
-      imageOperands = spv::ImageOperandsOffsetMask;
+      imageOperands = IsConstantValue(ir->GetOperand(ir_idx, 3))
+                          ? spv::ImageOperandsConstOffsetMask : spv::ImageOperandsOffsetMask;
       offset_id = GetSpirvId(ir->GetOperand(ir_idx, 3));
       extraCount = 1;
     }

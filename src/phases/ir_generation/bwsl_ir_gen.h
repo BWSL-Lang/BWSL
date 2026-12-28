@@ -128,6 +128,7 @@ struct IRProgram {
     u32 debugScopeCount = 0;
     u32 debugScopeCapacity = 0;
     u32 ssaFailureSourceNode = 0xFFFFFFFF;
+    bool hasTextureOffsets = false;
     u32 instructionCount;
     u32 instructionCapacity;
     
@@ -809,6 +810,10 @@ inline bool IsTerminator(OpCode op) {
 
 inline bool IsTextureOp(OpCode op) {
     return (op >= 0xB0 && op <= 0xBF) || (op >= OP_TEX_SAMPLE_OFFSET && op <= OP_TEX_FETCH_OFFSET);
+}
+
+inline bool HasTextureOffset(u16 op) {
+    return op >= OP_TEX_SAMPLE_OFFSET && op <= OP_TEX_FETCH_OFFSET;
 }
 
 inline bool IsFragmentOnlyOp(OpCode op) {

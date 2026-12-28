@@ -27,6 +27,12 @@ OP_DOT = 148
 OP_IS_NAN = 156
 OP_F_ORD_NOT_EQUAL = 182
 OP_F_UNORD_NOT_EQUAL = 183
+OP_CONSTANT_COMPOSITE = 44
+OP_IMAGE_SAMPLE_IMPLICIT_LOD = 87
+OP_IMAGE_SAMPLE_EXPLICIT_LOD = 88
+OP_IMAGE_FETCH = 95
+IMAGE_CONST_OFFSET = 0x08
+IMAGE_OFFSET = 0x10
 
 
 def run_constant_propagation_tests(compiler: Path) -> tuple[int, int]:
@@ -51,6 +57,46 @@ def run_constant_propagation_tests(compiler: Path) -> tuple[int, int]:
         def fragment_ops(self, body, declarations=""):
             target = self.compile(shader(body, declarations), "-all")
             return [op for op, _ in instructions(target / "constprop.frag.spv")], target
+
+        def test_constant_texture_offsets(self):
+            fixture = Path(__file__).parent / "equivalence" / "test_raster_texture_offsets.bwsl"
+            source = fixture.read_text(encoding="utf-8")
+            for mode in ("default", "off"):
+                with self.subTest(mode=mode):
+                    target = self.compile(source, "-spv", "-wgsl", "--optimizations", mode)
+                    module = list(instructions(target / "constprop.frag.spv"))
+                    constants = {args[1] for op, args in module if op == OP_CONSTANT_COMPOSITE}
+                    for opcode in (OP_IMAGE_SAMPLE_IMPLICIT_LOD, OP_IMAGE_SAMPLE_EXPLICIT_LOD, OP_IMAGE_FETCH):
+                        images = [args for op, args in module if op == opcode]
+                        self.assertEqual(len(images), 1)
+                        # The universal SPIR-V validator also accepts Offset.
+                        # Vulkan requires ConstOffset and a constant vector ID.
+                        operands = images[0]
+                        self.assertEqual(operands[4] & (IMAGE_CONST_OFFSET | IMAGE_OFFSET), IMAGE_CONST_OFFSET)
+                        self.assertIn(operands[-1], constants)
+
+        def test_offset_phi(self):
+            source = """pipeline OffsetPhi {
+                resources { tex: texture2D }
+                pass "P" {
+                    use resources { tex }
+                    compute "C" [1,1,1] {
+                        int2 delta = int2(1, 0);
+                        if (input.global_id.x == 0u) { delta = int2(uint2(1, 0)); }
+                        load_offset(resources.tex, int2(0), 0, delta);
+                    }
+                }
+            }"""
+            for mode in ("default", "off"):
+                with self.subTest(mode=mode):
+                    self.compile(source, "-spv", "-wgsl", "--optimizations", mode)
+                    path = self.folder / "nonconstant.bwsl"
+                    path.write_text(source.replace("uint2(1, 0)", "uint2(0, 1)"), encoding="utf-8")
+                    result = subprocess.run(
+                        [str(compiler), str(path), "-check", "--optimizations", mode],
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("offsets must be constant integer vectors", result.stdout)
 
         def test_unordered_float_inequality(self):
             source = shader("""

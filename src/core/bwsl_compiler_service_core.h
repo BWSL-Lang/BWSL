@@ -723,7 +723,13 @@ private:
             lowering.ReportErrorAt(node, "SSA register limit exceeded (32764 registers). Split or simplify the shader.\n");
             return false;
         }
-        Optimization::PropagateConstants(&lowering.builder, &cfgBuilder.cfg, config.optimizations);
+        auto constantError = Optimization::PropagateConstants(&lowering.builder, &cfgBuilder.cfg, config.optimizations);
+        if (constantError.message) {
+            NodeRef node;
+            node.packed = constantError.sourceNode;
+            lowering.ReportErrorAt(node, constantError.message);
+            return false;
+        }
 
         if (outExplicitSamplerUses) {
             std::vector<ExplicitSamplerUse> stageUses =

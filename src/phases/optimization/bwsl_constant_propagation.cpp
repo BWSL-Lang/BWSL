@@ -129,6 +129,7 @@ struct ConstantPropagationData {
     ValueRange varyingRanges[16 * 4];
     u8 varyingCounts[16];       // Components stored, 0 for a varying not stored
     OptimizationSet optimizations;
+    ConstantError error;
 };
 
 static bool IsEnabled(const ConstantPropagationData* data, OptimizationId id) {
@@ -1063,8 +1064,8 @@ static ConstantValue EvaluateVectorInstruction(const ConstantPropagationData* da
             // Operands up to the argument count in metadata; 0xFFFF is unused.
             // Mirrors how the backends build a vector: scalars and vector
             // components fill it in order, a single scalar is splatted, and
-            // missing components are zero. Operands of another component
-            // type aren't folded.
+            // missing components are zero. Integer signedness conversions
+            // preserve the bits. Use the scalar rules for float conversions.
             u32 argumentCount = ir->metadata[inst];
             if (argumentCount == 0 || argumentCount > 4) argumentCount = 4;
             u32 count = GetComponentCount(resultType);
@@ -1082,13 +1083,22 @@ static ConstantValue EvaluateVectorInstruction(const ConstantPropagationData* da
                     waiting = true;
                     continue;
                 }
-                if (value.count == 0 || GetScalarType(value.type) != scalar ||
-                    GetMatrixSize(value.type) != 0) {
+                if (value.count == 0 || GetMatrixSize(value.type) != 0) return OVERDEFINED_VALUE;
+                const CoreType from = GetScalarType(value.type);
+                if (from != scalar && (from == CoreType::BOOL || scalar == CoreType::BOOL))
                     return OVERDEFINED_VALUE;
-                }
                 for (u32 c = 0; c < value.count && filled < count; c++, filled++) {
                     if (!IsKnown(value, c)) continue;
                     bits[filled] = value.bits[c];
+                    if (from != scalar && (from == CoreType::FLOAT || scalar == CoreType::FLOAT)) {
+                        const u16 conversion = from == CoreType::FLOAT
+                            ? (scalar == CoreType::INT ? IR::OP_F2I : IR::OP_F2U)
+                            : (from == CoreType::INT ? IR::OP_I2F : IR::OP_U2F);
+                        const ConstantValue input[3] = {MakeConstant(from, value.bits[c]), {}, {}};
+                        ConstantValue lane;
+                        if (!FoldOperation(conversion, input, scalar, &lane)) continue;
+                        bits[filled] = lane.bits[0];
+                    }
                     known |= 1u << filled;
                 }
             }
@@ -1536,10 +1546,20 @@ static void VisitBlock(ConstantPropagationData* data, u32 block) {
     VisitTerminator(data, block);
 }
 
-static void Propagate(ConstantPropagationData* data) {
-    u32 entry = data->cfg->entryBlock;
-    data->blockExecutable[entry] = true;
-    data->blockWork[data->blockWorkTail++] = entry;
+static void Propagate(ConstantPropagationData* data, bool allBlocks = false) {
+    if (allBlocks) {
+        // Required constants are checked even in branches that an optional
+        // optimization may later discard. The backends can emit both arms.
+        std::fill_n(data->edgeExecutable, data->cfg->predecessorDataCount, true);
+        for (u32 block = 0; block < data->cfg->blockCount; ++block) {
+            data->blockExecutable[block] = true;
+            data->blockWork[data->blockWorkTail++] = block;
+        }
+    } else {
+        u32 entry = data->cfg->entryBlock;
+        data->blockExecutable[entry] = true;
+        data->blockWork[data->blockWorkTail++] = entry;
+    }
 
     while (data->blockWorkHead < data->blockWorkTail || data->regWorkHead < data->regWorkTail) {
         if (data->blockWorkHead < data->blockWorkTail) {
@@ -2764,6 +2784,51 @@ static void RewriteAlgebraicIdentity(ConstantPropagationData* data, u32 inst) {
 
 #include "bwsl_constant_propagation_ranges.inl"
 
+// Vulkan sampling and fetch require an actual constant ID. An SSA copy,
+// a phi or even a vector of constant arithmetic can still be an instruction.
+// Materialize just this use so disabling optional optimizations leaves all
+// other operands alone. A gather can also use a dynamic Offset.
+static void ResolveTextureOffset(ConstantPropagationData* data, u32 inst) {
+    IRProgram* ir = data->ir;
+    const u16 op = ir->opcodes[inst];
+    if (!IR::HasTextureOffset(op) || data->error.message) return;
+    const u32 slot = op == IR::OP_TEX_SAMPLE_OFFSET ? 2 : 3;
+    const u16 reg = ir->GetOperand(inst, slot);
+    const ConstantValue value = GetKnownValue(data, reg);
+    const u32 node = ir->sourceNodes ? ir->sourceNodes[inst] : 0xFFFFFFFF;
+    if (value.state != ValueState::CONSTANT ||
+        (value.type != CoreType::INT2 && value.type != CoreType::INT3)) {
+        if (op != IR::OP_TEX_GATHER_OFFSET)
+            data->error = {node, "Error: sampling and load offsets must be constant integer vectors\n"};
+        return;
+    }
+
+    // Keep an existing constant constructor, including a scalar splat.
+    const u32 def = data->definitions[reg];
+    if (def < ir->instructionCount && ir->opcodes[def] == IR::OP_VEC_CONSTRUCT) {
+        const u32 count = ir->metadata[def];
+        bool constant = count == 1 || count == value.count;
+        for (u32 c = 0; constant && c < count; ++c)
+            constant = IR::IsIntConstant(ir->GetOperand(def, c));
+        if (constant) return;
+    }
+    u16 lanes[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+    for (u32 i = 0; i < value.count; ++i) {
+        lanes[i] = InternConstant(data->builder, CoreType::INT, value.bits[i]);
+        if (lanes[i] == 0xFFFF) {
+            data->error = {node, "Error: integer constant limit exceeded resolving a texture offset\n"};
+            return;
+        }
+    }
+    const u16 literal = AllocateRegister(data->builder, &data->insertions, value.type);
+    if (literal == 0xFFFF) {
+        data->error = {node, "Error: register limit exceeded resolving a texture offset\n"};
+        return;
+    }
+    QueueInstruction(data->builder, &data->insertions, inst, IR::OP_VEC_CONSTRUCT, literal, lanes, value.count);
+    ir->SetOperand(inst, slot, literal);
+}
+
 static void RewriteConstants(ConstantPropagationData* data) {
     IRProgram* ir = data->ir;
     for (u32 i = 0; i < ir->instructionCount; i++) {
@@ -3134,7 +3199,7 @@ static void CollapseSingleValuePhis(ConstantPropagationData* data, BWSL_Arena* a
 // A single-block stage skips SSA, so a local assigned twice keeps one
 // register. One forward walk tracks each register's current value instead,
 // rewriting operands as it goes.
-static void PropagateStraightLine(ConstantPropagationData* data) {
+static void PropagateStraightLine(ConstantPropagationData* data, bool fold) {
     IRProgram* ir = data->ir;
     // A register read before any write holds whatever the backend set up.
     for (u32 reg = 0; reg < data->regCount; reg++) data->states[reg] = ValueState::OVERDEFINED;
@@ -3145,14 +3210,18 @@ static void PropagateStraightLine(ConstantPropagationData* data) {
     for (u32 i = 0; i < ir->instructionCount; i++) {
         u16 op = ir->opcodes[i];
         if (op == IR::OP_NOP) continue;
-        RewriteOperands(data, i);
-        if (IsEnabled(data, OptimizationId::ALGEBRAIC_IDENTITIES)) {
-            RewriteBitwiseIdentity(data, i);
-            RewriteAlgebraicIdentity(data, i);
-        }
-        if (data->rangesReady) {
-            RecordVaryingRange(data, i, 0);
-            RewriteWithRanges(data, i, 0);
+        if (fold) {
+            RewriteOperands(data, i);
+            if (IsEnabled(data, OptimizationId::ALGEBRAIC_IDENTITIES)) {
+                RewriteBitwiseIdentity(data, i);
+                RewriteAlgebraicIdentity(data, i);
+            }
+            if (data->rangesReady) {
+                RecordVaryingRange(data, i, 0);
+                RewriteWithRanges(data, i, 0);
+            }
+        } else {
+            ResolveTextureOffset(data, i);
         }
         u16 dest = ir->destinations[i];
         if (IsRegisterOperand(data, dest) && !IsUseInDestination(op) && op != IR::OP_JUMP &&
@@ -3172,7 +3241,7 @@ static void PropagateStraightLine(ConstantPropagationData* data) {
         SetRegisterValue(data, dest, isConstant || isPartial ? value : OVERDEFINED_VALUE);
         // The walk's range for the register from here on; one that's a
         // single number is a constant. Float zeros aren't: they could be -0.0.
-        if (data->rangesReady && HasRange(data, dest)) {
+        if (fold && data->rangesReady && HasRange(data, dest)) {
             u32 offset = data->bitOffsets[dest];
             u32 count = data->bitOffsets[dest + 1] - offset;
             CoreType scalar = GetScalarType(type);
@@ -3193,7 +3262,7 @@ static void PropagateStraightLine(ConstantPropagationData* data) {
                 isConstant = true;
             }
         }
-        if (isConstant) MaterializeConstant(data, i, dest);
+        if (fold && isConstant) MaterializeConstant(data, i, dest);
     }
 }
 
@@ -3515,17 +3584,14 @@ static void FindReads(ConstantPropagationData* data) {
     }
 }
 
-void PropagateConstants(IR::IRBuilder* builder, CFG* cfg, OptimizationSet optimizations) {
+// Keep required operands independent of optional rewrites. Each walk owns
+// its insertion queue in instruction order and rebuilds uses for the IR it
+// receives. Only stages with texel offsets need the extra walk.
+static ConstantError RunPropagation(IR::IRBuilder* builder, CFG* cfg,
+                                    OptimizationSet optimizations, bool fold) {
     IRProgram* ir = builder->program;
-    if (ir->instructionCount == 0 || !ir->registerTypes) return;
-    if (cfg && cfg->blockCount == 0) cfg = nullptr;
-    const bool eliminate = Optimizations::IsEnabled(optimizations, OptimizationId::COMMON_SUBEXPRESSIONS);
-    if (!Optimizations::IsEnabled(optimizations, OptimizationId::CONSTANT_PROPAGATION)) {
-        NumberExpressions(builder, cfg, eliminate);
-        return;
-    }
     bool straightLine = !cfg || cfg->blockCount == 1;
-    if (straightLine && ir->phiCount > 0) return;
+    if (straightLine && ir->phiCount > 0) return {};
 
     u32 regCount = std::min<u32>(ir->registerCount, IR::RegisterLimit);
     u32 phiOperandCount = ir->phiCount > 0 ? ir->phiOperandOffsets[ir->phiCount] : 0;
@@ -3611,7 +3677,7 @@ void PropagateConstants(IR::IRBuilder* builder, CFG* cfg, OptimizationSet optimi
         !data.pinnedPhiOperand || !data.readAnywhere || !data.loopFolded || !data.inLoop ||
         !data.blockStack || !data.savedStates || !data.savedBits || !data.known || !data.savedKnown ||
         !data.ranges || !data.rangeChanges || !data.blockConstraints || !data.constraints) {
-        return;
+        return {};
     }
     memset(data.definitions, 0xFF, regCount * sizeof(u32));
     memset(data.pinnedPhiOperand, 0xFF, ir->phiCount * sizeof(u16));
@@ -3623,24 +3689,48 @@ void PropagateConstants(IR::IRBuilder* builder, CFG* cfg, OptimizationSet optimi
     if (IsEnabled(&data, OptimizationId::STORE_FORWARDING)) ForwardLocalStores(&data, &arena);
     FindDefinitions(&data, straightLine);
     if (straightLine) {
-        PropagateStraightLine(&data);
+        PropagateStraightLine(&data, fold);
     } else {
         BuildUseLists(&data);
-        FindReads(&data);
-        PropagateWithLoops(&data);
-        RecordVaryingRanges(&data);
-        RewriteConstants(&data);
-        DropFoldedBranchEdges(&data, &arena);
-        RemoveDeadLoops(&data, &arena);
-        CollapseSingleValuePhis(&data, &arena);
+        if (!fold) {
+            Propagate(&data, true);
+            for (u32 i = 0; i < ir->instructionCount; ++i) ResolveTextureOffset(&data, i);
+        } else {
+            FindReads(&data);
+            PropagateWithLoops(&data);
+            RecordVaryingRanges(&data);
+            RewriteConstants(&data);
+            DropFoldedBranchEdges(&data, &arena);
+            RemoveDeadLoops(&data, &arena);
+            CollapseSingleValuePhis(&data, &arena);
+        }
     }
-    ExportVaryingRanges(&data);
-    RemoveDeadValues(&data, &arena);
+    if (data.error.message) return data.error;
+    if (fold) {
+        ExportVaryingRanges(&data);
+        RemoveDeadValues(&data, &arena);
+    }
     if (straightLine && IsEnabled(&data, OptimizationId::DEAD_VALUES)) {
         RemoveUnreadAssignments(&data, &arena);
     }
     ApplyInsertions(builder, cfg, &data.insertions);
-    NumberExpressions(builder, cfg, eliminate);
+    return {};
+}
+
+ConstantError PropagateConstants(IR::IRBuilder* builder, CFG* cfg, OptimizationSet optimizations) {
+    IRProgram* ir = builder->program;
+    if (ir->instructionCount == 0 || !ir->registerTypes) return {};
+    if (cfg && cfg->blockCount == 0) cfg = nullptr;
+    if (ir->hasTextureOffsets) {
+        auto error = RunPropagation(builder, cfg, {}, false);
+        if (error.message) return error;
+    }
+    if (Optimizations::IsEnabled(optimizations, OptimizationId::CONSTANT_PROPAGATION)) {
+        auto error = RunPropagation(builder, cfg, optimizations, true);
+        if (error.message) return error;
+    }
+    NumberExpressions(builder, cfg, Optimizations::IsEnabled(optimizations, OptimizationId::COMMON_SUBEXPRESSIONS));
+    return {};
 }
 
 }  // namespace Optimization
