@@ -143,6 +143,11 @@ pass "Sprites" = SpritePasses::sprite() {
 The right-hand side must be a direct function call that resolves to a
 `pass_block` function. Ternaries or arbitrary expressions are rejected.
 
+Each pass instance binds its arguments throughout the pass, including inside
+generic type arms and enum patterns. A local, helper parameter, loop iterator
+or pattern binding can shadow a pass parameter within its own scope. The
+initializer of a shadowing local can still read the outer value.
+
 When the pass block comes from a module and uses module-local attributes or
 resources, the caller must provide mappings to names declared by the caller
 pipeline. Mapping entries use `localName = pipelineName`; a bare entry maps a

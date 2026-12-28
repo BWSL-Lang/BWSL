@@ -1,0 +1,41 @@
+pipeline ReusablePatternBindings {
+    resources { output: buffer<int> }
+    constraint Num = float | int;
+    enum Shape { Box(int size), Empty }
+
+    write :: (int index, int offset) -> pass_block {
+        pass {
+            use resources { output }
+
+            apply :: (Num n) -> int {
+                int: n + offset
+                default: { return int(n) - offset; }
+            }
+            score :: (Shape shape) -> int {
+                Box(offset): { return offset + index; }
+                default: offset
+            }
+            local :: (int offset) -> int { return offset + index; }
+
+            compute "Main" [4, 1, 1] {
+                int n = int(input.global_id.x);
+                int address = index + n;
+                resources.output[address] = apply(n) + 2 * apply(float(n));
+                resources.output[address + 8] = score(Shape::Box(n)) + score(Shape::Empty);
+
+                int value = 0;
+                {
+                    int offset = offset + n;
+                    value = offset;
+                }
+                resources.output[address + 16] = value + offset;
+                int sum = local(n);
+                for (offset in 0..n) { sum += offset; }
+                resources.output[address + 24] = sum + offset;
+            }
+        }
+    }
+
+    pass "One" = write(0, 10);
+    pass "Two" = write(4, 20);
+}

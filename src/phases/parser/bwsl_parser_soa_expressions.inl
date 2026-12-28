@@ -568,6 +568,7 @@ NodeRef Parser::ParsePrimary() {
         if (sym && sym->kind == SymbolKind::VARIABLE && sym->scopeLevel &&
             !symbolTable.variables[sym->index].hasEvalValue) {
             ast->GetIdentifier(node).requiresLocalBinding = true;
+            ast->GetIdentifier(node).isPassParameter = symbolTable.variables[sym->index].isPassParameter;
         }
 
         // Use hash comparison instead of std::string allocation

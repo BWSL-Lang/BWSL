@@ -889,7 +889,11 @@ void Parser::BindFunctionParameters(NodeRef function) {
             for (u32 j = 0; j < sizes.count; ++j) type.arrayLength *= sizes[j];
         }
         Symbol* parameter = SymbolTable::AddSymbol(&symbolTable, name, SymbolKind::VARIABLE);
-        if (parameter) symbolTable.variables[parameter->index].typeInfo = type;
+        if (parameter) {
+            auto& data = symbolTable.variables[parameter->index];
+            data.typeInfo = type;
+            data.isPassParameter = decl.returnType == CoreType::PASS_BLOCK;
+        }
     }
 }
 

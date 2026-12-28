@@ -50,7 +50,8 @@ struct IdentifierData {
     // Once the parser leaves a local scope, this name must not resolve to
     // an unrelated pipeline constant during specialization.
     bool requiresLocalBinding = false;
-    u8 _pad[2];
+    bool isPassParameter = false;
+    u8 _pad;
 };
 
 // 16 bytes - very common
