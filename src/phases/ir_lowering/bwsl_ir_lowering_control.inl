@@ -717,9 +717,9 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
 
     if (valueRef.Type() == ASTNodeType::IDENTIFIER) {
       const auto &name = ast->GetIdentifier(valueRef).name;
-      // The parser's local scope is gone at this point. A runtime variable
-      // or parameter must still hide a pipeline constant with the same name.
-      if (FindBinding(name.nameHash)) return false;
+      // The parser's local scope is gone at this point. Locals, parameters
+      // and receiver fields must still hide constants with the same name.
+      if (HasValueBinding(name.nameHash)) return false;
       Symbol *sym = SymbolTable::LookupAny(const_cast<SymbolTableData *>(symbols), name);
       if (!sym) return false;
       if (sym->kind == SymbolKind::EVAL_CONSTANT)
@@ -733,7 +733,7 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
     if (valueRef.Type() == ASTNodeType::MEMBER_ACCESS) {
       const auto &access = ast->GetMemberAccess(valueRef);
       if (!access.isModuleQualified && access.object.Type() == ASTNodeType::IDENTIFIER &&
-          FindBinding(ast->GetIdentifier(access.object).name.nameHash)) return false;
+          HasValueBinding(ast->GetIdentifier(access.object).name.nameHash)) return false;
       if (const EnumData *type = ResolveEnumQualifier(access.object)) {
         for (u32 v = 0; v < type->variants.count; v++) {
           if (type->variants[v].name.nameHash == access.member.nameHash) {

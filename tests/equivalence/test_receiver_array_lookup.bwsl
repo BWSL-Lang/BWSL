@@ -1,0 +1,27 @@
+pipeline ReceiverArrayLookup {
+    const int[3] values = {70, 80, 90};
+    resources { output: buffer<int> }
+
+    struct Row {
+        read :: (uint i) const -> int { return values[i]; }
+        update :: (uint i) -> int {
+            values[i] += 5;
+            return int(values.length);
+        }
+        int[2] values;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int[2] items = {10, 20};
+            Row row = Row(items);
+            uint base = i * 4u;
+            resources.output[base] = row.read(i);
+            resources.output[base + 1u] = row.update(i);
+            resources.output[base + 2u] = row.values[i];
+            resources.output[base + 3u] = values[i];
+        }
+    }
+}

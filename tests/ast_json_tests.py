@@ -399,6 +399,20 @@ class AstJsonTests(unittest.TestCase):
         for receiver in receivers:
             self.assert_edge(data, receiver['id'], structure['id'], 'type')
 
+    def test_implicit_field_before_declaration_shadows_module_constant(self):
+        data = self.parse("""
+            module M {
+                const int amount = 99;
+                struct Box {
+                    read :: () const -> int { return amount; }
+                    int amount;
+                }
+            }
+        """)
+        structure = self.nodes(data, 'STRUCT_DECL', 'Box')[0]
+        read, = self.nodes(data, 'IDENTIFIER', 'amount')
+        self.assert_edge(data, read['id'], structure['fields'][0]['id'], 'read')
+
     def test_struct_self_bypasses_parameter_and_local_shadowing(self):
         data = self.parse("""
             module M {

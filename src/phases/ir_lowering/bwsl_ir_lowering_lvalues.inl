@@ -59,6 +59,10 @@ inline u32 ResolveStructHashForStaticAccess(IRLowering *lowering, NodeRef expr) 
     if (const auto *binding = lowering->FindBinding(ident.name.nameHash))
       return binding->structHash;
 
+    const u32 field = lowering->ReceiverFieldOffset(ident.name.nameHash);
+    if (field != INVALID_INDEX)
+      return lowering->program.structFieldTypeHashes[field];
+
     Symbol *sym = SymbolTable::LookupAny(
         const_cast<SymbolTableData *>(lowering->symbols), ident.name);
     if (sym && sym->kind == SymbolKind::VARIABLE &&
@@ -180,6 +184,12 @@ inline u32 ResolveStaticArrayLength(IRLowering *lowering, NodeRef expr) {
       if ((info & IRProgram::STORAGE_IS_SHARED) && arrayIdx < lowering->program.sharedVarCount)
         return ArrayDimensionLength(lowering->ArrayDimensions(local->reg),
                                     lowering->program.sharedArraySizes[arrayIdx], depth);
+    }
+    if (local) return 0;
+    if (!bindingHash) {
+      const u32 field = lowering->ReceiverFieldOffset(ident.name.nameHash);
+      if (field != INVALID_INDEX)
+        return depth == 0 ? lowering->program.structFieldArraySizes[field] : 0;
     }
     Symbol *sym = bindingHash
         ? SymbolTable::LookupByHash(
@@ -1198,7 +1208,7 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
     if (rootHash != 0) {
       const auto *binding = FindBinding(rootHash);
       bool immutable = binding && binding->isConst;
-      if (!binding) {
+      if (!binding && ReceiverFieldOffset(rootHash) == INVALID_INDEX) {
         Symbol *sym = SymbolTable::LookupByHash(
             const_cast<SymbolTableData *>(symbols), rootHash);
         immutable = immutable || (sym && sym->kind == SymbolKind::VARIABLE &&

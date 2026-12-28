@@ -464,7 +464,7 @@ private:
     NodeRef ParseFunction(bool isEval = false);
     NodeRef ParseStruct();
     void RegisterBuiltinStructTypes();
-    NodeRef ParseStructMethod(u32 ownerStructTypeHash, bool isCompileTime);
+    NodeRef ParseStructMethodSignature(u32 ownerStructTypeHash, bool isCompileTime);
     void ValidateFunctionReturns(NodeRef function);
     void ValidateEnumPattern(NodeRef body, const EnumData& patternEnum);
     NodeRef ParseModule();
