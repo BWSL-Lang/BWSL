@@ -1,0 +1,20 @@
+// Vertex position and a declared fragment attachment may share a name.
+// Depth is always float, even when its source is a signed or unsigned pixel index.
+pipeline RasterIntegerDepth {
+    pass "P" {
+        outputs { position: float4 }
+        vertex {
+            float2[3] points = {float2(-1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
+            output.position = float4(points[input.vertex_id], 0.5, 1.0);
+        }
+        fragment {
+            int x = int(input.position.x);
+            if (input.position.y < 1.0) {
+                output.depth = x;
+            } else {
+                output.depth = uint(x);
+            }
+            output.position = float4(float(x), 1.0, 0.25, 1.0);
+        }
+    }
+}

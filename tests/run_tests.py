@@ -425,7 +425,7 @@ ERROR_CASE_TESTS = {
     "switch_case_negative_float_label.bwsl": "switch case values must be int, uint or enum constants, got float",
     "variant_switch_duplicate_match.bwsl": "Duplicate switch case value",
     "user_function_wrong_arg_count.bwsl": "'double' expects 1 argument, got 2",
-    "struct_as_varying.bwsl": "SPIR-V validation failed",
+    "struct_as_varying.bwsl": "varyings must be numeric scalars or vectors",
     "assign_to_input.bwsl": "cannot assign to input.* - stage inputs are read-only",
     "vector_narrow_assign.bwsl": "cannot implicitly convert int3 to int2; vector widths must match, use a swizzle such as .xy to narrow",
     "texture_size_volume_into_int2.bwsl": "cannot implicitly convert int3 to int2; vector widths must match, use a swizzle such as .xy to narrow",

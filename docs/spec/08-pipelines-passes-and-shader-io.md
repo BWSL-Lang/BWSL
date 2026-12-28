@@ -290,11 +290,17 @@ The current lowering model treats:
 - `output.position` as a builtin output in all vertex stages
 - `output.color` as a builtin fragment color output when no `outputs` block is
   specified, or when declared in an `outputs` block
-- `output.depth` as a builtin output in fragment stages
+- `output.depth` as a `float` builtin in fragment stages. Signed and unsigned
+  scalar integer writes convert to `float` before the depth test.
 
 Other vertex-stage `output.*` names become varyings from vertex to fragment.
 Other fragment-stage `output.*` names must be declared in the pass `outputs`
 block.
+
+Varyings and fragment colors each occupy one location and must be a scalar
+or vector of `float`, `int` or `uint`. Pass matrix columns and struct fields
+through separate locations. Compute stages use resources for results and
+cannot read or write `output.*` or read interpolated inputs.
 
 ## Varyings
 

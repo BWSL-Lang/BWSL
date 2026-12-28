@@ -504,7 +504,7 @@ inline void IRLowering::LowerPass(NodeRef passRef) {
 
   // Phase 2: Lower fragment shader (uses collected varyings for input
   // resolution)
-  if (!pass.fragmentShader.IsNull()) {
+  if (!hadError && !pass.fragmentShader.IsNull()) {
     currentStage = ShaderStage::Fragment;
     LowerGlobalArrayConstants(ast->GetShaderStage(pass.fragmentShader).body, pass);
     LowerPassConstants(pass);

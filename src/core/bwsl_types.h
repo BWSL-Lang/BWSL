@@ -304,6 +304,14 @@ inline CoreType CoreTypeScalarType(CoreType type) {
     }
 }
 
+// A single user location carries one 32-bit numeric scalar or vector.
+// Both implicit varyings and explicitly declared color outputs use it.
+inline bool IsStageLocationType(CoreType type) {
+    CoreType component = CoreTypeScalarType(type);
+    return component == CoreType::FLOAT || component == CoreType::INT ||
+           component == CoreType::UINT;
+}
+
 inline u32 CoreTypeMatrixDimension(CoreType type) {
     switch (type) {
         case CoreType::MAT2: case CoreType::DMAT2: return 2;
