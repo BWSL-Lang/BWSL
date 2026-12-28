@@ -544,145 +544,91 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
 
 inline void IRLowering::LowerLoop(NodeRef ref) {
   const LoopData &loop = ast->GetLoop(ref);
-
-  // If count is specified, this is a counted loop
-  if (!loop.count.IsNull()) {
-    u16 countReg = LowerNonArrayExpression(loop.count);
-    u16 iterReg = AllocateRegister();
-    SetRegisterType(iterReg, CoreType::INT); // Loop iterator is always INT
-    builder.EmitInstruction(OP_STORE_REG, iterReg, EmitConstantInt(0));
-
-    u32 loopHeader = builder.currentInstruction;
-
-    // Check iter < count
-    u16 condReg = AllocateRegister();
-    SetRegisterType(condReg, CoreType::BOOL); // Comparison result is BOOL
-    builder.EmitInstruction(OP_ILT, condReg, iterReg, countReg);
-    if (inlineDepth > 0 && inlineReturnFlagReg != 0xFFFF) {
-      condReg = CombineLoopCondition(condReg);
+  const bool counted = loop.count.IsValid();
+  const bool hasUntil = loop.untilCondition.IsValid();
+  bool unsignedCount = false;
+  u16 count = IR::UnusedOperand;
+  u16 counter = IR::UnusedOperand;
+  if (counted) {
+    count = LowerNonArrayExpression(loop.count);
+    CoreType type = GetRegisterType(count);
+    if (type != CoreType::INT && type != CoreType::UINT) {
+      ReportErrorAt(loop.count, "Error: a loop count must be an int or uint scalar\n");
+      return;
     }
-
-    u32 branchIdx = builder.currentInstruction;
-    builder.EmitInstruction(OP_BRANCH, 0, condReg);
-
-    u32 bodyStart = builder.currentInstruction;
-
-    // Body - track loop depth for nested if-statement merge handling
-    loopDepth++;
-    BeginPointerLoop();
-    PushLoopContext();
-    if (!loop.body.IsNull()) {
-      LowerStatement(loop.body);
-    }
-
-    // Check until condition if present (early exit)
-    u32 untilBranchIdx = 0;
-    if (!loop.untilCondition.IsNull()) {
-      u16 untilReg = LowerNonArrayExpression(loop.untilCondition);
-      untilBranchIdx = builder.currentInstruction;
-      builder.EmitInstruction(OP_BRANCH, 0, untilReg);
-    }
-    loopDepth--;
-
-    // Continue target = start of increment
-    u32 continueTarget = builder.currentInstruction;
-    LogPointerEvent(PointerEvent::CONTINUE);
-
-    // Increment
-    builder.EmitInstruction(OP_IADD, iterReg, iterReg, EmitConstantInt(1));
-
-    // Jump back to loop header
-    u32 backEdgeIdx = builder.currentInstruction;
-    builder.EmitInstruction(OP_JUMP, 0, 0);
-    program.metadata[backEdgeIdx] = loopHeader;
-
-    // If inside an outer loop, emit NOP to create dedicated merge block
-    // This prevents inner merge from conflicting with outer continue target
-    // The merge point must be the NOP instruction itself
-    u32 loopEnd = builder.currentInstruction; // NOP is the merge point
-    builder.EmitInstruction(OP_NOP, 0, 0);
-
-    // Patch break/skip jumps
-    PopLoopContext(continueTarget, loopEnd);
-    EndPointerLoop();
-
-    // Patch main loop branch: true = continue into body, false = exit loop
-    program.SetBranchTargets(branchIdx, bodyStart, loopEnd);
-
-    // Patch until branch if present: true = exit, false = continue
-    if (!loop.untilCondition.IsNull()) {
-      program.SetBranchTargets(untilBranchIdx, loopEnd, continueTarget);
-    }
-
-    // Annotate loop structure
-    program.structureInfo[branchIdx] =
-        IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, loopEnd);
-    program.continueInfo[branchIdx] = continueTarget;
-  } else {
-    // Infinite loop with until condition
-    u32 loopHeader = builder.currentInstruction;
-
-    // For infinite loops, we need a dummy branch at the header for SPIR-V
-    // structure Use a constant true condition
-    u16 trueReg = builder.EmitConstantBool(true);
-    if (inlineDepth > 0 && inlineReturnFlagReg != 0xFFFF) {
-      trueReg = CombineLoopCondition(trueReg);
-    }
-    u32 branchIdx = builder.currentInstruction;
-    builder.EmitInstruction(OP_BRANCH, 0, trueReg);
-
-    u32 bodyStart = builder.currentInstruction;
-
-    // Body - track loop depth for nested if-statement merge handling
-    loopDepth++;
-    BeginPointerLoop();
-    PushLoopContext();
-    if (!loop.body.IsNull()) {
-      LowerStatement(loop.body);
-    }
-
-    u32 untilBranchIdx = 0;
-    if (!loop.untilCondition.IsNull()) {
-      u16 untilReg = LowerNonArrayExpression(loop.untilCondition);
-      untilBranchIdx = builder.currentInstruction;
-      // Branch out if until condition is true
-      builder.EmitInstruction(OP_BRANCH, 0, untilReg);
-    }
-    loopDepth--;
-
-    // Continue target = back-edge
-    u32 continueTarget = builder.currentInstruction;
-    LogPointerEvent(PointerEvent::CONTINUE);
-
-    // Jump back to loop header
-    u32 backEdgeIdx = builder.currentInstruction;
-    builder.EmitInstruction(OP_JUMP, 0, 0);
-    program.metadata[backEdgeIdx] = loopHeader;
-
-    // If inside an outer loop, emit NOP to create dedicated merge block
-    // This prevents inner merge from conflicting with outer continue target
-    // The merge point must be the NOP instruction itself
-    u32 loopEnd = builder.currentInstruction; // NOP is the merge point
-    builder.EmitInstruction(OP_NOP, 0, 0);
-
-    // Patch break/skip jumps
-    PopLoopContext(continueTarget, loopEnd);
-    EndPointerLoop();
-
-    // Patch header branch: always enters body (true=body, false=exit for
-    // structure)
-    program.SetBranchTargets(branchIdx, bodyStart, loopEnd);
-
-    // Patch until branch if present
-    if (!loop.untilCondition.IsNull()) {
-      program.SetBranchTargets(untilBranchIdx, loopEnd, continueTarget);
-    }
-
-    // Annotate loop structure
-    program.structureInfo[branchIdx] =
-        IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, loopEnd);
-    program.continueInfo[branchIdx] = continueTarget;
+    // A named count may change in the body. The loop bound is its value
+    // on entry, just like the captured end of a range.
+    if (IR::IsRegister(count) && program.registerNameHashes[count])
+      count = CopyArgumentValue(count);
+    unsignedCount = type == CoreType::UINT;
+    counter = AllocateRegister();
+    SetRegisterType(counter, type);
+    builder.EmitInstruction(OP_STORE_REG, counter,
+                            unsignedCount ? EmitConstantUint(0) : EmitConstantInt(0));
   }
+
+  u32 loopHeader = builder.currentInstruction;
+  u16 condition = builder.EmitConstantBool(true);
+  if (counted) {
+    condition = AllocateRegister();
+    SetRegisterType(condition, CoreType::BOOL);
+    builder.EmitInstruction(unsignedCount ? OP_ULT : OP_ILT, condition, counter, count);
+  }
+  condition = CombineLoopCondition(condition);
+  u32 branch = builder.currentInstruction;
+  builder.EmitInstruction(OP_BRANCH, 0, condition);
+  u32 bodyStart = builder.currentInstruction;
+
+  loopDepth++;
+  BeginPointerLoop();
+  PushLoopContext();
+  u32 returnsBeforeBody = inlineReturnCounter;
+  if (loop.body.IsValid()) LowerStatement(loop.body);
+
+  // An inlined return exits without evaluating an effectful post-condition.
+  const bool guardUntil = hasUntil && inlineReturnFlagReg != IR::UnusedOperand &&
+                          inlineReturnCounter != returnsBeforeBody;
+  u32 returnBranch = builder.currentInstruction;
+  if (guardUntil) {
+    builder.EmitInstruction(OP_BRANCH, 0, inlineReturnFlagReg);
+    inlineReturnFlagReads++;
+  }
+
+  // Both fallthrough and skip run the post-condition. A break jumps
+  // directly to the merge. The counter is private to the loop.
+  u32 continueTarget = builder.currentInstruction;
+  LogPointerEvent(PointerEvent::CONTINUE);
+  if (counted)
+    builder.EmitInstruction(OP_IADD, counter, counter,
+                            unsignedCount ? EmitConstantUint(1) : EmitConstantInt(1));
+
+  u32 backEdge;
+  if (hasUntil) {
+    u16 stop = LowerNonArrayExpression(loop.untilCondition);
+    if (!(mask(GetRegisterType(stop)) & TypeMasks::SCALAR_TYPES)) {
+      ReportErrorAt(loop.untilCondition, "Error: an until condition must be a scalar\n");
+      stop = builder.EmitConstantBool(true);
+    }
+    stop = EnsureBoolCondition(stop);
+    backEdge = builder.currentInstruction;
+    builder.EmitInstruction(OP_BRANCH, 0, stop);
+  } else {
+    backEdge = builder.currentInstruction;
+    builder.EmitInstruction(OP_JUMP, 0, 0);
+    program.metadata[backEdge] = loopHeader;
+  }
+  loopDepth--;
+
+  u32 loopEnd = builder.currentInstruction;
+  builder.EmitInstruction(OP_NOP, 0, 0);
+  PopLoopContext(continueTarget, loopEnd);
+  EndPointerLoop();
+  program.SetBranchTargets(branch, bodyStart, loopEnd);
+  if (guardUntil) program.SetBranchTargets(returnBranch, loopEnd, continueTarget);
+  if (hasUntil) program.SetBranchTargets(backEdge, loopEnd, loopHeader);
+  program.structureInfo[branch] =
+      IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, loopEnd);
+  program.continueInfo[branch] = continueTarget;
 }
 
 inline void IRLowering::LowerSwitch(NodeRef ref) {
