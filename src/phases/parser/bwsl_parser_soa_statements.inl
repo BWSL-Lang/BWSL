@@ -193,6 +193,15 @@ NodeRef Parser::ParseStatement() {
         return ASTFactory::MakeReturn(ast, value, line, col);
     }
 
+    // Exits have no payload table. Give each occurrence its own node ID
+    // and span so diagnostics and tools can distinguish two exits in a body.
+    auto makeExit = [&](ASTNodeType kind) {
+        NodeRef ref(kind, ast->nodeCount);
+        ast->RecordPosition(ref, line, col);
+        MarkNodeEndAtPreviousToken(ref);
+        return ref;
+    };
+
     if (Match(TokenType::BREAK)) {
         if (Match(TokenType::IF)) {
             Consume(TokenType::LEFT_PAREN, "Expected '(' after 'break if'");
@@ -204,14 +213,14 @@ NodeRef Parser::ParseStatement() {
             ast->GetBlock(ifNode).statements.Push(arena, condition);
 
             NodeRef body = ASTFactory::MakeBlock(ast, line, col);
-            ast->GetBlock(body).statements.Push(arena, NodeRef(ASTNodeType::BREAK_STATEMENT, 0));
+            ast->GetBlock(body).statements.Push(arena, makeExit(ASTNodeType::BREAK_STATEMENT));
             ast->GetBlock(ifNode).statements.Push(arena, body);
 
             return ifNode;
         }
 
         Consume(TokenType::SEMICOLON, "Expected ';' after break");
-        return NodeRef(ASTNodeType::BREAK_STATEMENT, 0);  // No data needed
+        return makeExit(ASTNodeType::BREAK_STATEMENT);
     }
 
     if (Match(TokenType::SKIP)) {
@@ -225,19 +234,19 @@ NodeRef Parser::ParseStatement() {
             ast->GetBlock(ifNode).statements.Push(arena, condition);
 
             NodeRef body = ASTFactory::MakeBlock(ast, line, col);
-            ast->GetBlock(body).statements.Push(arena, NodeRef(ASTNodeType::SKIP_STATEMENT, 0));
+            ast->GetBlock(body).statements.Push(arena, makeExit(ASTNodeType::SKIP_STATEMENT));
             ast->GetBlock(ifNode).statements.Push(arena, body);
 
             return ifNode;
         }
 
         Consume(TokenType::SEMICOLON, "Expected ';' after skip");
-        return NodeRef(ASTNodeType::SKIP_STATEMENT, 0);  // No data needed
+        return makeExit(ASTNodeType::SKIP_STATEMENT);
     }
 
     if (Match(TokenType::DISCARD)) {
         Consume(TokenType::SEMICOLON, "Expected ';' after discard");
-        return NodeRef(ASTNodeType::DISCARD_STATEMENT, 0);  // No data needed
+        return makeExit(ASTNodeType::DISCARD_STATEMENT);
     }
 
     if (Match(TokenType::CONST)) {

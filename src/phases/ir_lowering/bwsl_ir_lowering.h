@@ -406,7 +406,28 @@ struct IRLowering {
   // Loop nesting depth - used to ensure selection merges don't coincide with
   // continue targets
   u32 loopDepth = 0;
-  u32 switchDepth = 0;
+  u32 callerLoopDepth = 0;
+  struct SwitchArm {
+    u16 exitFlag = IR::UnusedOperand;
+    u32 exits = 0;
+  };
+  SwitchArm *currentSwitchArm = nullptr;
+
+  // A callee cannot transfer control to a caller's loop or switch. Retain
+  // physical loop depth for the structured merge and pointer analyses.
+  struct InlineControlScope {
+    IRLowering &owner;
+    u32 savedCallerLoops;
+    SwitchArm *savedArm;
+    explicit InlineControlScope(IRLowering &lowering)
+        : owner(lowering),
+          savedCallerLoops(std::exchange(owner.callerLoopDepth, owner.loopDepth)),
+          savedArm(std::exchange(owner.currentSwitchArm, nullptr)) {}
+    ~InlineControlScope() {
+      owner.callerLoopDepth = savedCallerLoops;
+      owner.currentSwitchArm = savedArm;
+    }
+  };
 
   // Loop break/continue target stack (for break/skip statements)
   // These are instruction indices that will be patched when the loop ends
@@ -480,7 +501,8 @@ struct IRLowering {
 
   // Lowers block.statements[first..] under one "not returned yet" guard
   // (inside an inlined call, after a statement that may have returned).
-  void LowerStatementsWithReturnGuard(const BlockData &block, u32 first);
+  void LowerStatementsWithExitGuard(const BlockData &block, u32 first,
+                                    bool onReturn, bool onBreak);
 
   // Inside an inlined call, lowers `if (c) { ...; return; } rest` as
   // `if (c) { ...; return; } else { rest }`: one branch and no flag check.
@@ -494,9 +516,9 @@ struct IRLowering {
   // (every return was folded into an if/else).
   void DropUnreadReturnFlag(u32 firstInstruction);
 
-  void LowerBreak();
+  void LowerBreak(NodeRef ref);
 
-  void LowerSkip();
+  void LowerSkip(NodeRef ref);
 
   void LowerDiscard();
 
@@ -564,6 +586,7 @@ struct IRLowering {
     items = next;
   }
 
+  void LowerSwitchArm(NodeRef body);
   void LowerSwitch(NodeRef ref);
 
   //==========================================================================

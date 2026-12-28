@@ -1,0 +1,57 @@
+pipeline InlineSwitchBreak {
+    resources { output: buffer<int> }
+
+    classify :: (uint i) -> int {
+        int n = 2;
+        switch (i) {
+            case 0u, 1u, 2u:
+                if (i == 0u) {
+                    break;
+                } else if (i == 1u) {
+                    return 11;
+                }
+                n += 100;
+            default:
+                n = 7;
+                break;
+        }
+        return n + 1;
+    }
+
+    struct Item {
+        int base;
+        score :: (uint i) const -> int {
+            int n = self.base;
+            switch (i) {
+                case 0u:
+                    n += 2;
+                    break;
+                default:
+                    n += 3;
+                    break if (i == 2u);
+                    n += 4;
+            }
+            return n;
+        }
+    };
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            Item x = Item(10);
+            int a = 0;
+            int b = 0;
+            int runs = 0;
+            loop (3) {
+                a += classify(i);
+                b += x.score(i);
+                runs++;
+            }
+            uint base = i * 3u;
+            resources.output[base] = a;
+            resources.output[base + 1u] = b;
+            resources.output[base + 2u] = runs;
+        }
+    }
+}

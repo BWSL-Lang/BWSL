@@ -51,10 +51,10 @@ inline void IRLowering::LowerStatement(NodeRef ref) {
     LowerExpression(ref, /*discardResult=*/true);
     break;
   case ASTNodeType::BREAK_STATEMENT:
-    LowerBreak();
+    LowerBreak(ref);
     break;
   case ASTNodeType::SKIP_STATEMENT:
-    LowerSkip();
+    LowerSkip(ref);
     break;
   case ASTNodeType::DISCARD_STATEMENT:
     LowerDiscard();
@@ -74,34 +74,43 @@ inline void IRLowering::LowerStatements(const BlockData& block, u32 first,
     for (u32 i = first; i < block.statements.count; i++) {
         NodeRef statement = block.statements[i];
         bool hasRest = i + 1 < block.statements.count;
-        if (guardReturns && hasRest &&
+        bool guardBreaks = currentSwitchArm && currentSwitchArm->exitFlag != IR::UnusedOperand;
+        if (guardReturns && hasRest && !guardBreaks &&
             statement.Type() == ASTNodeType::IF_STATEMENT &&
             LowerIfWithEarlyReturn(statement, block, i + 1)) {
             return;
         }
         u32 returnCountBefore = inlineReturnCounter;
+        u32 breakCountBefore = guardBreaks ? currentSwitchArm->exits : 0;
         LowerStatement(statement);
-        // This statement may have returned: one guard for the rest of the
-        // block, not one per statement.
-        if (guardReturns && hasRest &&
-            inlineReturnCounter != returnCountBefore) {
-            LowerStatementsWithReturnGuard(block, i + 1);
+        bool mayReturn = guardReturns && inlineReturnCounter != returnCountBefore;
+        bool mayBreak = guardBreaks && currentSwitchArm->exits != breakCountBefore;
+        if (hasRest && (mayReturn || mayBreak)) {
+            LowerStatementsWithExitGuard(block, i + 1, mayReturn, mayBreak);
             return;
         }
     }
 }
 
-inline void IRLowering::LowerStatementsWithReturnGuard(const BlockData &block,
-                                                       u32 first) {
+inline void IRLowering::LowerStatementsWithExitGuard(const BlockData &block, u32 first,
+                                                     bool onReturn, bool onBreak) {
+  u16 stop = onBreak ? currentSwitchArm->exitFlag : inlineReturnFlagReg;
+  if (onReturn) {
+    inlineReturnFlagReads++;
+    if (onBreak) {
+      stop = AllocateRegister();
+      SetRegisterType(stop, CoreType::BOOL);
+      builder.EmitInstruction(OP_OR, stop, inlineReturnFlagReg, currentSwitchArm->exitFlag);
+    }
+  }
   u32 branchIdx = builder.currentInstruction;
-  builder.EmitInstruction(OP_BRANCH, 0, inlineReturnFlagReg, 0, 0);
-  inlineReturnFlagReads++;
+  builder.EmitInstruction(OP_BRANCH, 0, stop, 0, 0);
 
   u32 falseTarget = builder.currentInstruction;
   LogPointerEvent(PointerEvent::BRANCH_BEGIN);
   LogPointerEvent(PointerEvent::ARM);
   controlDepth++;
-  LowerStatements(block, first, true);
+  LowerStatements(block, first, inlineDepth > 0 && inlineReturnFlagReg != IR::UnusedOperand);
   controlDepth--;
   LogPointerEvent(PointerEvent::BRANCH_END, true);
 
@@ -113,13 +122,13 @@ inline void IRLowering::LowerStatementsWithReturnGuard(const BlockData &block,
       IRProgram::PackStructure(IRProgram::STRUCT_IF_HEADER, mergePoint);
 }
 
-inline void IRLowering::LowerBreak() {
-  // Emit jump to break target (will be patched when loop ends)
-  if (loopStackDepth == 0) {
-    // Inside a switch (outside any loop), `break` is a no-op: case bodies
-    // already jump to the switch merge. Anywhere else it is invalid.
-    if (switchDepth == 0) {
-      ReportError("Error: 'break' outside of a loop or switch\n");
+inline void IRLowering::LowerBreak(NodeRef ref) {
+  if (loopDepth == callerLoopDepth || loopStackDepth == 0) {
+    if (!currentSwitchArm) {
+      ReportErrorAt(ref, "Error: 'break' outside of a loop or switch\n");
+    } else if (currentSwitchArm->exitFlag != IR::UnusedOperand) {
+      builder.EmitInstruction(OP_STORE_REG, currentSwitchArm->exitFlag, builder.EmitConstantBool(true));
+      currentSwitchArm->exits++;
     }
     return;
   }
@@ -134,11 +143,11 @@ inline void IRLowering::LowerBreak() {
   }
 }
 
-inline void IRLowering::LowerSkip() {
+inline void IRLowering::LowerSkip(NodeRef ref) {
   // Emit jump to continue target (will be patched when continue target is
   // known)
-  if (loopStackDepth == 0) {
-    ReportError("Error: 'skip' outside of a loop\n");
+  if (loopDepth == callerLoopDepth || loopStackDepth == 0) {
+    ReportErrorAt(ref, "Error: 'skip' outside of a loop\n");
     return;
   }
   if (InPointerLoop())
@@ -631,6 +640,38 @@ inline void IRLowering::LowerLoop(NodeRef ref) {
   program.continueInfo[branch] = continueTarget;
 }
 
+inline void IRLowering::LowerSwitchArm(NodeRef body) {
+  if (body.IsNull()) return;
+  if (loopDepth > callerLoopDepth) {
+    // Inside a loop both break and skip refer to that loop.
+    LowerStatement(body);
+    return;
+  }
+
+  // Arms do not fall through. A final break is already implicit. Only
+  // allocate a flag when a break can bypass a suffix of the arm. Nested
+  // loops and switches have their own exits.
+  auto needsFlag = [&](auto &&visit, NodeRef node, bool hasRest) -> bool {
+    if (node.Type() == ASTNodeType::BREAK_STATEMENT) return hasRest;
+    const bool isIf = node.Type() == ASTNodeType::IF_STATEMENT;
+    if (!isIf && node.Type() != ASTNodeType::BLOCK) return false;
+    const auto &statements = ast->GetBlock(node).statements;
+    for (u32 i = isIf ? 1 : 0; i < statements.count; ++i) {
+      if (visit(visit, statements[i], hasRest || (!isIf && i + 1 < statements.count))) return true;
+    }
+    return false;
+  };
+  SwitchArm arm;
+  if (needsFlag(needsFlag, body, false)) {
+    arm.exitFlag = AllocateRegister();
+    SetRegisterType(arm.exitFlag, CoreType::BOOL);
+    builder.EmitInstruction(OP_STORE_REG, arm.exitFlag, builder.EmitConstantBool(false));
+  }
+  SwitchArm *saved = std::exchange(currentSwitchArm, &arm);
+  LowerStatement(body);
+  currentSwitchArm = saved;
+}
+
 inline void IRLowering::LowerSwitch(NodeRef ref) {
   const SwitchData &sw = ast->GetSwitch(ref);
 
@@ -737,11 +778,7 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
 
   if (constantSelector) {
     if (selectedCase.IsNull()) selectedCase = sw.defaultCase;
-    if (selectedCase.IsValid()) {
-      switchDepth++;
-      LowerStatement(ast->GetSwitchCase(selectedCase).body);
-      switchDepth--;
-    }
+    if (selectedCase.IsValid()) LowerSwitchArm(ast->GetSwitchCase(selectedCase).body);
     return;
   }
 
@@ -797,13 +834,10 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
   if (!labels.empty())
     memcpy(program.switchCaseValues + caseOffset, labels.data(), labels.size() * sizeof(s32));
 
-  // Emit case bodies and collect targets. Track switch nesting so that a
-  // `break` in a case body (a no-op here; cases already jump to the merge)
-  // is not reported as "break outside of a loop".
+  // Emit case bodies and collect targets.
   u32 nextTarget = caseOffset;
   std::vector<u32> caseJumps(caseArmCount);
 
-  switchDepth++;
   LogPointerEvent(PointerEvent::BRANCH_BEGIN);
   controlDepth++;
   for (u32 i = 0; i < caseArmCount; i++) {
@@ -814,10 +848,7 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
     for (u32 v = 0; v < caseData.values.count; v++)
       program.switchCaseTargets[nextTarget++] = builder.currentInstruction;
 
-    // Lower case body
-    if (!caseData.body.IsNull()) {
-      LowerStatement(caseData.body);
-    }
+    LowerSwitchArm(caseData.body);
 
     // Emit jump to merge point (will patch later)
     caseJumps[i] = builder.currentInstruction;
@@ -830,16 +861,13 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
   if (hasDefault) {
     const SwitchCaseData &defaultData = ast->GetSwitchCase(sw.defaultCase);
     LogPointerEvent(PointerEvent::ARM);
-    if (!defaultData.body.IsNull()) {
-      LowerStatement(defaultData.body);
-    }
+    LowerSwitchArm(defaultData.body);
     // Jump to merge point
     defaultJumpIdx = builder.currentInstruction;
     builder.EmitInstruction(OP_JUMP, 0, 0);
   }
   controlDepth--;
   LogPointerEvent(PointerEvent::BRANCH_END, !hasDefault);
-  switchDepth--;
 
   u32 mergePoint = builder.currentInstruction;
   if (loopDepth > 0) {
@@ -947,7 +975,7 @@ inline void IRLowering::LowerIfWithRest(NodeRef ref, const BlockData *rest,
       bool bodyShortCircuitAll = shortCircuitAll;
       shortCircuitAll = outerShortCircuitAll;
       if (inlineReturnCounter != returnCountBefore) {
-          LowerStatementsWithReturnGuard(*rest, restFirst);
+          LowerStatementsWithExitGuard(*rest, restFirst, true, false);
       } else {
           LowerStatements(*rest, restFirst, true);
       }

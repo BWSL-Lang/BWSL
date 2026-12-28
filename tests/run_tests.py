@@ -429,6 +429,8 @@ ERROR_CASE_TESTS = {
     "enum_method_recursion.bwsl": "recursion is not supported",
     "enum_payload_arity.bwsl": "enum variant constructor expects 1 argument(s), got 2",
     "const_reassign.bwsl": "cannot assign to a compile-time constant",
+    "inline_break_outside_loop.bwsl": "'break' outside of a loop or switch",
+    "inline_skip_outside_loop.bwsl": "'skip' outside of a loop",
     "break_outside_loop.bwsl": "'break' outside of a loop or switch",
     "loop_count_float.bwsl": "a loop count must be an int or uint scalar",
     "loop_count_bool.bwsl": "a loop count must be an int or uint scalar",
