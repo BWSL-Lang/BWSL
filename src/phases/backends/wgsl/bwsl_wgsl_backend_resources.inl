@@ -251,8 +251,9 @@ bool WGSLBuilder::PrepareUniformInstruction(u32 instruction, bool& handled) {
         uniformAddresses.structTypes[value] = uniforms.structTypes[uniform];
         return true;
     }
+    const bool enumField = opcode == IR::OP_ENUM_TAG || opcode == IR::OP_ENUM_FIELD;
     const bool field = opcode == IR::OP_STRUCT_EXTRACT || opcode == IR::OP_STORAGE_FIELD ||
-                       opcode == IR::OP_STRUCT_ARRAY_EXTRACT;
+                       opcode == IR::OP_STRUCT_ARRAY_EXTRACT || enumField;
     const bool index = opcode == IR::OP_STORAGE_INDEX || opcode == IR::OP_ARRAY_LOAD;
     const bool load = opcode == IR::OP_STORAGE_LOAD;
     // A copy into a variable loads the whole value; see the memory shard.
@@ -271,14 +272,15 @@ bool WGSLBuilder::PrepareUniformInstruction(u32 instruction, bool& handled) {
     u16 subscript = 0xFFFF;
     bool address = IsCopy(opcode) || opcode == IR::OP_STORAGE_FIELD || opcode == IR::OP_STORAGE_INDEX;
     if (field) {
-        u32 structId = 0;
-        while (structId < ir->structTypeCount && ir->structTypes[structId].nameHash != structHash) {
-            ++structId;
+        u32 fieldIndex = second;
+        if (enumField && !EnumFieldIndex(opcode, second, fieldIndex)) {
+            return false;
         }
-        if (structId == ir->structTypeCount || second >= ir->structTypes[structId].fieldCount) {
+        const u32 structId = StructIndex(structHash);
+        if (structId == InvalidId || fieldIndex >= ir->structTypes[structId].fieldCount) {
             return Fail("WGSL uniform field is missing layout metadata");
         }
-        const u32 fieldId = ir->structTypes[structId].fieldOffset + second;
+        const u32 fieldId = ir->structTypes[structId].fieldOffset + fieldIndex;
         byteOffset = uniformLayouts.offsets[fieldId];
         length = ir->structFieldArraySizes[fieldId];
         structHash = ir->structFieldTypeHashes[fieldId];
@@ -288,6 +290,7 @@ bool WGSLBuilder::PrepareUniformInstruction(u32 instruction, bool& handled) {
             }
             subscript = third;
             stride = uniformLayouts.strides[fieldId];
+            address |= type == CoreType::CUSTOM;
         } else {
             address |= length != 0 || type == CoreType::CUSTOM;
         }

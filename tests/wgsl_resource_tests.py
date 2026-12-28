@@ -34,6 +34,27 @@ ARRAY_MATRIX = '''pipeline UniformArrayMatrix {
     }
 }'''
 
+UNIFORM_ENUM_ARRAY = '''pipeline EnumUniform {
+    enum Shape {
+        Box(float a, float b),
+        Dot(float r),
+        eval score :: () -> float {
+            Box(a, b): a + b * 10.0
+            Dot(r): r
+        }
+    }
+    struct Params { float head; Shape[2] shapes; float tail; }
+    resources { params: Params result: buffer<float> }
+    pass "P" {
+        use resources { params, result }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            resources.result[i] = resources.params.head + resources.params.shapes[i].score()
+                                  + resources.params.tail;
+        }
+    }
+}'''
+
 
 def words(values):
     return [struct.unpack("<I", struct.pack("<f", value))[0] for value in values]
@@ -48,7 +69,8 @@ def main():
     parser.add_argument("--skip-gpu", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    sources = {"uniform_layout": UNIFORMS, "uniform_array_matrix": ARRAY_MATRIX}
+    sources = {"uniform_layout": UNIFORMS, "uniform_array_matrix": ARRAY_MATRIX,
+               "uniform_enum_array": UNIFORM_ENUM_ARRAY}
     # textureGather reads mip level zero and is valid in every shader stage:
     # https://www.w3.org/TR/WGSL/#texturegather
     for stage, body in (
@@ -100,6 +122,18 @@ def main():
                 buffers = [{"group": 1, "binding": 0, "uniform": True, "data": words(data), "expected": words(data)},
                            {"group": 0, "binding": 1, "data": [0xDEADBEEF] * 64,
                             "expected": words([6.125 + 1.5 * [1, 0.5, 0.25][index % 3] for index in range(64)])}]
+            elif name == "uniform_enum_array":
+                reflection = json.loads((directory / "source.comp.wgsl.bindings.json").read_text())
+                uniform = next(item for item in reflection["resources"] if item["type"] == "uniform_buffer")
+                fields = {item["name"]: item for item in uniform["members"]}
+                checks["enum_layout"] = (fields["shapes"]["offset"] == 16 and
+                                         fields["shapes"]["stride"] == 16 and
+                                         fields["tail"]["offset"] == 48)
+                # The discriminant is an integer. The two payloads encode
+                # Box(2, 3) and Dot(4) between head = 1 and tail = 7.
+                data = words([1, 0, 0, 0]) + [0] + words([2, 3, 0]) + [1] + words([4, 0, 0, 7, 0, 0, 0])
+                buffers = [{"group": 1, "binding": 0, "uniform": True, "data": data, "expected": data},
+                           {"group": 0, "binding": 1, "data": [0, 0], "expected": words([40, 12])}]
             elif name == "uniform_array_matrix":
                 weights = words([1, 0, 0, 0, 0.5, 0, 0, 0, 0.25, 0, 0, 0])
                 matrix = words([2, 1, 0, 0, -1, 3, 0, 0])
