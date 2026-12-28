@@ -68,6 +68,13 @@ across backends. The suite labels comparisons without an independent expectation
 as `differential only`. GLES validation also checks the direct emitter, with CPU
 readback oracles enabled by `--equivalence`.
 
+For multi-pass compute tests, list each pass by `name` in dispatch order in
+the JSON `passes` array. The name must match the generated pass name. Each
+`groups` entry counts workgroups, so one group of eight threads already
+covers eight outputs. The Vulkan and WebGPU runners share buffers across
+dispatches. Both compare exact bytes by default and use an absolute
+`tolerance` for floats when specified. See `tests/equivalence/test_multipass.json`.
+
 ## Patch Guidelines
 
 - Keep changes focused. Prefer one behavior change or refactor per pull request.

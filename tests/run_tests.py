@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
-import math
 import os
 import re
 import shutil
@@ -12,6 +11,8 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+from equivalence_common import compare_bytes, ordered_compute_outputs
 
 
 RED = "\033[0;31m"
@@ -2293,38 +2294,6 @@ def dispatch_equiv(runner: Path, spv_files: list[Path], output_bin: Path,
     return True, ""
 
 
-def compare_bytes(reference: bytes, actual: bytes, spec: dict) -> tuple[bool, str]:
-    if len(reference) != len(actual):
-        return False, f"size mismatch: ref={len(reference)} actual={len(actual)}"
-
-    tolerance = float(spec.get("tolerance", 0.0))
-    output_type = spec.get("output_type", "bytes")
-
-    if tolerance == 0.0 or output_type == "bytes":
-        if reference != actual:
-            for i, (r, a) in enumerate(zip(reference, actual)):
-                if r != a:
-                    return False, f"byte {i}: ref=0x{r:02x} actual=0x{a:02x}"
-        return True, ""
-
-    import struct
-    if output_type == "float":
-        count = len(reference) // 4
-        ref_vals = struct.unpack(f"{count}f", reference)
-        act_vals = struct.unpack(f"{count}f", actual)
-    else:
-        return False, f"unsupported output_type for tolerance: {output_type}"
-
-    for i, (r, a) in enumerate(zip(ref_vals, act_vals)):
-        if r == a:
-            continue  # Includes matching signed infinities.
-        if not math.isfinite(r) or not math.isfinite(a):
-            return False, f"element {i}: non-finite mismatch ref={r} actual={a}"
-        if abs(r - a) > tolerance:
-            return False, f"element {i}: ref={r:.6f} actual={a:.6f} diff={abs(r-a):.6g}"
-    return True, ""
-
-
 def missing_equivalence_backends(spec: dict, available) -> list[str]:
     """All requested output paths must execute, unless a spec opts out explicitly."""
     required = set(spec.get("required_backends", ["spirv", "hlsl", "glsl"]))
@@ -2675,11 +2644,20 @@ def run_equivalence_suite(root: Path, bwslc: Path, runner: Path,
                 failed += 1
             continue
 
-        # Discover native compute .spv files. Multi-pass tests produce one
-        # output per pass in filename order.
-        native_spvs = find_stage_outputs(test_out, test_name, "comp", "spv")
-        if not native_spvs:
-            print(f"[{RED}FAIL{NC}] {test_name} (no native .spv produced)")
+        # Match every backend to the dispatch order in the case. Alphabetical
+        # order can silently run a consumer before the pass producing its data.
+        def compute_outputs(suffix):
+            paths = find_stage_outputs(test_out, test_name, "comp", suffix)
+            return ordered_compute_outputs(paths, test_name, spec) if paths else []
+
+        try:
+            native_spvs = compute_outputs("spv")
+            hlsl_files = compute_outputs("hlsl")
+            glsl_files = compute_outputs("glsl")
+            if not native_spvs:
+                raise ValueError("no native .spv produced")
+        except ValueError as error:
+            print(f"[{RED}FAIL{NC}] {test_name} ({error})")
             failed += 1
             continue
 
@@ -2700,8 +2678,7 @@ def run_equivalence_suite(root: Path, bwslc: Path, runner: Path,
         backends_spv: dict[str, list[Path]] = {"spirv": list(native_spvs)}
 
         # HLSL / GLSL cross-compile: one per pass, converted individually.
-        hlsl_files = find_stage_outputs(test_out, test_name, "comp", "hlsl")
-        if hlsl_files and len(hlsl_files) == len(native_spvs):
+        if hlsl_files:
             converted = []
             all_ok = True
             for idx, f in enumerate(hlsl_files):
@@ -2724,8 +2701,7 @@ def run_equivalence_suite(root: Path, bwslc: Path, runner: Path,
             if all_ok:
                 backends_spv["hlsl"] = converted
 
-        glsl_files = find_stage_outputs(test_out, test_name, "comp", "glsl")
-        if glsl_files and len(glsl_files) == len(native_spvs):
+        if glsl_files:
             converted = []
             all_ok = True
             for idx, f in enumerate(glsl_files):
