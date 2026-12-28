@@ -47,6 +47,41 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         mods = root / "mods"
         mods.mkdir()
 
+        def check_call_error(name, shader, body, expected):
+            body_line = shader.splitlines().index("        BODY") + 1
+            source = _write_lf(root / f"{name}.bwsl", shader.replace("BODY", body))
+            result = _run([compiler, source, "-check", "-validation", "off", "-errors-json"], root)
+            try:
+                errors = [d for d in json.loads(result.stdout)["diagnostics"] if d["severity"] == "error"]
+            except (ValueError, KeyError):
+                errors = []
+            check(name, result.returncode != 0 and len(errors) == 1 and
+                  errors[0].get("line") == body_line and expected in errors[0]["message"], result.stdout)
+
+        # A known name with the wrong arguments used to fall through to an
+        # invalid constructor or an unlocated "Function not found" message.
+        overload_shader = """pipeline Calls {
+    double :: (float x) -> float { return x * 2.0; }
+    pick :: (float x) -> float { return x; }
+    pick :: (float x, float y, float z) -> float { return z; }
+    T :: (float x) -> float { return x; }
+    pass "P" { vertex {
+        BODY
+        output.position = float4(1.0);
+    } }
+}
+"""
+        for name, body, expected in (
+            ("reserved_arity", "float x = double(1.0, 2.0);", "'double' expects 1 argument, got 2"),
+            ("reserved_type", "float x = double(true);", "expects float for argument 1, got bool"),
+            ("placeholder_arity", "float x = T();", "'T' expects 1 argument, got 0"),
+            ("multiple_arities", "float x = pick(1.0, 2.0);", "no overload of 'pick' accepts 2 arguments"),
+            ("reserved_scalar", "float x = int64(1);", "64-bit types are reserved"),
+            ("reserved_vector", "float2 x = double2(1.0);", "64-bit types are reserved"),
+            ("reserved_matrix", "mat2 x = dmat2(1.0);", "64-bit types are reserved"),
+        ):
+            check_call_error(name, overload_shader, body, expected)
+
         # A handle and an ordinary uint can have identical IR operands.
         # Check both direct bindings and parameters inside an inlined helper.
         handle_shader = """pipeline Handles {
@@ -68,7 +103,6 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
     }
 }
 """
-        body_line = handle_shader.splitlines().index("        BODY") + 1
         for name, body, expected in (
             ("texture_arithmetic", "float x = t + 1.0;", "matching resource parameter"),
             ("sampler_bitcast", "uint x = asuint(s);", "matching resource parameter"),
@@ -105,14 +139,7 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
              "requires float2"),
             ("cube_load", "load(resources.sky, int3(0), 0);", "cube textures do not support"),
         ):
-            source = _write_lf(root / f"{name}.bwsl", handle_shader.replace("BODY", body))
-            result = _run([compiler, source, "-check", "-errors-json"], root)
-            try:
-                errors = [d for d in json.loads(result.stdout)["diagnostics"] if d["severity"] == "error"]
-            except (ValueError, KeyError):
-                errors = []
-            check(name, result.returncode != 0 and len(errors) == 1 and
-                  errors[0]["line"] == body_line and expected in errors[0]["message"], result.stdout)
+            check_call_error(name, handle_shader, body, expected)
 
         # A long chain of constants needs just the final value at runtime.
         # Lowering each arithmetic tree used to run out of uint operands.
