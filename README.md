@@ -275,6 +275,30 @@ On Windows, the repo now also includes `build.bat` and `make.bat`. `build.bat` b
 ./build/bwslc -manifest shaders.txt -check -errors-json   # one path per line, # comments
 ```
 
+### Formatting BWSL
+
+```sh
+./build/bwslc --format shader.bwsl
+./build/bwslc --format - < shader.bwsl > formatted.bwsl
+./build/bwslc --format-check shader.bwsl
+```
+
+The formatter takes one source file or reads standard input with `-`.
+It writes the result to standard output and leaves the input file untouched.
+Use a separate output file when redirecting in a shell.
+
+Formatting uses four spaces per block, opening braces on the same line,
+and consistent spacing for operators, type suffixes and argument lists.
+It keeps comments, literal spellings and intentional line breaks in long
+expressions. It also preserves which declaration owns a `@bounds` annotation.
+Formatting works on modules and partially written shaders without resolving
+imports. Use `-check` separately to check the language rules.
+
+`--format-check` is silent on success and exits with status 1 when the
+source would change. Both modes return 2 for input and formatting errors
+such as an unclosed block. The formatter verifies that the output has the
+same tokens and comments before printing it.
+
 ### CLI Options
 
 | Option | Description |
@@ -290,6 +314,8 @@ On Windows, the repo now also includes `build.bat` and `make.bat`. `build.bat` b
 | `-gles` / `-webgl` | Generate GLSL ES output via SPIR-V (version 300 es) |
 | `-gles-direct` | Generate GLSL ES directly from BWSL IR |
 | `-all` | Generate all output formats |
+| `--format <file>` | Write formatted BWSL to standard output. Use `-` for standard input |
+| `--format-check <file>` | Check whether a source is already formatted |
 | `-check` | Run diagnostics without writing shader outputs |
 | `--stdin` | Read BWSL source from stdin |
 | `--source-file <path>` | Source path used for diagnostics and module resolution with `--stdin` |

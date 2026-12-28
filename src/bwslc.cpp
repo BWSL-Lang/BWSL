@@ -37,6 +37,9 @@
 #include <csignal>
 #ifndef _WIN32
 #include <sys/wait.h>
+#else
+#include <fcntl.h>
+#include <io.h>
 #endif
 
 #ifdef USE_SPIRV_TOOLS_LIB
@@ -1388,8 +1391,17 @@ static bool IsStdinArg(const std::string& arg) {
 static int RunFormatter(const char* input, bool check) {
     std::string source;
     bool useStdin = std::string_view(input) == "-" || IsStdinArg(input);
+#ifdef _WIN32
+    // Compare the same bytes from a pipe and a file. Emit LF on all hosts.
+    if (useStdin) _setmode(_fileno(stdin), _O_BINARY);
+    if (!check) _setmode(_fileno(stdout), _O_BINARY);
+#endif
     if (useStdin) {
         source = ReadStdin();
+        if (std::cin.bad()) {
+            fprintf(stderr, "Failed reading stdin\n");
+            return 2;
+        }
     } else {
         std::ifstream file(input, std::ios::binary);
         if (!file || fs::is_directory(input)) {

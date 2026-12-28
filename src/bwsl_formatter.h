@@ -114,6 +114,7 @@ inline bool Classify(std::vector<Item>& items, std::string& error) {
     struct Frame {
         size_t open;
         unsigned questions = 0;
+        bool lineBreak = false;
     };
     std::vector<Frame> stack;
     unsigned outerQuestions = 0;
@@ -125,6 +126,7 @@ inline bool Classify(std::vector<Item>& items, std::string& error) {
         TokenType before = k >= 2 ? items[code[k - 2]].type : EOF_TOKEN;
         TokenType next = k + 1 < code.size() ? items[code[k + 1]].type : EOF_TOKEN;
         TokenType after = k + 2 < code.size() ? items[code[k + 2]].type : EOF_TOKEN;
+        if (!stack.empty() && x.breaks) stack.back().lineBreak = true;
         if (Opening(x.type)) {
             if (x.type == LEFT_PAREN) x.layout = Layout::Arguments;
             else if (x.type == LEFT_BRACKET) x.layout = Layout::Index;
@@ -147,11 +149,10 @@ inline bool Classify(std::vector<Item>& items, std::string& error) {
             size_t open = stack.back().open;
             Item& left = items[open];
             x.layout = left.layout;
-            if (expected == LEFT_BRACE && i > open + 1) {
-                bool block = left.layout == Layout::Block || left.layout == Layout::Members;
-                // Keep compact lists, but retain deliberately expanded tables.
-                left.multiline = x.multiline = block || items[open + 1].breaks || x.breaks;
-            }
+            bool block = left.layout == Layout::Block || left.layout == Layout::Members;
+            // Keep compact lists together. Only delimiters whose own contents
+            // span lines add indentation, even for nested calls like f(g(...)).
+            left.multiline = x.multiline = (block && i > open + 1) || stack.back().lineBreak;
             stack.pop_back();
         } else if (x.type == QUESTION || x.type == COLON) {
             unsigned& pending = stack.empty() ? outerQuestions : stack.back().questions;
@@ -200,9 +201,9 @@ inline bool Space(const Item& a, const Item& b) {
         b.type == RIGHT_BRACKET || (b.type == COLON && b.role != Role::TernaryColon))
         return false;
     if (a.comment() || b.comment()) return true;
+    if (a.type == LEFT_BRACE && b.type == RIGHT_BRACE) return false;
     if (a.type == LEFT_BRACE || b.type == RIGHT_BRACE)
-        return a.type != LEFT_BRACE || b.type != RIGHT_BRACE
-            ? a.layout == Layout::UseList || b.layout == Layout::UseList : false;
+        return a.layout == Layout::UseList || b.layout == Layout::UseList;
     if (a.type == LEFT_PAREN || a.type == LEFT_BRACKET ||
         a.type == DOT || b.type == DOT || a.role == Role::Scope || b.role == Role::Scope ||
         b.role == Role::TypeOpen || a.role == Role::TypeOpen || b.role == Role::TypeClose ||
@@ -217,7 +218,8 @@ inline bool Space(const Item& a, const Item& b) {
     if (b.type == LEFT_BRACKET) return a.type == STRING || a.type == ASSIGN || a.type == COMMA;
     if (b.type == LEFT_PAREN)
         return Control(a.type) || a.type == DOUBLE_COLON || a.type == COMMA ||
-               a.type == COLON || (a.type >= PLUS && a.type <= RIGHT_SHIFT_ASSIGN && a.role == Role::Normal);
+               a.type == COLON || a.type == QUESTION || a.type == ARROW || a.type == IN ||
+               (a.type >= PLUS && a.type <= RIGHT_SHIFT_ASSIGN && a.role == Role::Normal);
     return true;
 }
 
@@ -231,7 +233,7 @@ inline std::string Render(const std::vector<Item>& items) {
         const Item& prev = i ? items[i - 1] : edge;
         TokenType next = i + 1 < items.size() ? items[i + 1].type : EOF_TOKEN;
         if (Closing(x.type)) {
-            if (stack.back()->multiline || stack.back()->type != LEFT_BRACE) --depth;
+            if (stack.back()->multiline) --depth;
             stack.pop_back();
         }
         Layout parent = stack.empty() ? Layout::Plain : stack.back()->layout;
@@ -250,8 +252,11 @@ inline std::string Render(const std::vector<Item>& items) {
         else if (parent == Layout::Members && next == COLON && !x.comment() &&
                  prev.type != RIGHT_PAREN && prev.type != AT && !prev.comment()) line = true;
         else if (x.type == LEFT_BRACE || x.type == SEMICOLON || x.type == COMMA) line = false;
-        else if (x.type == IMPORT || x.type == USING || x.type == PASS || x.type == CASE ||
-                 x.type == DEFAULT || x.type == STRUCT || x.type == ENUM) line = true;
+        else if (!inExpression && (x.type == IMPORT || x.type == USING || x.type == PASS ||
+                 x.type == CASE || x.type == DEFAULT || x.type == STRUCT || x.type == ENUM ||
+                 (prev.type != USE && next == LEFT_BRACE &&
+                  (x.type == ATTRIBUTES || x.type == RESOURCES || x.type == OUTPUTS ||
+                   x.type == INPUTS || x.type == VARIANTS || x.type == RULES)))) line = true;
 
         if (i && line) {
             result += '\n';
@@ -267,7 +272,7 @@ inline std::string Render(const std::vector<Item>& items) {
         result.append(x.text);
         if (Opening(x.type)) {
             stack.push_back(&x);
-            if (x.multiline || x.type != LEFT_BRACE) ++depth;
+            if (x.multiline) ++depth;
         }
     }
     if (!result.empty()) result += '\n';
@@ -289,6 +294,18 @@ inline bool Format(const std::string& source, std::string& output, std::string& 
         })) {
         error = "formatting would change the token stream";
         return false;
+    }
+    // A bounds decorator on the type's line is a suffix. On a new line
+    // it belongs to the next declaration. An opening brace starts a list
+    // so the first decorator can always move to its own line.
+    for (size_t i = 1; i < items.size(); ++i) {
+        if (items[i].text != "@bounds" || bool(items[i].breaks) == bool(check[i].breaks))
+            continue;
+        TokenType prev = items[i - 1].type;
+        if (prev != LEFT_BRACE && prev != SEMICOLON && prev != COMMA && prev != RIGHT_BRACE) {
+            error = "formatting would move a bounds annotation";
+            return false;
+        }
     }
     return true;
 }

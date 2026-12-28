@@ -3992,6 +3992,11 @@ def main() -> int:
     passed += flag_passed
     failed += flag_failed
 
+    from formatter_tests import run_formatter_tests
+    format_passed, format_failed = run_formatter_tests(bwslc)
+    passed += format_passed
+    failed += format_failed
+
     watch_passed, watch_failed = run_watch_mode_tests(bwslc, root, output_dir)
     passed += watch_passed
     failed += watch_failed
