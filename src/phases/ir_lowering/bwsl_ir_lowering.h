@@ -886,14 +886,14 @@ struct IRLowering {
   void BindPointerParameter(const FunctionCallData &call,
                             const FunctionDeclData &function, u32 index,
                             u16 arg);
-  // Report pointer or constrained-argument mismatches at the argument.
+  // Report type mismatches at the argument that failed overload resolution.
   bool ReportArgumentMismatch(const FunctionCallData &call,
                               const FunctionDeclData &function,
                               const OverloadTypeMask *argMasks, u32 argCount);
   // Intrinsics and constructors take values only.
   bool ReportInvalidBuiltinArgument(const FunctionCallData &call,
                                     const u16 *args, u32 argCount, bool allowArray = false);
-  bool ReportStructMethodPointerMismatch(const StructData *structData,
+  bool ReportStructMethodArgumentMismatch(const StructData *structData,
                                          const FunctionCallData &call,
                                          const OverloadTypeMask *argMasks,
                                          u32 argCount);

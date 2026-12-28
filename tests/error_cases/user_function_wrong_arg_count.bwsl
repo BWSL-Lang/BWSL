@@ -1,6 +1,5 @@
-// Error case: calling a user function with too many arguments. Currently
-// rejected only when the emitted SPIR-V fails validation ("Type Id is 0");
-// a front-end arity diagnostic would be better.
+// A rejected overload named double must not fall through to a reserved
+// type constructor, even when SPIR-V validation is disabled.
 pipeline UserFunctionWrongArgCount {
     attributes {
         position: float3

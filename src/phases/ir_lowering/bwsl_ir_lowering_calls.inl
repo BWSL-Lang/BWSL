@@ -367,6 +367,17 @@ inline OverloadTypeMask IRLowering::ParameterMask(
   return IsPointerParameter(fn, index) ? types | OVERLOAD_POINTER_MASK : types;
 }
 
+// An argument mask describes a single type, possibly the pointee of a
+// pointer. A parameter mask can instead describe an entire constraint.
+inline std::string OverloadArgumentType(OverloadTypeMask argument) {
+  const OverloadTypeMask type = argument & ~OVERLOAD_POINTER_MASK;
+  if (type & OVERLOAD_CUSTOM_MASK)
+    return ReverseLookup::GetString(static_cast<u32>(type));
+  if (type == 0) return "another type";
+  return ReverseLookup::GetString(SymbolTable::GetCoreTypeNameHash(
+      static_cast<CoreType>(std::countr_zero(type))));
+}
+
 inline bool IRLowering::ReportArgumentMismatch(
     const FunctionCallData &call, const FunctionDeclData &function,
     const OverloadTypeMask *argMasks, u32 argCount) {
@@ -378,15 +389,19 @@ inline bool IRLowering::ReportArgumentMismatch(
     bool pointerInvolved =
         ((paramMask | argMasks[i]) & OVERLOAD_POINTER_MASK) != 0;
     if (!pointerInvolved) {
-      if (function.genericIndex == UINT32_MAX) return false;
-      const auto &param = ast->genericSignatures[function.genericIndex].parameters[i];
+      const auto *param = function.genericIndex == UINT32_MAX ? nullptr
+          : &ast->genericSignatures[function.genericIndex].parameters[i];
       auto name = ReverseLookup::GetString(function.name.nameHash);
       auto type = ReverseLookup::GetString(function.parameters[i].second.nameHash);
       char message[384];
-      if (param.allowedTypes && param.first != i) {
+      if (param && param->allowedTypes && param->first != i) {
         snprintf(message, sizeof(message),
                  "Error: arguments %u and %u of '%s' must agree on the type of '%s'\n",
-                 param.first + 1, i + 1, name.c_str(), type.c_str());
+                 param->first + 1, i + 1, name.c_str(), type.c_str());
+      } else if (!param) {
+        snprintf(message, sizeof(message),
+                 "Error: no matching overload of '%s'. Candidate expects %s for argument %u, got %s\n",
+                 name.c_str(), type.c_str(), i + 1, OverloadArgumentType(argMasks[i]).c_str());
       } else {
         snprintf(message, sizeof(message),
                  "Error: no matching overload of '%s'. Argument %u does not match '%s' in this candidate\n",
@@ -416,16 +431,7 @@ inline bool IRLowering::ReportArgumentMismatch(
              "pointer; dereference it (`ptr^`)\n",
              mismatch + 1, name.c_str(), type.c_str());
   } else {
-    // An argument mask names one pointee: a struct hash or a single core
-    // type bit.
-    OverloadTypeMask pointee = argMasks[mismatch] & ~OVERLOAD_POINTER_MASK;
-    std::string passed = "another type";
-    if (pointee & OVERLOAD_CUSTOM_MASK) {
-      passed = ReverseLookup::GetString(static_cast<u32>(pointee));
-    } else if (pointee != 0) {
-      passed = ReverseLookup::GetString(GetCoreTypeNameHash(
-          static_cast<CoreType>(std::countr_zero(pointee))));
-    }
+    const std::string passed = OverloadArgumentType(argMasks[mismatch]);
     snprintf(msg, sizeof(msg),
              "Error: argument %u of '%s' must point to %s, but the pointer "
              "passed points to %s\n",
@@ -461,7 +467,7 @@ inline bool IRLowering::ReportInvalidBuiltinArgument(
   return false;
 }
 
-inline bool IRLowering::ReportStructMethodPointerMismatch(
+inline bool IRLowering::ReportStructMethodArgumentMismatch(
     const StructData *structData, const FunctionCallData &call,
     const OverloadTypeMask *argMasks, u32 argCount) {
   for (u32 i = 0; i < structData->methodIndices.count; i++) {
@@ -617,6 +623,12 @@ inline IRLowering::MethodReceiver IRLowering::PrepareMethodReceiver(NodeRef obje
     return {};
   }
   return {value, isConst};
+}
+
+// TypeHashes also includes placeholders (T, U, V), internal types and
+// reserved 64-bit spellings. None provide a built-in value constructor.
+inline bool HasBuiltinConstructor(CoreType type) {
+  return type >= CoreType::BOOL && type <= CoreType::MAT4;
 }
 
 inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
@@ -1211,35 +1223,16 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       SetRegisterType(dest, resultType);
     }
   } else {
-    // Check if it's a type constructor (float4, float3, int4, etc.)
-    CoreType constructedType = LookupCoreType(call.name.nameHash);
-    // GENERIC_T/U/V collide with short user struct names (`T`, `U`,
-    // `V`). A user-defined struct/enum with that name should win, so
-    // `V(a, b)` doesn't silently degrade into a vec-construct call.
-    if (constructedType == CoreType::GENERIC_T ||
-        constructedType == CoreType::GENERIC_U ||
-        constructedType == CoreType::GENERIC_V) {
-      Symbol *userSym = SymbolTable::LookupByHash(
-          const_cast<SymbolTableData *>(symbols), call.name.nameHash);
-      if (userSym && (userSym->kind == SymbolKind::CUSTOM_TYPE ||
-                      userSym->kind == SymbolKind::ENUM ||
-                      userSym->kind == SymbolKind::ENUM_SYMBOL)) {
-        constructedType = CoreType::INVALID;
-      }
+    // User overloads take priority, including functions named double or T.
+    u16 inlinedResult = TryInlineFunction(ref, call, args, argCount);
+    if (inlinedResult != IR::UnusedOperand) return copyResult(inlinedResult);
+    const CoreType constructedType = LookupCoreType(call.name.nameHash);
+    if ((mask(constructedType) & TypeMasks::TEXTURE_TYPES) || constructedType == CoreType::SAMPLER) {
+      ReportErrorAt(ref, "Error: texture and sampler handles must come from resource bindings\n");
+      SetRegisterType(dest, CoreType::INVALID);
+      return dest;
     }
-    if (constructedType != CoreType::INVALID &&
-        constructedType != CoreType::VOID) {
-      // A user function can intentionally use a core type word as its name
-      // (for example, `double :: (int x) -> int`). Prefer a matching
-      // overload before falling back to constructor/conversion semantics.
-      u16 inlinedResult = TryInlineFunction(ref, call, args, argCount);
-      if (inlinedResult != IR::UnusedOperand) return copyResult(inlinedResult);
-
-      if ((mask(constructedType) & TypeMasks::TEXTURE_TYPES) || constructedType == CoreType::SAMPLER) {
-        ReportErrorAt(ref, "Error: texture and sampler handles must come from resource bindings\n");
-        SetRegisterType(dest, CoreType::INVALID);
-        return dest;
-      }
+    if (HasBuiltinConstructor(constructedType)) {
 
       if (ReportInvalidBuiltinArgument(call, args, argCount)) {
         SetRegisterType(dest, CoreType::INVALID);
@@ -1522,10 +1515,10 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         ReportError("Error: Matrix aliases float2x2/float3x3/float4x4 are not supported; use mat2, mat3, or mat4\n");
       }
 
-      // Try to inline user function call
-      u16 inlinedResult = TryInlineFunction(ref, call, args, argCount);
-      if (inlinedResult != IR::UnusedOperand) {
-        return copyResult(inlinedResult);
+      if (constructedType >= CoreType::INT64 && constructedType <= CoreType::DMAT4) {
+        ReportErrorAt(ref, "Error: 64-bit types are reserved and cannot be constructed\n");
+        SetRegisterType(dest, CoreType::INVALID);
+        return dest;
       } else {
         // Check for a user-struct positional constructor: `V(a, b, c)`
         // where V is a declared struct type. Previously fell through to
@@ -1666,7 +1659,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         char msg[256];
         snprintf(msg, sizeof(msg), "Error: Function not found: %s\n",
                  functionName.c_str());
-        ReportError(msg);
+        ReportErrorAt(ref, msg);
         // Leave the result untyped so enclosing constructors don't report
         // follow-on arity errors for it.
         SetRegisterType(dest, CoreType::INVALID);
@@ -1713,7 +1706,7 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
     if (foundNonConstOnly && receiver.isConst) {
       ReportErrorAt(call.moduleObject,
                     "Error: cannot call non-const struct method on const receiver\n");
-    } else if (foundName && ReportStructMethodPointerMismatch(
+    } else if (foundName && ReportStructMethodArgumentMismatch(
                    structData, call, argMasks.data(), argCount)) {
       // Reported at the offending argument.
     } else if (foundName) {
@@ -1724,7 +1717,7 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
       snprintf(msg, sizeof(msg),
                "Error: no matching overload for struct method: %s\n",
                methodName.c_str());
-      ReportError(msg);
+      ReportErrorAt(ref, msg);
     } else {
       std::string methodName = call.name.isHashOnly()
                                    ? ReverseLookup::GetString(call.name.nameHash)
@@ -1732,7 +1725,7 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
       char msg[256];
       snprintf(msg, sizeof(msg), "Error: unknown struct method: %s\n",
                methodName.c_str());
-      ReportError(msg);
+      ReportErrorAt(ref, msg);
     }
     return dest;
   }
@@ -2020,9 +2013,14 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
   // Keep the first same-named candidate with the right arity for an
   // argument diagnostic if no overload matches.
   NodeRef rejectedCandidate = NodeRef::Null();
+  u32 firstArity = UINT32_MAX;
+  bool multipleArities = false;
   auto matchesSignature = [&](const FunctionDeclData &fn, NodeRef fnRef) -> bool {
-    if (fn.parameters.count != argCount)
+    if (fn.parameters.count != argCount) {
+      if (firstArity == UINT32_MAX) firstArity = fn.parameters.count;
+      else if (firstArity != fn.parameters.count) multipleArities = true;
       return false;
+    }
     for (u32 i = 0; i < argCount; i++) {
       const OverloadTypeMask paramMask = ParameterMask(fn, i, argMasks);
       if (!OverloadMaskMatches(paramMask, argMasks[i])) {
@@ -2125,11 +2123,27 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
     foundModuleIndex = genericModule;
   }
 
-  if (funcRef.IsNull() && !rejectedCandidate.IsNull() &&
-      ReportArgumentMismatch(call, ast->GetFunction(rejectedCandidate),
-                             argMasks, argCount)) {
-    // Reported at the argument; an untyped result keeps the caller from
-    // adding "Function not found" or follow-on type errors.
+  if (funcRef.IsNull() && (rejectedCandidate.IsValid() || firstArity != UINT32_MAX)) {
+    // A real constructor can still accept this argument list, even if a
+    // same-named user overload did not match.
+    if (call.moduleObject.IsNull() &&
+        (HasBuiltinConstructor(LookupCoreType(call.name.nameHash)) ||
+         LookupStructDataByHash(call.name.nameHash)))
+      return IR::UnusedOperand;
+    if (rejectedCandidate.IsValid()) {
+      ReportArgumentMismatch(call, ast->GetFunction(rejectedCandidate), argMasks, argCount);
+    } else {
+      const std::string name = ReverseLookup::GetString(call.name.nameHash);
+      char msg[256];
+      if (multipleArities) {
+        snprintf(msg, sizeof(msg), "Error: no overload of '%s' accepts %u argument%s\n",
+                 name.c_str(), argCount, argCount == 1 ? "" : "s");
+      } else {
+        snprintf(msg, sizeof(msg), "Error: '%s' expects %u argument%s, got %u\n",
+                 name.c_str(), firstArity, firstArity == 1 ? "" : "s", argCount);
+      }
+      ReportErrorAt(ref, msg);
+    }
     return InvalidValue();
   }
 

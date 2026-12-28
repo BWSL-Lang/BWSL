@@ -549,6 +549,11 @@ namespace SymbolTable {
             case CoreType::DMAT2:  return TypeHashes::DMAT2;
             case CoreType::DMAT3:  return TypeHashes::DMAT3;
             case CoreType::DMAT4:  return TypeHashes::DMAT4;
+            case CoreType::TEXTURE2D:      return TypeHashes::TEXTURE2D;
+            case CoreType::TEXTURE3D:      return TypeHashes::TEXTURE3D;
+            case CoreType::TEXTURECUBE:    return TypeHashes::TEXTURECUBE;
+            case CoreType::TEXTURE2DARRAY: return TypeHashes::TEXTURE2DARRAY;
+            case CoreType::SAMPLER:        return TypeHashes::SAMPLER;
             default:               return 0;
         }
     }
