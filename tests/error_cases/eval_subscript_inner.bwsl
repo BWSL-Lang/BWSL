@@ -1,0 +1,8 @@
+pipeline InvalidEvalSubscript {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            const int[2][2] a = {1, 2, 3, 4};
+            eval int x = a[0][2];
+        }
+    }
+}

@@ -264,14 +264,41 @@ Integer division truncates toward zero and integer division by zero is
 rejected; float `%` is floored, as described in Expressions. Unary `-` negates each component. Swizzle reads (`tint.y`,
 `tint.zyx`) produce a scalar or vector, and swizzle stores to an eval binding
 (`tint.xy = float2(1.0, 0.5);`) take a scalar for one component or a vector of
-the same type for several, with distinct components. Vector comparisons are
-not evaluated at compile time.
+the same type for several, with distinct components. A vector subscript
+(`tint[i]`) uses an in-range compile-time `int` or `uint` index. It can be
+assigned or updated just like a single-component swizzle. A compound
+assignment evaluates the index once and reads the old component before
+evaluating the right operand. Prefix and postfix updates yield the new and
+old scalar value, respectively. If a conditional expression or short-circuit
+operator controls an update to an eval variable, its condition must be
+known at compile time. Only the selected operand executes.
+
+Vector comparisons are not evaluated at compile time.
 
 ```bwsl
 eval float3 tint = float3(0.2, 0.4, 0.6);
 tint = tint * 2.0;
 eval float g = tint.y;
 tint = float3(tint.x, 1.0, tint.z);
+```
+
+### Compile-time Array and Vector Reads
+
+Compile-time expressions can read elements of a named `const` array with
+compile-time elements. They can also index numeric vectors. Each index must
+be an `int` or `uint` scalar within the corresponding dimension. The indices
+are evaluated from left to right. A read of a multidimensional array needs
+one index per dimension.
+
+The `.length` property gives the size of the next dimension, including on
+fixed-size runtime arrays and array parameters. An array declared inside an
+`eval` block only exists during expansion. Use a compile-time index when
+reading it in an emitted statement.
+
+```bwsl
+const int[2][3] grid = {3, 4, 5, 6, 7, 8};
+eval int columns = grid[0].length; // 3
+eval int last = grid[1][columns - 1]; // 8
 ```
 
 ### Eval Functions
@@ -332,6 +359,21 @@ follows the same rules as a runtime range, including the full unsigned
 eval for (i in 0..4) {
     sum += float(i);
 }
+```
+
+An `eval for` collection loop expands once per element of a named fixed-size
+array in row-major order. As with a runtime collection loop, a typed iterator
+must match the element type. A `const` array with compile-time elements
+provides a compile-time copy of each element, including in an eval function.
+For a runtime array or array parameter, each expanded iteration starts with
+a local copy of that element read at runtime. Mutations to later elements
+are therefore visible to later iterations. A runtime element cannot be used
+to update an eval binding or decide an eval condition.
+
+```bwsl
+const int[3] taps = {3, 5, 8};
+eval int sum = 0;
+eval for (value in taps) { sum += value; } // 16
 ```
 
 C-style `for` loops are not supported inside eval contexts.

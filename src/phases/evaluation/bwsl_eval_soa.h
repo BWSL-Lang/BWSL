@@ -35,7 +35,8 @@ struct EvalStateSoA {
     // while executing expanded scopes.
     void* comptimeUser;
     ComptimeLookup (*lookupComptimeBinding)(void* user, u32 nameHash, LiteralValue* outValue);
-    bool (*updateComptimeBinding)(void* user, u32 nameHash, const LiteralValue& value);
+    bool (*evaluateComptimeUpdate)(EvalStateSoA* state, NodeRef expr, LiteralValue* outValue);
+    bool (*evaluateComptimeArray)(EvalStateSoA* state, NodeRef expr, LiteralValue* outValue);
     bool (*evaluateComptimeFunction)(void* user, NodeRef call, const LiteralValue* args,
                                     u32 argCount, LiteralValue* outValue);
 };
@@ -54,15 +55,17 @@ public:
 
     // Specialized evaluators for common cases
     static bool EvaluateBinaryOp(EvalStateSoA* state, NodeRef node, LiteralValue* outValue);
+    // Apply an eager operator to values already captured by a compound store.
+    static bool EvaluateBinaryValues(EvalStateSoA* state, BinaryOpType op, LiteralValue leftVal,
+                                     LiteralValue rightVal, LiteralValue* outValue);
     static bool EvaluateUnaryOp(EvalStateSoA* state, NodeRef node, LiteralValue* outValue);
     static bool EvaluateFunctionCall(EvalStateSoA* state, NodeRef node, LiteralValue* outValue);
     static bool EvaluateSwizzle(EvalStateSoA* state, NodeRef node, LiteralValue* outValue);
 
-    // Writes value into the components of vector named by a swizzle member
-    // (e.g. .xz). One component takes a scalar, converted like an eval
-    // assignment; several take a vector of the same component type and width.
-    // Returns false if the swizzle or value doesn't fit.
-    static bool StoreSwizzle(LiteralValue* vector, ArenaString member, LiteralValue value);
+    // The caller resolves the indices once and checks their range and
+    // uniqueness before a store. A one-lane assignment converts a scalar.
+    static LiteralValue ReadLanes(const LiteralValue& vector, const u8* lanes, u32 length);
+    static bool StoreLanes(LiteralValue* vector, const u8* lanes, u32 length, LiteralValue value);
 
 private:
     // Arithmetic operations

@@ -1,0 +1,9 @@
+pipeline InvalidEvalUpdate {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            eval int2 v = int2(2, 3);
+            int i = 1;
+            int x = i == 1 ? v.x++ : v.y++;
+        }
+    }
+}

@@ -1,0 +1,8 @@
+pipeline InvalidEvalUpdate {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            eval int2 v = int2(2, 3);
+            v[1] = 1.5;
+        }
+    }
+}
