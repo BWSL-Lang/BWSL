@@ -41,18 +41,18 @@ ACCEPTED = {
 }
 
 REJECTED = {
-    "vertex_storage_write": '''pipeline Reject {
+    "vertex_storage_write": ("compile", "WGSL vertex entry points cannot write storage buffers", '''pipeline Reject {
         resources { values: buffer<float4> }
         pass "Draw" { use resources { values }
             vertex { output.position = resources.values[0]; resources.values[0] = output.position; }
         }
-    }''',
-    "vertex_derivative": '''pipeline Reject {
+    }'''),
+    "vertex_derivative": ("parse", "derivatives, which are only available in fragment shaders", '''pipeline Reject {
         attributes { position: float4 }
         pass "Draw" { use attributes { position }
             vertex { output.position = ddx(attributes.position); }
         }
-    }''',
+    }'''),
 }
 
 
@@ -125,20 +125,20 @@ def main():
                 if result.returncode:
                     print(result.stdout + result.stderr)
             check(f"accept/{name}/{tool_name}", validated)
-    for name, source in REJECTED.items():
+    for name, (phase, message, source) in REJECTED.items():
         directory = args.output / name
         directory.mkdir()
         path = directory / "source.bwsl"
         path.write_text(source)
         result = subprocess.run([str(args.compiler.resolve()), str(path), "-wgsl", "-errors-json", "-o", str(directory)],
                                 capture_output=True, text=True, cwd=ROOT)
-        check(f"reject/{name}", result.returncode != 0 and "wgsl" in (result.stdout + result.stderr).lower())
+        check(f"reject/{name}", result.returncode != 0)
         try:
-            json.loads(result.stdout)
-            valid_json = True
-        except ValueError:
-            valid_json = False
-        check(f"reject/{name}/structured_diagnostic", valid_json)
+            errors = [d for d in json.loads(result.stdout)["diagnostics"] if d["severity"] == "error"]
+        except (ValueError, KeyError, TypeError):
+            errors = []
+        check(f"reject/{name}/structured_diagnostic",
+              any(d.get("phase") == phase and message in d.get("message", "") for d in errors))
     (args.output / "results.json").write_text(json.dumps(records, indent=2) + "\n")
     passed = sum(record["passed"] for record in records)
     print(f"WGSL graphics: {passed} passed, {len(records) - passed} failed")
