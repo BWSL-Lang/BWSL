@@ -562,8 +562,8 @@ inline void IRLowering::LowerBlock(NodeRef blockRef) {
 
   LowerStatements(block, 0, guardInlineReturns);
 
-  variableRegisters = savedVariableRegisters;
-  variableStructTypes = savedVariableStructTypes;
+  variableRegisters = std::move(savedVariableRegisters);
+  variableStructTypes = std::move(savedVariableStructTypes);
 }
 
 

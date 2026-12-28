@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <type_traits>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace BWSL::IR {
@@ -248,7 +249,8 @@ struct IRLowering {
     };
 
 
-  // Map AST node refs to registers (keyed by packed NodeRef value)
+  // An expression's register is only valid for this particular invocation
+  // of its AST. A callee gets a fresh cache, then puts the caller's back.
   std::unordered_map<u32, u16> nodeRegisters;
 
   // Map variable name hash to register

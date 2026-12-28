@@ -450,7 +450,7 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
   auto savedVariables = variableRegisters;
   auto savedStructTypes = variableStructTypes;
   auto savedConstants = constVariables;
-  auto savedNodes = nodeRegisters;
+  auto savedNodes = std::exchange(nodeRegisters, {});
   bool sumType = (enumData.flags & EnumData::IS_SUM_TYPE) != 0;
   u16 tag = receiver;
   if (sumType) {
@@ -466,7 +466,7 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
     variableRegisters = savedVariables;
     variableStructTypes = savedStructTypes;
     constVariables = savedConstants;
-    nodeRegisters = savedNodes;
+    nodeRegisters.clear();
     u32 variantIndex = 0xFFFFFFFF;
     for (u32 v = 0; !arm.isDefault && v < enumData.variants.count; ++v) {
       if (enumData.variants[v].name.nameHash == arm.variantHash) { variantIndex = v; break; }
@@ -553,10 +553,10 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
     program.SetBranchTargets(branch, bodyStart, merge);
     program.structureInfo[branch] = IRProgram::PackStructure(IRProgram::STRUCT_IF_HEADER, merge);
   }
-  variableRegisters = savedVariables;
-  variableStructTypes = savedStructTypes;
-  constVariables = savedConstants;
-  nodeRegisters = savedNodes;
+  variableRegisters = std::move(savedVariables);
+  variableStructTypes = std::move(savedStructTypes);
+  constVariables = std::move(savedConstants);
+  nodeRegisters = std::move(savedNodes);
 }
 
 inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
@@ -1910,7 +1910,7 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
   auto savedVariableStructTypes = variableStructTypes;
   auto savedConstVariables = constVariables;
   auto savedInitializedVariables = initializedVariables;
-  auto savedNodeRegisters = nodeRegisters;
+  auto savedNodeRegisters = std::exchange(nodeRegisters, {});
   u32 savedStructMethodTypeHash = currentStructMethodTypeHash;
   u16 savedStructMethodSelfReg = currentStructMethodSelfReg;
   bool savedStructMethodIsConst = currentStructMethodIsConst;
@@ -2016,11 +2016,11 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
   inlineReturnCounter = savedReturnCounter;
   inlineReturnFlagReads = savedReturnFlagReads;
   inlineModuleIndex = savedModuleIndex;
-  variableRegisters = savedVariableRegisters;
-  variableStructTypes = savedVariableStructTypes;
-  constVariables = savedConstVariables;
-  initializedVariables = savedInitializedVariables;
-  nodeRegisters = savedNodeRegisters;
+  variableRegisters = std::move(savedVariableRegisters);
+  variableStructTypes = std::move(savedVariableStructTypes);
+  constVariables = std::move(savedConstVariables);
+  initializedVariables = std::move(savedInitializedVariables);
+  nodeRegisters = std::move(savedNodeRegisters);
   currentStructMethodTypeHash = savedStructMethodTypeHash;
   currentStructMethodSelfReg = savedStructMethodSelfReg;
   currentStructMethodIsConst = savedStructMethodIsConst;
@@ -2381,16 +2381,12 @@ inline u16 IRLowering::InlineResolvedFunction(
     return ReportInlineDepthExceeded(ref);
   }
 
-  // Save current variable register mappings, struct types, and node register
-  // cache Node register cache must be saved because we're re-lowering the
-  // same AST nodes and each inlining needs fresh computations (not cached
-  // results from previous inlining)
   auto savedVariableRegisters = variableRegisters;
   auto savedVariableStructTypes = variableStructTypes;
   auto savedConstVariables = constVariables;
   auto savedInitializedVariables = initializedVariables;
   auto savedResourceHandleVariables = resourceHandleVariables;
-  auto savedNodeRegisters = nodeRegisters;
+  auto savedNodeRegisters = std::exchange(nodeRegisters, {});
   u32 savedStructMethodTypeHash = currentStructMethodTypeHash;
   u16 savedStructMethodSelfReg = currentStructMethodSelfReg;
   bool savedStructMethodIsConst = currentStructMethodIsConst;
@@ -2537,12 +2533,12 @@ inline u16 IRLowering::InlineResolvedFunction(
   inlineReturnCounter = savedReturnCounter;
   inlineReturnFlagReads = savedReturnFlagReads;
   inlineModuleIndex = savedModuleIndex;
-  variableRegisters = savedVariableRegisters;
-  variableStructTypes = savedVariableStructTypes;
-  constVariables = savedConstVariables;
-  initializedVariables = savedInitializedVariables;
-  resourceHandleVariables = savedResourceHandleVariables;
-  nodeRegisters = savedNodeRegisters;
+  variableRegisters = std::move(savedVariableRegisters);
+  variableStructTypes = std::move(savedVariableStructTypes);
+  constVariables = std::move(savedConstVariables);
+  initializedVariables = std::move(savedInitializedVariables);
+  resourceHandleVariables = std::move(savedResourceHandleVariables);
+  nodeRegisters = std::move(savedNodeRegisters);
   currentStructMethodTypeHash = savedStructMethodTypeHash;
   currentStructMethodSelfReg = savedStructMethodSelfReg;
   currentStructMethodIsConst = savedStructMethodIsConst;
