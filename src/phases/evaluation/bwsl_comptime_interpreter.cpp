@@ -25,6 +25,7 @@ struct ArrayBinding {
 };
 
 struct RuntimeScope;
+struct EvalLoopScope;
 
 struct ComptimeState {
     CompilationContext* context;
@@ -49,6 +50,7 @@ struct ComptimeState {
     u32 functionDepth;
     u32 firstFunctionBinding;
     RuntimeScope* runtimeScope;
+    EvalLoopScope* evalLoop;
     bool hasReturn;
     LiteralValue returnValue;
 };
@@ -166,6 +168,33 @@ struct RuntimeScope {
         return false;
     }
 };
+
+// A compile-time exit stops the current iteration, including any enclosing
+// blocks. Only its own loop consumes it. A called function cannot exit a
+// caller's loop, even when both are being evaluated at compile time.
+struct EvalLoopScope {
+    enum class Exit { None, Break, Skip };
+    ComptimeState* state;
+    EvalLoopScope* parent;
+    u32 functionDepth;
+    Exit exit = Exit::None;
+
+    explicit EvalLoopScope(ComptimeState* state)
+        : state(state), parent(state->evalLoop), functionDepth(state->functionDepth) {
+        state->evalLoop = this;
+    }
+    ~EvalLoopScope() { state->evalLoop = parent; }
+
+    bool FinishIteration() {
+        const bool done = state->hasReturn || exit == Exit::Break;
+        exit = Exit::None;
+        return done;
+    }
+};
+
+static bool HasExit(const ComptimeState* state) {
+    return state->hasReturn || (state->evalLoop && state->evalLoop->exit != EvalLoopScope::Exit::None);
+}
 
 static bool LookupBindingIndex(const ComptimeState* state, u32 nameHash, u32* outIndex) {
     for (u32 i = state->bindings.count; i > state->firstFunctionBinding; --i) {
@@ -292,20 +321,6 @@ static bool LiteralToBool(const LiteralValue& value, bool* outBool) {
         case LiteralValue::UINT: *outBool = value.uintValue != 0; return true;
         case LiteralValue::FLOAT: *outBool = value.floatValue != 0.0f; return true;
         default: return false;
-    }
-}
-
-static bool LiteralToInt(const LiteralValue& value, s32* outInt) {
-    switch (value.type) {
-        case LiteralValue::INT:
-            *outInt = static_cast<s32>(value.intValue);
-            return true;
-        case LiteralValue::UINT:
-            if (value.uintValue > static_cast<unsigned int>(INT_MAX)) return false;
-            *outInt = static_cast<s32>(value.uintValue);
-            return true;
-        default:
-            return false;
     }
 }
 
@@ -1173,17 +1188,16 @@ static bool ExecuteAssignmentIfComptime(ComptimeState* state, NodeRef stmt) {
 }
 
 static bool ExecuteBlockAsEval(ComptimeState* state, NodeRef blockRef, BlockData& outBlock) {
-    const BlockData& block = state->ast->GetBlock(blockRef);
-    PushScope(state);
-    for (u32 i = 0; i < block.statements.count && !state->hadError && !state->hasReturn; i++) {
-        ExecuteStatement(state, block.statements[i], outBlock, true);
+    const auto statements = state->ast->GetBlock(blockRef).statements;
+    BindingScope scope(state);
+    for (u32 i = 0; i < statements.count && !HasExit(state); ++i) {
+        if (!ExecuteStatement(state, statements[i], outBlock, true)) return false;
     }
-    PopScope(state);
     return !state->hadError;
 }
 
 static bool ExecuteEvalIf(ComptimeState* state, NodeRef stmt, BlockData& outBlock, bool evalContext) {
-    const BlockData& ifData = state->ast->GetBlock(stmt);
+    const auto ifData = state->ast->GetBlock(stmt);
     if (ifData.statements.count == 0) return true;
 
     LiteralValue condValue;
@@ -1270,6 +1284,7 @@ static bool ExecuteEvalForCollection(ComptimeState* state, NodeRef stmt, BlockDa
     }
 
     const u32 line = ast.GetLine(iterator), col = ast.GetColumn(iterator);
+    EvalLoopScope control(state);
     for (u32 i = 0; i < array.length; ++i) {
         if (++state->budget.loopIterations > state->budget.maxLoopIterations) {
             Report(state, stmt, "Eval collection loop exceeded iteration limit");
@@ -1294,7 +1309,7 @@ static bool ExecuteEvalForCollection(ComptimeState* state, NodeRef stmt, BlockDa
             ast.GetBlock(block).statements = emitted.statements;
             AppendStatement(state, outBlock, block);
         }
-        if (state->hasReturn) return true;
+        if (control.FinishIteration()) return true;
     }
     return !state->hadError;
 }
@@ -1349,6 +1364,7 @@ static bool ExecuteEvalForRange(ComptimeState* state, NodeRef stmt, BlockData& o
         return loop.inclusive ? value >= end : value > end;
     };
 
+    EvalLoopScope control(state);
     for (s64 i = start; shouldContinue(i); i += step) {
         if (++state->budget.loopIterations > state->budget.maxLoopIterations) {
             Report(state, stmt, "Eval for exceeded iteration limit");
@@ -1362,81 +1378,62 @@ static bool ExecuteEvalForRange(ComptimeState* state, NodeRef stmt, BlockData& o
             value.type = LiteralValue::INT;
             value.intValue = static_cast<s32>(i);
         }
-        PushScope(state);
+        BindingScope iteration(state);
         AddBinding(state, name.nameHash, TYPE_INFO(type, 1, false), value);
-        ExecuteStatement(state, loop.body, outBlock, true);
-        PopScope(state);
-        if (state->hadError) return false;
-        if (state->hasReturn) return true;
+        if (!ExecuteStatement(state, loop.body, outBlock, true)) return false;
+        if (control.FinishIteration()) return true;
     }
     return true;
 }
 
 static bool ExecuteEvalLoop(ComptimeState* state, NodeRef stmt, BlockData& outBlock) {
-    const LoopData& loop = state->ast->GetLoop(stmt);
+    const auto loop = state->ast->GetLoop(stmt);
+    u32 count = INVALID_U32;
+    if (loop.count.IsValid()) {
+        LiteralValue value;
+        if (!EvalExpression(state, loop.count, &value) ||
+            (value.type != LiteralValue::INT && value.type != LiteralValue::UINT)) {
+            Report(state, loop.count, "Eval loop count must resolve to an integer");
+            return false;
+        }
+        if (value.type == LiteralValue::INT && value.intValue < 0) {
+            Report(state, loop.count, "Eval loop count must not be negative");
+            return false;
+        }
+        count = value.type == LiteralValue::UINT ? value.uintValue : u32(value.intValue);
+    } else if (loop.untilCondition.IsNull()) {
+        Report(state, stmt, "Infinite eval loops require an until condition");
+        return false;
+    }
 
-    auto checkUntil = [&](bool* outDone) -> bool {
-        *outDone = false;
-        if (loop.untilCondition.IsNull()) return true;
+    EvalLoopScope control(state);
+    for (u32 i = 0; i < count; ++i) {
+        if (++state->budget.loopIterations > state->budget.maxLoopIterations) {
+            Report(state, stmt, "Eval loop exceeded iteration limit");
+            return false;
+        }
+        if (!ExecuteStatement(state, loop.body, outBlock, true)) return false;
+        if (control.FinishIteration()) return true;
+        // A skip, like the end of the body, reaches the post-condition.
+        if (loop.untilCondition.IsNull()) continue;
         LiteralValue untilValue;
         if (!EvalExpression(state, loop.untilCondition, &untilValue)) {
             Report(state, loop.untilCondition, "Eval loop until condition must be a compile-time value");
             return false;
         }
-        if (!LiteralToBool(untilValue, outDone)) {
+        bool done;
+        if (!LiteralToBool(untilValue, &done)) {
             Report(state, loop.untilCondition, "Eval loop until condition must resolve to bool, int, uint, or float");
             return false;
         }
-        return true;
-    };
-
-    if (!loop.count.IsNull()) {
-        LiteralValue countValue;
-        s32 count = 0;
-        if (!EvalExpression(state, loop.count, &countValue) || !LiteralToInt(countValue, &count)) {
-            Report(state, loop.count, "Eval loop count must resolve to an integer");
-            return false;
-        }
-        if (count < 0) {
-            Report(state, loop.count, "Eval loop count must not be negative");
-            return false;
-        }
-        for (s32 i = 0; i < count; i++) {
-            if (++state->budget.loopIterations > state->budget.maxLoopIterations) {
-                Report(state, stmt, "Eval loop exceeded iteration limit");
-                return false;
-            }
-            ExecuteStatement(state, loop.body, outBlock, true);
-            if (state->hadError) return false;
-            if (state->hasReturn) return true;
-            bool done = false;
-            if (!checkUntil(&done)) return false;
-            if (done) break;
-        }
-        return true;
-    }
-
-    if (loop.untilCondition.IsNull()) {
-        Report(state, stmt, "Infinite eval loops require an until condition");
-        return false;
-    }
-    while (true) {
-        if (++state->budget.loopIterations > state->budget.maxLoopIterations) {
-            Report(state, stmt, "Eval loop exceeded iteration limit");
-            return false;
-        }
-        ExecuteStatement(state, loop.body, outBlock, true);
-        if (state->hadError) return false;
-        if (state->hasReturn) return true;
-        bool done = false;
-        if (!checkUntil(&done)) return false;
         if (done) return true;
     }
+    return true;
 }
 
 static bool ExecuteEvalWhile(ComptimeState* state, NodeRef stmt, BlockData& outBlock) {
-    const ForCStyleData& loop = state->ast->GetForCStyle(stmt);
-
+    const auto loop = state->ast->GetForCStyle(stmt);
+    EvalLoopScope control(state);
     while (true) {
         LiteralValue conditionValue;
         if (!EvalExpression(state, loop.condition, &conditionValue)) {
@@ -1455,18 +1452,30 @@ static bool ExecuteEvalWhile(ComptimeState* state, NodeRef stmt, BlockData& outB
             Report(state, stmt, "Eval while exceeded iteration limit");
             return false;
         }
-        ExecuteStatement(state, loop.body, outBlock, true);
-        if (state->hadError) return false;
-        if (state->hasReturn) return true;
+        if (!ExecuteStatement(state, loop.body, outBlock, true)) return false;
+        if (control.FinishIteration()) return true;
     }
 }
 
 static bool ExecuteStatement(ComptimeState* state, NodeRef stmt, BlockData& outBlock, bool evalContext) {
     if (stmt.IsNull()) return true;
-    if (state->hasReturn) return true;
+    if (HasExit(state)) return true;
     if (!CheckExecutedBudget(state, stmt)) return false;
 
     switch (stmt.Type()) {
+        case ASTNodeType::BREAK_STATEMENT:
+        case ASTNodeType::SKIP_STATEMENT:
+            if (evalContext && state->evalLoop && state->evalLoop->functionDepth == state->functionDepth) {
+                state->evalLoop->exit = stmt.Type() == ASTNodeType::BREAK_STATEMENT
+                    ? EvalLoopScope::Exit::Break : EvalLoopScope::Exit::Skip;
+                return true;
+            }
+            if (state->functionDepth) {
+                Report(state, stmt, stmt.Type() == ASTNodeType::BREAK_STATEMENT
+                    ? "break outside a loop in an eval function" : "skip outside a loop in an eval function");
+                return false;
+            }
+            break;
         case ASTNodeType::EVAL_BLOCK:
             return ExecuteBlockAsEval(state, stmt, outBlock);
         case ASTNodeType::EVAL_IF:
