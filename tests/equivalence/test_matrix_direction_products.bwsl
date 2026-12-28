@@ -1,0 +1,30 @@
+pipeline MatrixDirectionProducts {
+    resources { output: buffer<int> }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            float n = float(input.global_id.x) + 1.0;
+            // Deliberately asymmetric. A short direction uses the upper-left
+            // square, even with nonzero entries in the other rows and columns.
+            mat4 m = mat4(float4(n, 2.0, 9.0, 7.0),
+                          float4(3.0, 4.0, 9.0, 7.0),
+                          float4(5.0, 6.0, 9.0, 7.0),
+                          float4(8.0, 8.0, 8.0, 8.0));
+            float2 v = float2(3.0, 5.0);
+            float2 a = m * v;
+            float2 b = v * m;
+            resources.output[0] = int(a.x);
+            resources.output[1] = int(a.y);
+            resources.output[2] = int(b.x);
+            resources.output[3] = int(b.y);
+
+            float3 w = float3(v, 2.0);
+            float3 c = m * w;
+            float3 d = w * m;
+            resources.output[4] = int(c.z);
+            resources.output[5] = int(d.z);
+            resources.output[6] = int((mat3(m) * v).x);
+            resources.output[7] = int((v * mat3(m)).x);
+        }
+    }
+}

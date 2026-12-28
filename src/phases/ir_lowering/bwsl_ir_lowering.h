@@ -940,6 +940,7 @@ struct IRLowering {
   u16 LowerLiteral(NodeRef ref);
 
   u16 LowerBinaryOp(NodeRef ref);
+  u16 LowerMatrixBinaryOp(NodeRef ref, u16 dest, u16 left, u16 right);
 
   u16 LowerArrayAccess(NodeRef ref);
   u16 EmitIndexedLoad(u16 baseReg, u16 indexReg, NodeRef indexExpr);
@@ -1062,6 +1063,7 @@ struct IRLowering {
   u16 TryFoldScalarArithmetic(OpCode op, u16 left, u16 right);
   void RecordConstantVector(u16 reg);
   u16 SplatScalar(u16 scalar, CoreType vectorType);
+  void ResizeFloatVector(u16 dest, u16 value, CoreType vectorType);
   bool GetConstantVectorComponents(u16 reg, u16 components[4], u32 *width);
   u16 TryFoldVectorArithmetic(OpCode op, u16 left, u16 right);
 

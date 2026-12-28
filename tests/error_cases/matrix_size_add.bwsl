@@ -1,0 +1,7 @@
+pipeline InvalidOperands {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            mat3 m = mat3(1.0) + mat2(1.0);
+        }
+    }
+}

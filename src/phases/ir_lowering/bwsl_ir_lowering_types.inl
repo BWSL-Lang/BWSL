@@ -466,7 +466,7 @@ inline void IRLowering::AppendEnumPayloadLayout(CoreType type, u32 typeHash,
   u32 componentCount = ScalarComponentCount(type);
   // A matrix takes one float slot per element, column by column.
   if (mask(type) & TypeMasks::MATRIX_TYPES) {
-    u32 columns = type == CoreType::MAT4 ? 4 : type == CoreType::MAT3 ? 3 : 2;
+    u32 columns = CoreTypeMatrixDimension(type);
     scalarType = CoreType::FLOAT;
     componentCount = columns * columns;
   }
@@ -585,7 +585,7 @@ inline void IRLowering::FieldLayout(CoreType type, u32 typeHash, bool std140,
   }
   if (mask(type) & TypeMasks::MATRIX_TYPES) {
     // Columns are vectors: a mat2 column is 8-byte aligned in std430.
-    u32 columns = type == CoreType::MAT4 ? 4 : type == CoreType::MAT3 ? 3 : 2;
+    u32 columns = CoreTypeMatrixDimension(type);
     u32 stride = std140 || columns > 2 ? 16 : 8;
     *size = columns * stride;
     *align = stride;
@@ -678,7 +678,7 @@ inline bool IRLowering::FlattenEnumPayload(
     return true;
   }
   if (mask(type) & TypeMasks::MATRIX_TYPES) {
-    u32 columns = type == CoreType::MAT4 ? 4 : type == CoreType::MAT3 ? 3 : 2;
+    u32 columns = CoreTypeMatrixDimension(type);
     CoreType columnType = GetVectorType(CoreType::FLOAT, columns);
     for (u32 c = 0; c < columns; c++) {
       u16 column = AllocateRegister();
@@ -738,7 +738,7 @@ inline u16 IRLowering::ReadEnumPayloadValue(u16 receiver, u32 *slot, CoreType ty
     return value;
   }
   if (mask(type) & TypeMasks::MATRIX_TYPES) {
-    u32 columns = type == CoreType::MAT4 ? 4 : type == CoreType::MAT3 ? 3 : 2;
+    u32 columns = CoreTypeMatrixDimension(type);
     u16 parts[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
     for (u32 c = 0; c < columns; c++)
       parts[c] = ReadEnumPayloadValue(receiver, slot, GetVectorType(CoreType::FLOAT, columns), 0);
@@ -1079,9 +1079,7 @@ inline bool TryFoldArrayIndex(AST* ast, NodeRef ref, s64* value, bool* isUnsigne
 inline bool IRLowering::CheckConstComponentIndex(u16 indexReg, NodeRef indexExpr,
                                                  CoreType containerType) {
   bool matrix = (mask(containerType) & TypeMasks::MATRIX_TYPES) != 0;
-  u32 length = containerType == CoreType::MAT4 ? 4 :
-               containerType == CoreType::MAT3 ? 3 :
-               containerType == CoreType::MAT2 ? 2 : GetVectorDimension(containerType);
+  u32 length = matrix ? CoreTypeMatrixDimension(containerType) : GetVectorDimension(containerType);
   if (length < 2) return true;
   s64 index;
   if (!TryGetConstIndex(indexReg, indexExpr, &index)) return true;
@@ -1405,10 +1403,13 @@ inline std::string IRLowering::SourceTypeName(CoreType type) {
 // A store converts between scalar kinds (ConvertRegisterToType) but never
 // changes a vector's width or component type, splats a scalar or collapses a
 // vector: each takes an explicit swizzle or constructor. Reports the mismatch
-// at `node` and returns false; matrices and aggregates are checked elsewhere.
+// at `node` and returns false. Matrices require identical dimensions.
 inline bool IRLowering::CheckStoreShape(NodeRef node, u16 valueReg,
                                         CoreType targetType,
                                         u32 targetStructHash) {
+  // An expression which already failed has no source type. Treating the
+  // unused operand as a bool would report a second, misleading conversion.
+  if (valueReg == IR::UnusedOperand && hadError) return false;
   if (IsArrayValue(valueReg)) {
     ReportErrorAt(node, "Error: cannot assign a whole array to a non-array value\n");
     return false;
@@ -1447,6 +1448,16 @@ inline bool IRLowering::CheckStoreShape(NodeRef node, u16 valueReg,
                            SourceTypeName(sourceType) + " to " +
                            SourceTypeName(targetType) +
                            "; matrix sizes must match\n";
+    ReportErrorAt(node, message.c_str());
+    return false;
+  }
+  if ((mask(sourceType) & TypeMasks::MATRIX_TYPES) &&
+      (mask(targetType) & (TypeMasks::SCALAR_TYPES | TypeMasks::VECTOR_TYPES |
+                           TypeMasks::BOOL_VECTORS))) {
+    std::string message = "Error: cannot implicitly convert " +
+                           SourceTypeName(sourceType) + " to " +
+                           SourceTypeName(targetType) +
+                           "; select a column or element of the matrix\n";
     ReportErrorAt(node, message.c_str());
     return false;
   }
