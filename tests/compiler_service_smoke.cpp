@@ -149,7 +149,12 @@ static void CheckSparseVertexInputs(const std::filesystem::path& dir) {
 
 static void CompileVertexDraws(const std::filesystem::path& dir) {
     using namespace BWSL;
-    std::ofstream(dir / "Packed.bwsl") << R"(pipeline Packed {
+    // The parser selects the last pipeline in a document as its root.
+    std::ofstream(dir / "Packed.bwsl") << R"(pipeline Preview {
+        attributes { position: float2 }
+        pass "Thumbnail" { vertex { output.position = float4(1.0); } }
+    }
+    pipeline Packed {
         using Words = uint4
         using Flags = Words
         attributes { position: float3 unused: float2 }
@@ -171,6 +176,7 @@ static void CompileVertexDraws(const std::filesystem::path& dir) {
     render.passes.emplace_back().descriptor.pipelineName = "Packed";
     BWSLCompilerServiceCore service;
     service.Initialize(render, 32 * 1024 * 1024, dir.string());
+    assert(!service.GetOrCompileVariant("Packed", "Thumbnail", 0));
     for (bool unified : {false, true}) for (bool optimized : {false, true}) {
         CompilationConfig config;
         if (unified) config.vertexPulling.mode = VertexInputMode::UnifiedWithOffsets;
@@ -202,7 +208,11 @@ static void CompileVertexDraws(const std::filesystem::path& dir) {
 
 static void CompileComputeDispatches(const std::filesystem::path& dir) {
     using namespace BWSL;
-    std::ofstream(dir / "Work.bwsl") << R"(pipeline Work {
+    // A pass with the same name in an earlier pipeline must not win.
+    std::ofstream(dir / "Work.bwsl") << R"(pipeline Preview {
+        pass "Run" { compute "Main" [1,1,1] {} }
+    }
+    pipeline Work {
         resources { values: buffer<uint> result: buffer<uint> spare: float }
         pass "Run" {
             use resources { result, spare, values }

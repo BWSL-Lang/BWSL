@@ -511,24 +511,24 @@ private:
                                     shaderSet.cachedContext.get());
         
         shaderSet.cachedParser->currentSourceName = shaderSet.bwslPath;
-        shaderSet.cachedParser->ParseDocument();
-        
-        if (shaderSet.cachedParser->hadError) {
+        // ParseDocument selects the active pipeline. Other declarations in the
+        // same file can precede it, including passes of the same name.
+        const NodeRef root = shaderSet.cachedParser->ParseDocument();
+        if (shaderSet.cachedParser->hadError || root.Type() != ASTNodeType::PIPELINE) {
             return false;
         }
 
         shaderSet.cachedParser->DiagnoseShadowing();
 
         std::string variantResolveError;
-        if (!shaderSet.cachedParser->ResolveVariants(shaderSet.cachedContext->root,
-                                                     &variantResolveError)) {
+        if (!shaderSet.cachedParser->ResolveVariants(root, &variantResolveError)) {
             return false;
         }
 
         std::string comptimeError;
         if (!Comptime::RunComptimeInterpreter(shaderSet.cachedContext.get(),
                                               shaderSet.cachedParser.get(),
-                                              shaderSet.cachedContext->root,
+                                              root,
                                               &comptimeError)) {
             return false;
         }
@@ -543,15 +543,15 @@ private:
             }
         }
         if (!namesValid) return false;
-        shaderSet.cachedParser->ResolveShaderStages(shaderSet.cachedContext->root);
+        shaderSet.cachedParser->ResolveShaderStages(root);
         if (shaderSet.cachedParser->hadError) return false;
 
         AST& ast = shaderSet.cachedContext->ast;
-        if (ast.pipelines.count > 0) {
+        {
             std::vector<GLReservedName> glNames;
             std::string glNameError;
             u32 glNamePosition = 0;
-            if (!GLNames::CheckPipelineNames(ast, ast.pipelines[0],
+            if (!GLNames::CheckPipelineNames(ast, ast.GetPipeline(root),
                                              shaderSet.cachedParser->symbolTable, &glNames,
                                              &glNameError, &glNamePosition)) {
                 u32 line = 0, column = 0;
@@ -569,8 +569,7 @@ private:
     NodeRef FindPass(PipelineShaderSet& shaderSet, const std::string& passName) {
         if (!EnsureASTCached(shaderSet)) return NodeRef::Null();
         const AST& ast = shaderSet.cachedContext->ast;
-        if (!ast.pipelines.count) return NodeRef::Null();
-        const auto& passes = ast.pipelines[0].passes;
+        const auto& passes = ast.GetPipeline(shaderSet.cachedContext->root).passes;
         const u32 nameHash = Utils::HashStr(passName.c_str());
         for (u32 i = 0; i < passes.count; ++i) {
             if (ast.GetPass(passes[i]).name.nameHash == nameHash) return passes[i];
@@ -583,7 +582,7 @@ private:
         const NodeRef targetPassRef = FindPass(shaderSet, passName);
         if (targetPassRef.IsNull()) return nullptr;
         AST& ast = shaderSet.cachedContext->ast;
-        const PipelineData& pipeline = ast.pipelines[0];
+        const PipelineData& pipeline = ast.GetPipeline(shaderSet.cachedContext->root);
         const PassData& targetPass = ast.GetPass(targetPassRef);
         if (targetPass.vertexShader.IsNull() && targetPass.fragmentShader.IsNull() &&
             targetPass.computeShader.IsNull()) return nullptr;
@@ -687,7 +686,7 @@ private:
         lowering.currentPassVaryings = passVaryings;
 
         const auto& pass = ast.GetPass(passRef);
-        lowering.currentPipeline = NodeRef(ASTNodeType::PIPELINE, 0);
+        lowering.currentPipeline = shaderSet.cachedContext->root;
         lowering.currentPass = passRef;
         lowering.currentPassData = &pass;
         lowering.LowerGlobalArrayConstants(shaderStage.body, pass);
@@ -768,12 +767,10 @@ private:
                                        passVaryings->varyings[i].name);
             }
         }
-        if (ast.pipelines.count) {
-            const PipelineData& pipeline = ast.pipelines[0];
-            for (u32 i = 0; i < pipeline.attributes.count; i++) {
-                const AttributeDeclData& attribute = ast.GetAttributeDecl(pipeline.attributes[i]);
-                builder.SetAttributeName(attribute.attributeIndex, attribute.name);
-            }
+        const auto& attributes = ast.GetPipeline(lowering.currentPipeline).attributes;
+        for (u32 i = 0; i < attributes.count; ++i) {
+            const auto& attribute = ast.GetAttributeDecl(attributes[i]);
+            builder.SetAttributeName(attribute.attributeIndex, attribute.name);
         }
 
         // Configure vertex pulling mode
