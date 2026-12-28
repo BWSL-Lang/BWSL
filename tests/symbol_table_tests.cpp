@@ -179,9 +179,37 @@ static void TestMixedOperationsAgainstLinearLookup() {
     }
 }
 
+static void TestModuleLocalsShadowMembers() {
+    Fixture fixture;
+    auto& table = fixture.table;
+    const auto name = ArenaString::MakeHashOnly("key");
+    const auto other = ArenaString::MakeHashOnly("only_in_pipeline");
+    assert(SymbolTable::AddSymbol(&table, other, SymbolKind::VARIABLE));
+    table.inModuleScope = true;
+    table.currentModuleIndex = 0;
+    const u32 member = IndexOf(table, SymbolTable::AddSymbol(
+        &table, name, SymbolKind::EVAL_CONSTANT, NamespaceKind::MODULE, 0));
+    assert(member != INVALID_INDEX);
+    auto lookup = [&]() { return IndexOf(table, SymbolTable::LookupAny(&table, name)); };
+    assert(lookup() == member);
+    SymbolTable::EnterScope(&table);
+    const u32 param = IndexOf(table, SymbolTable::AddSymbol(&table, name, SymbolKind::VARIABLE));
+    assert(param != INVALID_INDEX && lookup() == param);
+    assert(!SymbolTable::LookupAny(&table, other));
+    assert(IndexOf(table, SymbolTable::Lookup(&table, name, NamespaceKind::MODULE, 0)) == member);
+    SymbolTable::EnterScope(&table);
+    const u32 local = IndexOf(table, SymbolTable::AddSymbol(&table, name, SymbolKind::VARIABLE));
+    assert(local != INVALID_INDEX && lookup() == local);
+    SymbolTable::ExitScope(&table);
+    assert(lookup() == param);
+    SymbolTable::ExitScope(&table);
+    assert(lookup() == member);
+}
+
 int main() {
     TestCollisionsAndScopeGrowth();
     TestOverloadsAndResources();
+    TestModuleLocalsShadowMembers();
     TestMixedOperationsAgainstLinearLookup();
     std::printf("Symbol table: collisions, growth, scopes, namespaces, overloads, resources, and differential checks PASS (Symbol: %zu bytes)\n", sizeof(Symbol));
 }

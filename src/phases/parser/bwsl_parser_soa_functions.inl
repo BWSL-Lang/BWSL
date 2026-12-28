@@ -872,6 +872,26 @@ void Parser::ValidateFunctionReturns(NodeRef function) {
     }
 }
 
+// A parameter is visible while parsing its body, including before lowering
+// can bind the argument. Otherwise a same-named constant can be folded into
+// a literal, or a valid assignment can be rejected as a write to a constant.
+void Parser::BindFunctionParameters(NodeRef function) {
+    const auto& decl = ast->GetFunction(function);
+    for (u32 i = 0; i < decl.parameters.count; ++i) {
+        if (!decl.parameterPositions[i].namePosition) continue;
+        const auto& [name, typeName] = decl.parameters[i];
+        TypeInfo type = ResolveType(typeName.ToString());
+        const auto& sizes = decl.parameterArraySizes[i];
+        if (sizes.count) {
+            type.arrayDimensions = static_cast<u8>(sizes.count);
+            type.arrayLength = 1;
+            for (u32 j = 0; j < sizes.count; ++j) type.arrayLength *= sizes[j];
+        }
+        Symbol* parameter = SymbolTable::AddSymbol(&symbolTable, name, SymbolKind::VARIABLE);
+        if (parameter) symbolTable.variables[parameter->index].typeInfo = type;
+    }
+}
+
 NodeRef Parser::ParseFunction(bool isEval) {
     TokenRef declToken = current;  // Function name token; a doc block precedes it
 
@@ -1021,6 +1041,8 @@ NodeRef Parser::ParseFunction(bool isEval) {
     // Parse function body
     Consume(TokenType::LEFT_BRACE, "Expected '{' before function body");
 
+    BindFunctionParameters(function);
+
     // Check if this is a shader block function
     if (ast->GetFunction(function).returnType == CoreType::VERTEX_FUNCTION ||
         ast->GetFunction(function).returnType == CoreType::FRAGMENT_FUNCTION ||
@@ -1137,8 +1159,8 @@ NodeRef Parser::ParseFunction(bool isEval) {
                 MarkNodeEndAtPreviousToken(function);
             }
         } else {
-            // Regular function with statements
-            NodeRef body = ParseBlock(false);
+            // The body can shadow a parameter with a local declaration.
+            NodeRef body = ParseBlock();
             ast->GetFunction(function).body = body;
             if (body.IsValid() && ast->GetEndLine(body) != 0) {
                 MarkNodeEndAtPreviousToken(function);

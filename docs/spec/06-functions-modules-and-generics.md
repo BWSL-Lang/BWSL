@@ -35,6 +35,11 @@ argument. Struct copies include nested fields and fixed arrays. Fixed-array
 parameters receive independent array storage, including when the same array
 is passed to two parameters or a function is called repeatedly.
 
+Parameters shadow outer constants inside the function or method body. A
+pattern binding shadows a same-named parameter or constant only in its own
+arm. Inside a module, local names take precedence over unqualified module
+members.
+
 Local pointers retain their reference behavior: writing through an alias
 changes its pointee. Passing an ordinary value that also has a local pointer
 alias still gives the callee an independent value copy. A mutable method's

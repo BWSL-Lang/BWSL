@@ -1,0 +1,24 @@
+module Scopes {
+    const int a = 99;
+    adjust :: (int a) -> int { return a + 2; }
+    local :: (int n) -> int { int a = n; return a + 3; }
+    localConst :: (int n) -> int { const int a = 4; return a + n; }
+    original :: () -> int { return a; }
+}
+
+pipeline ModuleParameterScopes {
+    import Scopes
+    resources { output: buffer<int> }
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int n = int(i);
+            uint base = i * 4u;
+            resources.output[base] = Scopes::adjust(n);
+            resources.output[base + 1u] = Scopes::local(n);
+            resources.output[base + 2u] = Scopes::localConst(n);
+            resources.output[base + 3u] = Scopes::original();
+        }
+    }
+}

@@ -1,0 +1,39 @@
+pipeline ParameterScopes {
+    const int value = 99;
+    constraint Num = float | int;
+    resources { output: buffer<int> }
+
+    adjust :: (value: int) -> int {
+        int copy = value;
+        { int value = 5; copy += value; }
+        value += 2;
+        return copy + value;
+    }
+    sum :: (int[2] value) -> int { return value[0] + value[1]; }
+    bump :: (int^ value) -> void { value^ += 2; }
+    doubled :: (Num value) -> Num { return value + value; }
+    original :: () -> int { return value; }
+
+    struct Offset {
+        int delta;
+        apply :: (int value) -> int { return self.delta + value; }
+    };
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int n = int(i);
+            int[2] numbers = {n, 10};
+            Offset offset = Offset(20);
+            uint base = i * 6u;
+            resources.output[base] = adjust(n);
+            resources.output[base + 1u] = sum(numbers);
+            resources.output[base + 2u] = offset.apply(n);
+            resources.output[base + 3u] = doubled(n + 1);
+            bump(^n);
+            resources.output[base + 4u] = n;
+            resources.output[base + 5u] = original();
+        }
+    }
+}

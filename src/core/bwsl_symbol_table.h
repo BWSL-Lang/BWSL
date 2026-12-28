@@ -1250,22 +1250,24 @@ namespace SymbolTable {
 
     // Generic lookup that checks all imported modules
     inline Symbol* LookupAny(SymbolTableData* table, const ArenaString& name) {
-        NamespaceKind currentNs = table->inModuleScope ?  NamespaceKind::MODULE : NamespaceKind::GLOBAL;
-            u32 currentModule   = table->inModuleScope ? table->currentModuleIndex : INVALID_INDEX;
-
-            Symbol* sym = Lookup(table, name, currentNs, currentModule);
-            if (sym) return sym;
-
-            if (currentNs != NamespaceKind::MODULE) {
-                for (u32 i = 0; i < table->importedModules.count; i++) {
-                    u32 modIdx = table->importedModules[i];
-                    sym = Lookup(table, name, NamespaceKind::MODULE, modIdx);
-                    if (sym) return sym;
-                }
+        if (table->inModuleScope) {
+            // Parameters and block locals live in lexical scopes, even in
+            // a module. Only fall back to a module member after checking
+            // them. Pipeline globals must remain invisible in the module.
+            if (table->currentScope) {
+                Symbol* local = Lookup(table, name, NamespaceKind::GLOBAL);
+                if (local && local->scopeLevel && local->kind == SymbolKind::VARIABLE)
+                    return local;
             }
-
-            return nullptr;
-
+            return Lookup(table, name, NamespaceKind::MODULE, table->currentModuleIndex);
+        }
+        Symbol* sym = Lookup(table, name, NamespaceKind::GLOBAL);
+        if (sym) return sym;
+        for (u32 i = 0; i < table->importedModules.count; i++) {
+            sym = Lookup(table, name, NamespaceKind::MODULE, table->importedModules[i]);
+            if (sym) return sym;
+        }
+        return nullptr;
     }
 
     inline Symbol* LookupFunctionOverloadInNamespace(SymbolTableData* table, const ArenaString& name,

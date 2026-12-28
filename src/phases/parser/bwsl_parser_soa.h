@@ -405,6 +405,7 @@ private:
     void ParseFunctionsBlockBody(NodeRef block);
     // pointerError, when set, rejects `Type^` parameters with that message.
     void ParseFunctionParameters(NodeRef function, const char* pointerError = nullptr);
+    void BindFunctionParameters(NodeRef function);
     void RejectPointerReturnType();
     void ReportRecoveredError(TokenRef token, const char* message);
     NodeRef ParseComputeStage();
