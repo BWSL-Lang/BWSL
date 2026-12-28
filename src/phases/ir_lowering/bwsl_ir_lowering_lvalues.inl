@@ -620,6 +620,14 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
     program.registerStorageInfo[dest] = storageInfo;
     return dest;
   };
+  // A method receiver can itself be a storage buffer element. Keep its
+  // address for both explicit self.field and unqualified field writes.
+  if (expr.Type() == ASTNodeType::IDENTIFIER) {
+    LocalPlace local;
+    if (!ResolveLocalPlace(expr, emit, &local) || !local.inStorage) return false;
+    *out = {local.reg, local.type, local.structHash, local.arrayLength};
+    return true;
+  }
   if (expr.Type() == ASTNodeType::ARRAY_ACCESS) {
     const ArrayAccessData &access = ast->GetArrayAccess(expr);
     if (const ResourceData *buffer = StorageBufferOf(this, access.array)) {
@@ -648,15 +656,35 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
                   base.type == CoreType::MAT3 ? CoreType::FLOAT3 : CoreType::FLOAT2;
     } else if (GetVectorDimension(base.type) > 1) {
       out->type = GetScalarComponentType(base.type);
+      out->swizzled = false;
     } else {
+      if (emit && (mask(base.type) & TypeMasks::SCALAR_TYPES))
+        ReportErrorAt(expr, "Error: cannot index a scalar value\n");
       return false;
     }
     if (!emit) return true;
     u16 index = LowerIndexExpression(access.index);
     if (base.arrayLength != 0) {
-      CheckConstIndexInBounds(index, access.index, base.arrayLength);
+      if (!CheckConstIndexInBounds(index, access.index, base.arrayLength)) return false;
     } else {
-      CheckConstComponentIndex(index, access.index, base.type);
+      if (!CheckConstComponentIndex(index, access.index, base.type)) return false;
+    }
+    if (base.swizzled) {
+      // v.wxy[i] indexes the lane map (3, 0, 1), then the original
+      // vector. A dynamic index must not force a whole-vector store.
+      s64 lane;
+      if (TryGetConstIndex(index, access.index, &lane)) {
+        index = EmitConstantUint(base.lanes[lane]);
+      } else {
+        const u32 width = GetVectorDimension(base.type);
+        u16 parts[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+        for (u32 i = 0; i < width; ++i) parts[i] = EmitConstantUint(base.lanes[i]);
+        u16 map = AllocateRegister();
+        SetRegisterType(map, GetVectorType(CoreType::UINT, width));
+        builder.EmitInstruction(OP_VEC_CONSTRUCT, map, parts[0], parts[1], parts[2], parts[3]);
+        program.metadata[builder.currentInstruction - 1] = width;
+        index = EmitIndexedLoad(map, index, access.index);
+      }
     }
     out->reg = pointer(*out, 0);
     if (out->reg == 0xFFFF) return false;
@@ -666,15 +694,17 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
   if (expr.Type() != ASTNodeType::MEMBER_ACCESS) return false;
   const MemberAccessData &access = ast->GetMemberAccess(expr);
   StoragePlace base;
-  if (access.isModuleQualified || !ResolveStoragePlace(access.object, false, &base) ||
+  if (access.isModuleQualified || !ResolveStoragePlace(access.object, emit, &base) ||
       base.arrayLength != 0) {
     return false;
   }
   if (base.type == CoreType::CUSTOM) {
     u32 field = 0;
     CoreType fieldType = CoreType::INVALID;
-    if (!FindStructField(base.structHash, access.member.nameHash, &field, &fieldType, nullptr))
+    if (!FindStructField(base.structHash, access.member.nameHash, &field, &fieldType, nullptr)) {
+      if (emit) ReportInvalidMember(this, expr, base.type);
       return false;
+    }
     auto structIt = structTypeMap.find(base.structHash);
     u32 member = program.structTypes[structIt->second].fieldOffset + field;
     *out = {};
@@ -683,34 +713,48 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
                           ? program.structFieldTypeHashes[member] : 0;
     out->arrayLength = program.structFieldArraySizes ? program.structFieldArraySizes[member] : 0;
     if (!emit) return true;
-    ResolveStoragePlace(access.object, true, &base);
     out->reg = pointer(*out, 0);
     if (out->reg == 0xFFFF) return false;
     builder.EmitInstruction(OP_STORAGE_FIELD, out->reg, base.reg, static_cast<u16>(field));
     program.metadata[builder.currentInstruction - 1] = base.structHash;
     return true;
   }
-  // One vector component; a longer swizzle is not one place.
+  // Keep the address of the underlying vector while composing swizzles.
   u8 indices[4] = {};
   u32 length = 0;
-  if (!DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength, indices, &length) ||
-      length != 1) return false;
+  if (!DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength, indices, &length)) {
+    if (emit) ReportInvalidMember(this, expr, base.type);
+    return false;
+  }
+  if (emit && !CheckSwizzleInRange(this, expr, base.type, indices, length)) return false;
   if (mask(base.type) & TypeMasks::SCALAR_TYPES) {
-    if (indices[0] != 0) return false;
-    if (emit) return ResolveStoragePlace(access.object, true, out);
+    if (length != 1 || indices[0] != 0) return false;
     *out = base;
     return true;
   }
-  if (!(mask(base.type) & (TypeMasks::ALL_VECTORS | TypeMasks::BOOL_VECTORS)) ||
-      indices[0] >= GetVectorDimension(base.type)) return false;
+  if (!(mask(base.type) & (TypeMasks::ALL_VECTORS | TypeMasks::BOOL_VECTORS))) return false;
   *out = {};
-  out->type = GetScalarComponentType(base.type);
+  out->type = GetVectorType(GetScalarComponentType(base.type), length);
+  if (length > 1) {
+    out->reg = base.reg;
+    out->swizzled = true;
+    u32 used = 0;
+    for (u32 i = 0; i < length; ++i) {
+      const u8 lane = base.lanes[indices[i]];
+      if (used & (1u << lane)) {
+        if (emit) ReportErrorAt(expr, "Error: swizzle assignment target has duplicate components\n");
+        return false;
+      }
+      out->lanes[i] = lane;
+      used |= 1u << lane;
+    }
+    return true;
+  }
   if (!emit) return true;
-  ResolveStoragePlace(access.object, true, &base);
   out->reg = pointer(*out, 0);
   if (out->reg == 0xFFFF) return false;
   builder.EmitInstruction(OP_STORAGE_INDEX, out->reg, base.reg,
-                          EmitConstantUint(indices[0]));
+                          EmitConstantUint(base.lanes[indices[0]]));
   return true;
 }
 
@@ -724,73 +768,64 @@ inline bool IRLowering::TryStoreStoragePlace(NodeRef target, u16 valueReg) {
     root = root.Type() == ASTNodeType::MEMBER_ACCESS ? ast->GetMemberAccess(root).object
                                                      : ast->GetArrayAccess(root).array;
   }
-  if (root.Type() != ASTNodeType::IDENTIFIER ||
-      ast->GetIdentifier(root).identifierKind != SpecialIdentifier::RESOURCES) {
-    return false;
-  }
-  if (!StorageBufferOf(this, resource)) {
-    std::string name = resource.Type() == ASTNodeType::MEMBER_ACCESS
-                           ? ast->GetMemberAccess(resource).member.ToString() : std::string();
-    ReportErrorAt(target, ("Error: resources." + name +
-                           " is read-only; only storage buffer elements can be assigned\n").c_str());
-    return true;
-  }
-  if (element.Type() != ASTNodeType::ARRAY_ACCESS) {
-    ReportErrorAt(resource, "Error: index the storage buffer before assigning an element\n");
-    return true;
-  }
-  // `resources.buffer[i] = value` stores the element directly.
-  if (target.packed == element.packed) return false;
-  StoragePlace place;
-  if (ResolveStoragePlace(target, false, &place)) {
-    if (place.arrayLength != 0) {
-      ReportErrorAt(target, "Error: assign a storage buffer's array field one element at a time\n");
+  if (root.Type() != ASTNodeType::IDENTIFIER) return false;
+  if (ast->GetIdentifier(root).identifierKind == SpecialIdentifier::RESOURCES) {
+    if (!StorageBufferOf(this, resource)) {
+      std::string name = resource.Type() == ASTNodeType::MEMBER_ACCESS
+                             ? ast->GetMemberAccess(resource).member.ToString() : std::string();
+      ReportErrorAt(target, ("Error: resources." + name +
+                             " is read-only; only storage buffer elements can be assigned\n").c_str());
       return true;
     }
-    if (!CheckStoreShape(target, valueReg, place.type, place.structHash)) return true;
+    if (element.Type() != ASTNodeType::ARRAY_ACCESS) {
+      ReportErrorAt(resource, "Error: index the storage buffer before assigning an element\n");
+      return true;
+    }
+    // A whole buffer element has a direct store instruction.
+    if (target.packed == element.packed) return false;
+  } else {
+    LocalPlace receiver;
+    if (!currentStructMethodTypeHash || !ResolveLocalPlace(root, false, &receiver) ||
+        !receiver.inStorage) return false;
+    if (currentStructMethodIsConst) {
+      ReportErrorAt(target, "Error: cannot assign to receiver field inside const method\n");
+      return true;
+    }
+  }
+
+  StoragePlace place;
+  const auto before = diagnostics.size();
+  if (!ResolveStoragePlace(target, true, &place)) {
+    if (before == diagnostics.size())
+      ReportErrorAt(target, "Error: invalid assignment within a storage buffer element\n");
+    return true;
+  }
+  if (place.arrayLength != 0) {
+    ReportErrorAt(target, "Error: assign a storage buffer's array field one element at a time\n");
+    return true;
+  }
+  if (!CheckStoreShape(target, valueReg, place.type, place.structHash)) return true;
+  if (!place.swizzled) {
     if (place.type != CoreType::CUSTOM && place.type != CoreType::ENUM)
       valueReg = ConvertRegisterToType(valueReg, place.type);
-    ResolveStoragePlace(target, true, &place);
     builder.EmitInstruction(OP_LOCAL_STORE, 0, place.reg, valueReg);
     return true;
   }
-  // A swizzle stores each component through its own pointer.
-  if (target.Type() == ASTNodeType::MEMBER_ACCESS) {
-    const MemberAccessData &access = ast->GetMemberAccess(target);
-    StoragePlace vector;
-    u8 indices[4] = {};
-    u32 length = 0;
-    if (ResolveStoragePlace(access.object, false, &vector) && vector.arrayLength == 0) {
-      if (!DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength, indices, &length)) {
-        ReportInvalidMember(this, target, vector.type);
-        return true;
-      }
-      if (!CheckSwizzleInRange(this, target, vector.type, indices, length)) return true;
-      for (u32 i = 0; i < length; ++i) {
-        for (u32 j = 0; j < i; ++j) {
-          if (indices[i] == indices[j]) {
-            ReportError("Error: swizzle assignment target has duplicate components\n");
-            return true;
-          }
-        }
-      }
-      CoreType component = GetScalarComponentType(vector.type);
-      if (!CheckStoreShape(target, valueReg, GetVectorType(component, length))) return true;
-      ResolveStoragePlace(access.object, true, &vector);
-      for (u32 i = 0; i < length; ++i) {
-        u16 value = AllocateRegister();
-        SetRegisterType(value, component);
-        builder.EmitInstruction(OP_VEC_EXTRACT, value, valueReg, static_cast<u16>(i));
-        u16 element = AllocateRegister();
-        SetRegisterType(element, component);
-        program.registerStorageInfo[element] = 0;
-        builder.EmitInstruction(OP_STORAGE_INDEX, element, vector.reg, EmitConstantUint(indices[i]));
-        builder.EmitInstruction(OP_LOCAL_STORE, 0, element, value);
-      }
-      return true;
-    }
+
+  // Write only the selected components. Other invocations may have
+  // independently updated the remaining components in the meantime.
+  CoreType component = GetScalarComponentType(place.type);
+  for (u32 i = 0; i < GetVectorDimension(place.type); ++i) {
+    u16 value = AllocateRegister();
+    SetRegisterType(value, component);
+    builder.EmitInstruction(OP_VEC_EXTRACT, value, valueReg, static_cast<u16>(i));
+    u16 dest = AllocateRegister();
+    SetRegisterType(dest, component);
+    program.registerStorageInfo[dest] = 0;
+    builder.EmitInstruction(OP_STORAGE_INDEX, dest, place.reg, EmitConstantUint(place.lanes[i]));
+    builder.EmitInstruction(OP_LOCAL_STORE, 0, dest, value);
   }
-  return false;
+  return true;
 }
 
 inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,

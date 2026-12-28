@@ -749,6 +749,10 @@ struct IRLowering {
     CoreType type = CoreType::INVALID;  // Value type (element type of an array field)
     u32 structHash = 0;       // Struct type when type is CUSTOM
     u32 arrayLength = 0;      // > 0: an array field
+    // Through a multi-component swizzle, reg still points to the original
+    // vector. Map each visible component to its actual component in storage.
+    bool swizzled = false;
+    u8 lanes[4] = {0, 1, 2, 3};
   };
   // Like ResolveLocalPlace, for places rooted in a storage buffer element.
   bool ResolveStoragePlace(NodeRef expr, bool emit, StoragePlace *out);

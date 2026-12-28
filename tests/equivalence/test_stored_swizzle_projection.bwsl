@@ -1,0 +1,28 @@
+pipeline StoredProjection {
+    struct Sample {
+        int4 value;
+        edit :: (uint i) -> void {
+            value.wxyz.yx = int2(13, 17);
+            self.value.zx.y++;
+            value.ywz[i] += 50;
+        }
+    }
+
+    resources { samples: buffer<Sample> output: buffer<int4> }
+
+    pass "P" {
+        use resources { samples, output }
+        compute "M" [3, 1, 1] {
+            uint i = input.global_id.x;
+            int n = int(i);
+            uint base = 2u * i;
+            uint cursor = base;
+            resources.output[base] = int4(1, 2, 3, 4);
+            resources.output[cursor++].wxy.zx = int2(7 + n, 9 + n);
+            resources.output[base].zyx.yx += int2(10, 20);
+            resources.output[base].yxw[i] += 100;
+            resources.samples[i].edit(i);
+            resources.output[cursor] = resources.samples[i].value;
+        }
+    }
+}
