@@ -1,0 +1,20 @@
+pipeline BufferMatrixWrites {
+    resources { data: buffer<mat3> output: buffer<float> }
+    pass "P" {
+        use resources { data, output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            resources.data[i][2] = float3(30.0, 31.0, 32.0);
+            resources.data[i][i][1] += 100.0;
+            resources.data[i][1].zy = resources.data[i][1].yz;
+            mat3 m = resources.data[i];
+            uint j = i * 6u;
+            resources.output[j] = m[0].y;
+            resources.output[j + 1u] = m[1].y;
+            resources.output[j + 2u] = m[1].z;
+            resources.output[j + 3u] = m[2].x;
+            resources.output[j + 4u] = m[2].y;
+            resources.output[j + 5u] = m[2].z;
+        }
+    }
+}

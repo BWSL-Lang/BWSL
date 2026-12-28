@@ -4320,43 +4320,28 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u32 elem_type_id = GetTypeId(elemType);
     u32 structHash = 0;
 
-    // First check for shared memory arrays
-    bool isShared = (storageClass == spv::StorageClassWorkgroup) ||
-                    (ir->registerStorageInfo && base_reg < ir->registerCount &&
-                     (ir->registerStorageInfo[base_reg] &
-                      IR::IRProgram::STORAGE_IS_SHARED));
-
-    if (isShared && ir->sharedTypes) {
-      u32 storageInfo = ir->registerStorageInfo[base_reg];
-      u32 sharedIndex = (storageInfo >> IR::IRProgram::STORAGE_BINDING_SHIFT);
-      if (sharedIndex < ir->sharedVarCount) {
-        CoreType sharedType =
-            static_cast<CoreType>(ir->sharedTypes[sharedIndex]);
-        if (sharedType != CoreType::VOID && sharedType != CoreType::INVALID) {
-          elemType = sharedType;
-          elem_type_id = GetTypeId(elemType);
-        }
+    // The binding describes the array element only at the buffer root.
+    // Pointers to a vector or matrix element can carry the same binding,
+    // but their next index selects a scalar or column. Its type comes from
+    // the destination register above.
+    const u32 storage = ir->registerStorageInfo && base_reg < ir->registerCount
+                            ? ir->registerStorageInfo[base_reg] : 0;
+    const u32 binding = storage >> IR::IRProgram::STORAGE_BINDING_SHIFT;
+    const bool isBufferVar = storageClass != spv::StorageClassWorkgroup &&
+                             binding < 32 && base_id != 0 &&
+                             (storageBufferIds[binding] == base_id || uniformBufferIds[binding] == base_id);
+    if (isBufferVar) {
+      structHash = ir->bufferElementStructTypes[binding];
+      const auto element = static_cast<CoreType>(ir->bufferElementCoreTypes[binding]);
+      if (!structHash && element != CoreType::VOID && element != CoreType::INVALID &&
+          element != CoreType::CUSTOM) {
+        elemType = element;
+        elem_type_id = GetTypeId(element);
       }
-    } else if (ir->registerStorageInfo && base_reg < ir->registerCount) {
-      // Check buffer element types for storage buffers
-      u32 storageInfo = ir->registerStorageInfo[base_reg];
-      if (storageInfo != 0) {
-        u32 binding = (storageInfo >> IR::IRProgram::STORAGE_BINDING_SHIFT);
-        if (binding < 32) {
-          structHash = ir->bufferElementStructTypes[binding];
-          // Also check for primitive element type if no struct type
-          if (structHash == 0) {
-            CoreType discoveredType =
-                static_cast<CoreType>(ir->bufferElementCoreTypes[binding]);
-            if (discoveredType != CoreType::VOID &&
-                discoveredType != CoreType::INVALID &&
-                discoveredType != CoreType::CUSTOM) {
-              elemType = discoveredType;
-              elem_type_id = GetTypeId(elemType);
-            }
-          }
-        }
-      }
+    } else if ((storage & IR::IRProgram::STORAGE_IS_SHARED) && binding < ir->sharedVarCount &&
+               ir->sharedRegisters[binding] == base_reg) {
+      elemType = static_cast<CoreType>(ir->sharedTypes[binding]);
+      elem_type_id = GetTypeId(elemType);
     }
 
     // If not found, look up from destination or base register
@@ -4384,19 +4369,6 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
 
     // Get pointer type for the element
     u32 elem_ptr_type = GetPointerTypeId(elem_type_id, storageClass);
-
-    // Check if base is a storage buffer or uniform buffer variable (needs
-    // extra 0 index for the wrapper struct). Skip this check for shared
-    // memory - shared arrays don't have wrapper structs
-    bool isBufferVar = false;
-    if (!isShared) {
-      for (u32 b = 0; b < 32; b++) {
-        if (storageBufferIds[b] == base_id || uniformBufferIds[b] == base_id) {
-          isBufferVar = true;
-          break;
-        }
-      }
-    }
 
     if (isBufferVar) {
       // Buffer variable - need to access member 0 (the array) first
