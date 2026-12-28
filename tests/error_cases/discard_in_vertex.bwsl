@@ -1,6 +1,4 @@
-// Error case: `discard` in a vertex stage. Currently rejected only when the
-// emitted SPIR-V fails validation; a dedicated front-end diagnostic would be
-// better, but this locks in rejection either way.
+// Reject discard at the vertex statement before SPIR-V emission.
 pipeline DiscardInVertex {
     attributes {
         position: float3

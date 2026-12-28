@@ -194,8 +194,8 @@ updates to enclosing eval variables.
 
 ## Discard
 
-`discard;` is accepted as a statement form. It is intended for fragment-stage
-control flow.
+`discard;` terminates the current fragment invocation. A vertex or compute
+shader cannot discard, including through a call to a helper function.
 
 ## Eval Forms
 

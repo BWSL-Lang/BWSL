@@ -1,0 +1,17 @@
+// The helper inherits the calling shader's stage.
+pipeline DiscardInComputeHelper {
+    resources { result: buffer<uint> }
+
+    filter :: (uint x) -> uint {
+        if (x == 0u) { discard; }
+        return x;
+    }
+
+    pass "P" {
+        use resources { result }
+        compute "C" [1, 1, 1] {
+            uint id = input.global_id.x;
+            resources.result[id] = filter(id);
+        }
+    }
+}
