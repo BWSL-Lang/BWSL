@@ -45,7 +45,8 @@ changes its pointee. Passing an ordinary value that also has a local pointer
 alias still gives the callee an independent value copy.
 
 A struct method selects its receiver before evaluating the arguments. For a
-local variable, nested field or array element, `self` refers to that storage.
+local variable, dereferenced struct pointer, nested field or array element,
+`self` refers to that storage.
 For example, `rows[i++].item.add(delta)` increments `i` once and updates the
 selected item. The other ordinary parameters follow the value-copy rule.
 A `const` receiver allows only `const` methods on itself and its fields.
@@ -78,11 +79,12 @@ The argument must be a pointer to memory local to the calling invocation:
 - `^a[i]`, an element of a local array or of a local struct's array field,
   with a constant or dynamic index
 - a pointer local or pointer parameter holding such an address
+- a field or array element reached through such a pointer, as in `^p^.field`
 
 An argument that points to a resource, a stage input or output, shared
 memory or a pipeline-scope value is an error, as is one that points to a
-temporary: a vector component (`^v.x`), a matrix column (`^m[1]`) or a value
-read through another pointer. A pointer to a whole array is an error.
+temporary, such as a vector component (`^v.x`) or a matrix column (`^m[1]`).
+A pointer to a whole array is an error.
 
 `Type^` and `Type` are distinct parameter types for overloading. A pointer
 argument matches only a pointer parameter with the same pointee type; no

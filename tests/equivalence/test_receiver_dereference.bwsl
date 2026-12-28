@@ -1,0 +1,36 @@
+pipeline ReceiverDereference {
+    struct Counter {
+        int value;
+        add :: (int n) -> void { value += n; }
+        update :: (Counter^ other) -> int {
+            other^.value += 5;
+            self.add(1);
+            return other^.value;
+        }
+        bump :: (int n) -> void {
+            int^ counterValue = ^self.value;
+            counterValue^ += n;
+        }
+    }
+
+    resources { output: buffer<int> }
+
+    adjust :: (Counter^ p) -> void { p^.bump(4); }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            Counter first = Counter(2);
+            Counter second = Counter(7);
+            Counter^ p = ^first;
+            if (i == 1u) { p = ^second; }
+            uint base = i * 4u;
+            resources.output[base] = p^.update(p);
+            adjust(p);
+            resources.output[base + 1u] = first.value;
+            resources.output[base + 2u] = second.value;
+            resources.output[base + 3u] = p^.value;
+        }
+    }
+}

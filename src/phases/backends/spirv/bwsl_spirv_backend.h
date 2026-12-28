@@ -1,6 +1,7 @@
 #pragma once
 #include "core/bwsl_optimizations.h"
 #include "phases/ir_generation/bwsl_ir_gen.h"
+#include "phases/ir_generation/bwsl_local_pointer_plan.h"
 #include "phases/ir_generation/bwsl_ir_analysis.h"
 #include "phases/control_flow/bwsl_cfg.h"
 #include "core/bwsl_ast_common.h" // For BWSL_Arena
@@ -34,8 +35,9 @@ struct SPIRVBuilder {
     alignas(64) u32* localArrayElemPtrTypes;  // Pointer types for local array elements
     // Rebound local pointers carry a runtime producer tag, without requiring
     // VariablePointers support in downstream GLSL/HLSL/Metal compilers.
-    std::vector<std::vector<u32>> localPointerTargets;
+    IR::LocalPointerPlan pointerPlan;
     std::vector<u32> localPointerTagVars;
+    std::vector<u32> localPointerIndexOffsets;
     std::vector<u32> localPointerIndexVars;
     u32 nextId;
     u32 idCapacity;
@@ -439,8 +441,15 @@ struct SPIRVBuilder {
     }
     u32 TranslateArrayStoreSequence(u32 first, u32 end);
     u32 LocalPointerValueType(u16 reg);
+    bool HasPointerState(u16 reg) const {
+        return reg < localPointerTagVars.size() &&
+               (localPointerTagVars[reg] || localPointerIndexOffsets[reg] != localPointerIndexOffsets[reg + 1]);
+    }
+    u32 LocalPointerAddress(u16 reg);
     u32 LocalPointerTag(u16 reg);
-    u32 LocalPointerTarget(u32 producer, u32 index = 0, u32 depth = 0);
+    void PlanLocalPointers();
+    void CaptureLocalPointer(u32 instruction);
+    u32 LocalPointerTarget(u32 path, u16 pointer, u32 selected);
     u32 SelectLocalValue(u32 type, u32 condition, u32 whenTrue, u32 whenFalse);
     spv::Op IRToSpvOp(IR::OpCode op);
     

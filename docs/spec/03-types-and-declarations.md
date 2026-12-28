@@ -147,6 +147,11 @@ int^ p = ^x;
 int y = p^;
 ```
 
+Taking an address selects its target once. For example, `int^ q = ^p^.items[i].value;`
+keeps referring to the selected field even if `p` or `i` changes. Copying `q`
+preserves that same address. Rebinding either pointer leaves the other
+one unchanged.
+
 ## Declaration Notes
 
 The parser accepts a few declaration conveniences that the public docs do not

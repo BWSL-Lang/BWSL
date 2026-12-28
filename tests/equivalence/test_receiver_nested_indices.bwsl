@@ -1,0 +1,35 @@
+pipeline ReceiverIndices {
+    struct Cell {
+        int value;
+        add :: (int n) -> void { value += n; }
+    }
+
+    struct Row {
+        Cell[2] cells;
+        adjust :: (uint column) -> int {
+            self.cells[column].add(5);
+            return self.cells[column].value;
+        }
+    }
+
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            Cell[2] a = {Cell(2), Cell(7)};
+            Cell[2] b = {Cell(4), Cell(9)};
+            Row[2] rows = {Row(a), Row(b)};
+            uint cursor = i;
+            Row^ p = ^rows[cursor];
+            cursor = 1u - cursor;
+            uint base = i * 4u;
+            resources.output[base] = p^.adjust(cursor);
+            p^.cells[cursor].add(1);
+            resources.output[base + 1u] = rows[i].cells[cursor].value;
+            resources.output[base + 2u] = rows[i].cells[i].value;
+            resources.output[base + 3u] = rows[cursor].cells[cursor].value;
+        }
+    }
+}

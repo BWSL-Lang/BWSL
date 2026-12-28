@@ -317,92 +317,6 @@ inline bool ResolveDirectStructArrayFieldAccess(
 
 } // namespace
 
-inline u16 IRLowering::TryLowerLocalFieldAddressOf(NodeRef memberRef) {
-  const MemberAccessData &access = ast->GetMemberAccess(memberRef);
-  u16 baseReg = 0;
-  u32 structTypeHash = 0;
-  bool baseIsPointer = false;
-  if (access.object.Type() == ASTNodeType::IDENTIFIER) {
-    const IdentifierData &obj = ast->GetIdentifier(access.object);
-    if (obj.identifierKind != SpecialIdentifier::NONE) return 0;
-    baseReg = LowerIdentifier(access.object);
-    if (baseReg >= MAX_REGISTERS) return 0;
-    structTypeHash = program.registerStructTypes[baseReg];
-    if (structTypeHash == 0) {
-      if (const auto *binding = FindBinding(obj.name.nameHash)) {
-        structTypeHash = binding->structHash;
-        program.registerStructTypes[baseReg] = structTypeHash;
-      }
-    }
-  } else if (access.object.Type() == ASTNodeType::MEMBER_ACCESS) {
-    baseReg = TryLowerLocalFieldAddressOf(access.object);
-    if (baseReg == 0 || baseReg >= MAX_REGISTERS) return 0;
-    structTypeHash = program.registerStructTypes[baseReg];
-    baseIsPointer = true;
-  } else {
-    return 0;
-  }
-  if (structTypeHash == 0) return 0;
-
-  auto structIt = structTypeMap.find(structTypeHash);
-  if (structIt == structTypeMap.end()) return 0;
-
-  const IRProgram::StructTypeInfo &info = program.structTypes[structIt->second];
-  u32 fieldIndex = 0xFFFFFFFF;
-  CoreType fieldType = CoreType::FLOAT;
-  u32 fieldTypeHash = 0;
-  for (u32 i = 0; i < info.fieldCount; i++) {
-    if (program.structFieldNameHashes[info.fieldOffset + i] ==
-        access.member.nameHash) {
-      fieldIndex = i;
-      fieldType = static_cast<CoreType>(
-          program.structFieldTypes[info.fieldOffset + i]);
-      if (program.structFieldTypeHashes) {
-        fieldTypeHash = program.structFieldTypeHashes[info.fieldOffset + i];
-      }
-      break;
-    }
-  }
-  if (fieldIndex == 0xFFFFFFFF) return 0;
-
-  u16 dest = AllocateRegister();
-  if (dest >= MAX_REGISTERS) return 0;
-
-  // Emit: dest = &base.field
-  // operand1 carries the literal field index (backends read it via
-  // GetOperand(i, 1); SSA skips operand 1 of field-ptr renaming).
-  builder.EmitInstruction(OP_LOCAL_FIELD_PTR, dest, baseReg,
-                          static_cast<u16>(fieldIndex));
-  program.metadata[builder.currentInstruction - 1] = structTypeHash;
-
-  // Pointer value has "no legitimate CoreType" — mark as CUSTOM, same
-  // as scalar pointers. Pointee type + base reg + field flags live
-  // in registerStorageInfo so OP_LOCAL_LOAD / OP_LOCAL_STORE can
-  // recover them.
-  SetRegisterType(dest, CoreType::CUSTOM);
-  u32 storageVal = (static_cast<u32>(baseReg) << 16) |
-                   (static_cast<u32>(fieldType) << 8) |
-                   IR::IRProgram::STORAGE_IS_PTR |
-                   IR::IRProgram::STORAGE_IS_FIELD_PTR;
-  program.registerStorageInfo[dest] = storageVal;
-
-  // Base struct variable's address is effectively taken — SSA must
-  // leave its register alone.
-  if (!baseIsPointer) {
-    program.registerStorageInfo[baseReg] |= IR::IRProgram::STORAGE_IS_ADDRESS_TAKEN;
-  }
-
-  // If the field is itself a struct/enum, propagate its type hash so
-  // chained member access on the dereferenced pointer sees the right
-  // struct info.
-  if ((fieldType == CoreType::CUSTOM || fieldType == CoreType::ENUM) &&
-      fieldTypeHash != 0) {
-    program.registerStructTypes[dest] = fieldTypeHash;
-  }
-
-  return dest;
-}
-
 // ============= In-place struct variables =============
 
 // A register that holds a struct variable's own value: a declared local, a
@@ -482,7 +396,7 @@ inline bool IRLowering::ResolveLocalFieldAt(
 }
 
 inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
-                                          LocalPlace *out, bool includeStructArrayElements) {
+                                          LocalPlace *out, bool forAddress) {
   switch (expr.Type()) {
   case ASTNodeType::IDENTIFIER: {
     const IdentifierData &ident = ast->GetIdentifier(expr);
@@ -513,18 +427,35 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
     self.rootNameHash = Utils::HashStr("self");
     return ResolveLocalField(self, ident.name.nameHash, emit, out);
   }
+  case ASTNodeType::UNARY_OP: {
+    const auto &op = ast->GetUnaryOp(expr);
+    if (!forAddress || op.op != UnaryOpType::DEREFERENCE ||
+        op.operand.Type() != ASTNodeType::IDENTIFIER) return false;
+    const u32 name = ast->GetIdentifier(op.operand).name.nameHash;
+    const auto *binding = FindBinding(name);
+    if (!binding || !IsPointerValue(binding->reg) ||
+        ((program.registerStorageInfo[binding->reg] >> 8) & 0xFF) != static_cast<u32>(CoreType::CUSTOM))
+      return false;
+    *out = {};
+    out->reg = out->rootReg = binding->reg;
+    out->rootNameHash = name;
+    out->type = CoreType::CUSTOM;
+    out->structHash = program.registerStructTypes[out->reg];
+    out->isPointer = true;
+    return true;
+  }
   case ASTNodeType::MEMBER_ACCESS: {
     const MemberAccessData &access = ast->GetMemberAccess(expr);
     if (access.isModuleQualified) return false;
     LocalPlace base;
-    return ResolveLocalPlace(access.object, emit, &base, includeStructArrayElements) &&
+    return ResolveLocalPlace(access.object, emit, &base, forAddress) &&
            ResolveLocalField(base, access.member.nameHash, emit, out);
   }
   case ASTNodeType::ARRAY_ACCESS: {
     const ArrayAccessData &access = ast->GetArrayAccess(expr);
-    // A method receiver needs an address into a local array, even when
+    // A pointer or method needs an address into a local array, even when
     // ordinary reads and writes can use direct array load/store operations.
-    if (includeStructArrayElements) {
+    if (forAddress) {
       NodeRef root = access.array;
       u32 depth = 1;
       while (root.Type() == ASTNodeType::ARRAY_ACCESS) {
@@ -551,7 +482,7 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
       }
     }
     LocalPlace base;
-    if (!ResolveLocalPlace(access.array, emit, &base, includeStructArrayElements) || base.arrayLength == 0)
+    if (!ResolveLocalPlace(access.array, emit, &base, forAddress) || base.arrayLength == 0)
       return false;
     *out = base;
     if (!emit) {
@@ -2065,13 +1996,7 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
         ReportErrorAt(target, "Error: cannot store through a non-pointer value\n");
         return;
       }
-      if (InPointerLoop()) {
-        // Checked when the loop ends, against every target it can hold.
-        pointerEvents.Push(pool, {PointerEvent::STORE, false, ptrReg, 0, 0, target});
-      } else if (auto problem = pointerProblems.find(ptrReg); problem != pointerProblems.end()) {
-        ReportPointerStoreProblem(target, problem->second);
-        return;
-      }
+      if (!CheckPointerWrite(target, ptrReg)) return;
       if (IsPointerValue(valueReg)) {
         ReportErrorAt(target, "Error: cannot store a pointer through another pointer\n");
         return;

@@ -1,0 +1,31 @@
+pipeline ReceiverAddressSnapshot {
+    struct Cell { int value; }
+    struct Row { Cell[2] cells; }
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            Cell[2] a = {Cell(2), Cell(7)};
+            Cell[2] b = {Cell(4), Cell(9)};
+            Row[2] rows = {Row(a), Row(b)};
+            Row local = Row(a);
+            Row^ p = ^local;
+            if (i == 1u) { p = ^rows[i]; }
+            uint cursor = 1u - i;
+            int^ first = ^p^.cells[cursor].value;
+            p = ^rows[0];
+            cursor = i;
+            first^ += 10;
+            int^ second = ^rows[cursor].cells[1].value;
+            second^ += 1;
+
+            uint base = i * 4u;
+            resources.output[base] = local.cells[1].value;
+            resources.output[base + 1u] = rows[0].cells[1].value;
+            resources.output[base + 2u] = rows[1].cells[0].value;
+            resources.output[base + 3u] = rows[1].cells[1].value;
+        }
+    }
+}

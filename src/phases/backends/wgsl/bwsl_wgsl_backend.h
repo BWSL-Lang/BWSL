@@ -5,6 +5,7 @@
 #include "core/bwsl_symbol_table.h"
 #include "phases/control_flow/bwsl_cfg.h"
 #include "phases/ir_generation/bwsl_ir_gen.h"
+#include "phases/ir_generation/bwsl_local_pointer_plan.h"
 #include <cstddef>
 #include <string_view>
 
@@ -26,24 +27,14 @@ enum class Accessor : u8 {
     Whole,
     Field,
     Index,
-    Tracked, // A u32 tag var names the target; see TrackedPointerTable
+    Tracked, // A u32 tag var names the target; see LocalPointerPlan
 };
 
 // Flags of a value that lives in a WGSL variable rather than a let.
 enum VariableFlags : u8 {
     VariableMutable = 1,   // Assigned more than once or through pointers
-    VariableSnapshot = 2,  // Tracked pointer: also keeps its target's index
     VariableWorkgroup = 4, // A var<workgroup> at module scope
     VariableAtomic = 8,    // Workgroup var of atomic<T> (or array of them)
-};
-
-// The possible targets of each tracked pointer, in CSR form. A target is
-// an untracked Reference value; its value id is the tag that selects it.
-struct TrackedPointerTable {
-    u32* values = nullptr;   // Tracked pointer value ids
-    u32* offsets = nullptr;  // count + 1 offsets into targets
-    u32* targets = nullptr;
-    u32 count = 0;
 };
 
 enum ResourceAccess : u8 {
@@ -215,7 +206,7 @@ struct WGSLBuilder {
     TextureTable textures;
     SamplerTable samplers;
     StorageImageTable storageImages;
-    TrackedPointerTable trackedPointers;
+    IR::LocalPointerPlan pointerPlan;
     UniformAddressTable uniformAddresses;
     UniformLayoutTable uniformLayouts;
     InterfaceTable inputs;
@@ -366,7 +357,10 @@ private:
     bool WriteAtomicInstruction(TextWriter& writer, u32 instruction);
     bool WriteEnumConstruct(TextWriter& writer, u32 instruction, u32 structType);
     bool PrepareTrackedPointers();
-    u32 TrackedIndex(u32 valueId) const;
+    bool IsPointerAssignment(u32 instruction) const;
+    void WritePointerIndex(TextWriter& writer, u32 value, u32 slot);
+    bool WritePointerAssignment(TextWriter& writer, u32 instruction);
+    bool WritePointerPath(TextWriter& writer, u32 tracked, u32 path, u32 slot);
     u32 TrackedNode(u32 reference) const;
     bool WriteTrackedAccess(TextWriter& writer, u32 instruction, u32 reference);
     void CountTrackedTargets(u32 tracked);
