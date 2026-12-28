@@ -1,0 +1,9 @@
+pipeline ConstructorMismatch {
+    struct Data { float[2] v; };
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            int[2] a = {1, 2};
+            Data d = Data(a);
+        }
+    }
+}

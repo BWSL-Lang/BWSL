@@ -561,6 +561,9 @@ struct IRLowering {
   bool ResolveLocalPlace(NodeRef expr, bool emit, LocalPlace *out);
   bool ResolveLocalField(const LocalPlace &base, u32 memberHash, bool emit,
                          LocalPlace *out);
+  bool ResolveLocalFieldAt(const LocalPlace &base, const IRProgram::StructTypeInfo &info,
+                           u32 index, bool emit, LocalPlace *out);
+  bool EmitLocalElementPointer(LocalPlace *place, u16 index);
   // Loads `expr` in place; returns 0xFFFF when it isn't a loadable place.
   u16 TryLoadLocalPlace(NodeRef expr);
   // Stores `valueReg` to `target` in place; returns false when `target`
@@ -842,6 +845,11 @@ struct IRLowering {
 
   u16 LowerFunctionCall(NodeRef ref);
   u16 CopyArgumentValue(u16 source);
+  bool GetArrayValue(u16 reg, StructArrayValueInfo *out) const;
+  void CopyArrayElements(u16 source, const StructArrayValueInfo &array,
+                         u16 copy, const LocalPlace *destinationField = nullptr);
+  bool ConstructStructWithArrays(u16 dest, const IRProgram::StructTypeInfo &info,
+                                 const u16 *args);
   void RegisterLocalArray(u16 reg, CoreType elementType, u32 structHash,
                           u32 length, u32 nameHash);
   void RecordParameterArrayDimensions(u16 paramReg, const FunctionDeclData &fn,

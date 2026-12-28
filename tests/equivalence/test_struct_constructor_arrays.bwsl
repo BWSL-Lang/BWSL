@@ -1,0 +1,17 @@
+pipeline ConstructorArrays {
+    struct Small { float[3] samples; float2[2] points; float bias; };
+    resources { output: buffer<float> }
+    pass "P" {
+        use resources { output }
+        compute "C" [3, 1, 1] {
+            uint i = input.global_id.x;
+            float[3] values = {1.0, 3.0, 7.0};
+            float2[2] points = {float2(2.0, 4.0), float2(6.0, 8.0)};
+            Small s = Small(values, points, 1.0);
+            Small t = Small(s.samples, s.points, s.bias + 1.0);
+            s.samples[i] = 100.0;
+            points[0].y = -9.0;
+            resources.output[i] = t.samples[i] + t.points[i % 2u].y + t.bias;
+        }
+    }
+}
