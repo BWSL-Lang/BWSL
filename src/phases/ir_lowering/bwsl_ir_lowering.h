@@ -737,10 +737,8 @@ struct IRLowering {
   // Look up or register a struct type in the IR program
   u32 LookupOrRegisterStructType(u32 typeNameHash);
 
-  u32 RegisterStructTypeFromSymbol(u32 typeNameHash,
-                                   const StructData &structData);
-
-  u32 RegisterStructTypeFromData(u32 typeNameHash, StructData *structData);
+  u32 AllocateStructType(u32 typeNameHash, u32 fieldCount);
+  u32 RegisterStructType(u32 typeNameHash, const StructData &structData);
 
   u32 RegisterBuiltinStructType(const StdLib::BuiltinStructType &builtin);
 
