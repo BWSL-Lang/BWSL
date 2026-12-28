@@ -1,0 +1,32 @@
+pipeline FieldProjection {
+    struct Sample {
+        int4 value;
+
+        edit :: (uint i) -> void {
+            value.x = 11;
+            value.zy = value.yz;
+            value.w++;
+            value.yxw[i] += 100;
+            {
+                int4 value = int4(0);
+                value.xy = int2(7, 8);
+                self.value.z += value.y;
+            }
+        }
+    }
+
+    resources { samples: buffer<Sample> output: buffer<int4> }
+
+    pass "P" {
+        use resources { samples, output }
+        compute "M" [3, 1, 1] {
+            uint i = input.global_id.x;
+            Sample local = Sample(int4(1, 2, 3, 4));
+            Sample^ ptr = ^local;
+            ptr^.edit(i);
+            resources.output[2u * i] = local.value;
+            resources.samples[i].edit(i);
+            resources.output[2u * i + 1u] = resources.samples[i].value;
+        }
+    }
+}

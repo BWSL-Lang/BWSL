@@ -289,10 +289,13 @@ inline bool ResolveDirectStructArrayFieldAccess(
     return false;
   }
 
-  u16 objReg = lowering->GetOrAllocateVariable(obj.name.nameHash);
-  u32 structTypeHash = 0;
+  // Probing an indexed projection must not introduce a binding that hides
+  // an implicit receiver field, e.g. value.yx[i].
   const auto *binding = lowering->FindBinding(obj.name.nameHash);
-  if (binding && binding->structHash) {
+  if (!binding) return false;
+  const u16 objReg = binding->reg;
+  u32 structTypeHash = 0;
+  if (binding->structHash) {
     structTypeHash = binding->structHash;
   } else if (objReg < MAX_REGISTERS) {
     structTypeHash = lowering->program.registerStructTypes[objReg];
@@ -1335,7 +1338,14 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
     bool localRoot = root.Type() == ASTNodeType::IDENTIFIER &&
         (ast->GetIdentifier(root).identifierKind == SpecialIdentifier::NONE ||
          ast->GetIdentifier(root).identifierKind == SpecialIdentifier::SELF);
-    if (localRoot && access.object.Type() != ASTNodeType::IDENTIFIER) {
+    // An unqualified receiver field is a projection of self, even though its
+    // syntax is a bare name. Only a lexical binding can shadow that field.
+    bool projectedObject = access.object.Type() != ASTNodeType::IDENTIFIER;
+    if (localRoot && !projectedObject && currentStructMethodTypeHash) {
+      const u32 name = ast->GetIdentifier(access.object).name.nameHash;
+      projectedObject = !FindBinding(name) && ReceiverFieldOffset(name) != INVALID_INDEX;
+    }
+    if (localRoot && projectedObject) {
       u16 objectReg = LowerExpression(access.object);
       CoreType objectType = GetRegisterType(objectReg);
       u32 structHash = objectReg < MAX_REGISTERS

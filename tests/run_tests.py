@@ -326,6 +326,7 @@ ERROR_CASE_TESTS = {
     "struct_method_nonconst_on_const.bwsl": "cannot call non-const struct method on const receiver",
     "struct_method_assign_in_const.bwsl": "cannot assign to receiver field inside const method",
     "struct_method_implicit_array_in_const.bwsl": "cannot assign to receiver field inside const method",
+    "struct_method_implicit_swizzle_in_const.bwsl": "cannot assign to receiver field inside const method",
     "attributes_first_not_position.bwsl": "First attribute must be 'position'",
     "compute_pass_use_attributes.bwsl": "Compute passes cannot use attributes",
     "use_unknown_attribute.bwsl": "Unknown attribute in 'use attributes'",
