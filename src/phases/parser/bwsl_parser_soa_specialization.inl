@@ -30,34 +30,129 @@ static bool SameTypeInfoForVariantBinding(const TypeInfo& lhs, const TypeInfo& r
            lhs.customTypeHash == rhs.customTypeHash;
 }
 
-NodeRef Parser::LookupShaderFunction(u32 nameHash, const PassData& pass, CoreType expectedReturnType, u32 arity) {
-    NodeRef mismatch = NodeRef::Null();
-    const auto matches = [&](NodeRef ref) {
-        const auto& func = ast->GetFunction(ref);
-        if (func.name.nameHash != nameHash || func.returnType != expectedReturnType) return false;
-        if (func.parameters.count == arity) return true;
-        if (mismatch.IsNull()) mismatch = ref;
-        return false;
+// A stage or pass factory is a compile-time call. Choose an overload before
+// cloning its body, so the substituted literals have their declared types.
+NodeRef Parser::BindSpecializationCall(NodeRef expr, NodeRef pipeline, const PassData* pass,
+                                       CoreType resultType, std::vector<ParamSubstitution>& subs) {
+    const FunctionCallData& call = ast->GetFunctionCall(expr);
+    const bool passBlock = resultType == CoreType::PASS_BLOCK;
+    const u32 count = call.arguments.count;
+    auto fail = [&](const char* message) {
+        // Resolution happens after parsing. Point at the callee, not EOF.
+        if (!call.name.isHashOnly()) {
+            for (TokenRef t = 0; t < stream->Count(); ++t) {
+                if (stream->GetOffset(t) == call.name.sourceOffset) {
+                    ErrorAt(t, message);
+                    return NodeRef::Null();
+                }
+            }
+        }
+        Error(message);
+        return NodeRef::Null();
     };
-    // Search in pass-scoped functions first
-    for (u32 i = 0; i < pass.functions.count; i++) {
-        if (matches(pass.functions[i])) return pass.functions[i];
+
+    std::vector<NodeRef> candidates;
+    u32 arity = INVALID_INDEX;
+    auto collect = [&](const ArenaArray<NodeRef>& functions) {
+        for (u32 i = 0; i < functions.count; ++i) {
+            const FunctionDeclData& fn = ast->GetFunction(functions[i]);
+            if (fn.name.nameHash != call.name.nameHash || fn.returnType != resultType) continue;
+            if (arity == INVALID_INDEX) arity = fn.parameters.count;
+            if (fn.parameters.count == count) candidates.push_back(functions[i]);
+        }
+    };
+    auto moduleNodeForSymbolIndex = [&](u32 moduleIndex) -> NodeRef {
+        if (moduleIndex == INVALID_INDEX || moduleIndex >= symbolTable.modules.count) {
+            return NodeRef::Null();
+        }
+
+        u32 moduleHash = symbolTable.modules[moduleIndex].name.nameHash;
+        for (u32 i = 0; i < ast->modules.count; i++) {
+            if (ast->modules[i].name.nameHash == moduleHash) {
+                return NodeRef(ASTNodeType::MODULE, i);
+            }
+        }
+        return NodeRef::Null();
+    };
+
+    if (call.flags & FunctionCallFlags::IS_MODULE_FUNCTION) {
+        NodeRef module = moduleNodeForSymbolIndex(call.moduleIndex);
+        if (module.IsNull() && call.moduleObject.Type() == ASTNodeType::IDENTIFIER) {
+            const auto& ident = ast->GetIdentifier(call.moduleObject);
+            module = moduleNodeForSymbolIndex(ResolveModuleIndexByWrittenName(ident.name));
+        }
+        if (module.IsValid()) collect(ast->GetModule(module).functions);
+    } else {
+        if (pass) collect(pass->functions);
+        if (pipeline.IsValid() && candidates.empty()) {
+            const auto& data = ast->GetPipeline(pipeline);
+            collect(data.functions);
+            if (candidates.empty()) {
+                for (u32 i = 0; i < data.usingImports.count; ++i) {
+                    const u32 index = ResolveModuleIndexByWrittenName(data.usingImports[i]);
+                    NodeRef module = moduleNodeForSymbolIndex(index);
+                    if (module.IsValid()) collect(ast->GetModule(module).functions);
+                }
+            }
+        }
+    }
+    if (candidates.empty()) {
+        if (passBlock) return fail("Cannot find pass_block function with matching argument count");
+        if (arity == INVALID_INDEX) return fail("Cannot find shader function with expected return type");
+        return fail(count < arity ? "Not enough arguments for shader function call"
+                                  : "Too many arguments for shader function call");
     }
 
-    // Search in pipeline-scoped functions
-    if (currentPipeline.IsValid()) {
-        const PipelineData& pipeline = ast->GetPipeline(currentPipeline);
-        for (u32 i = 0; i < pipeline.functions.count; i++) {
-            if (matches(pipeline.functions[i])) return pipeline.functions[i];
+    std::vector<LiteralValue> args(count);
+    if (count) {
+        EvalStateSoA evalState;
+        CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
+        for (u32 i = 0; i < count; ++i) {
+            if (!CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, call.arguments[i]) ||
+                !CompileTimeEvaluatorSoA::EvaluateNode(&evalState, call.arguments[i], &args[i])) {
+                // A stage argument may depend on the selected pipeline variant.
+                if (!passBlock) return NodeRef::Null();
+                return fail("pass_block function arguments must be compile-time constants");
+            }
         }
     }
 
-    // Search in global functions
-    for (u32 i = 0; i < ast->functions.count; i++) {
-        if (matches(NodeRef(ASTNodeType::FUNCTION, i))) return NodeRef(ASTNodeType::FUNCTION, i);
+    NodeRef selected = NodeRef::Null();
+    u32 best = INVALID_INDEX;
+    bool ambiguous = false;
+    std::vector<ParamSubstitution> trial(count);
+    for (NodeRef ref : candidates) {
+        const auto& fn = ast->GetFunction(ref);
+        u32 conversions = 0;
+        for (u32 i = 0; i < count; ++i) {
+            const auto& [name, typeName] = fn.parameters[i];
+            trial[i] = {name.nameHash, args[i]};
+            if ((i < fn.parameterIsPointer.count && fn.parameterIsPointer[i]) ||
+                (i < fn.parameterArraySizes.count && fn.parameterArraySizes[i].count) ||
+                !CoerceLiteralToType(ResolveType(typeName.ToString()), &trial[i].value)) {
+                conversions = INVALID_INDEX;
+                break;
+            }
+            if (trial[i].value.type != args[i].type) ++conversions;
+        }
+        if (conversions == INVALID_INDEX) continue;
+        if (conversions < best) {
+            selected = ref;
+            best = conversions;
+            subs = trial;
+            ambiguous = false;
+        } else if (conversions == best && ref != selected) {
+            ambiguous = true;
+        }
     }
-
-    return mismatch;
+    if (selected.IsNull()) {
+        return fail(passBlock ? "No matching pass_block overload for argument types"
+                              : "No matching shader function overload for argument types");
+    }
+    if (ambiguous) {
+        return fail(passBlock ? "Ambiguous pass_block function call" : "Ambiguous shader function call");
+    }
+    return selected;
 }
 
 NodeRef Parser::ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, ASTNodeType expectedType) {
@@ -106,20 +201,14 @@ NodeRef Parser::ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, 
         return ResolveShaderStageExpr(newStageNode, pass, expectedType);
     }
     else if (exprType == ASTNodeType::FUNCTION_CALL) {
-        const FunctionCallData& call = ast->GetFunctionCall(expr);
-
         // Determine expected return type
         CoreType expectedReturnType = (expectedType == ASTNodeType::VERTEX_STAGE) ? CoreType::VERTEX_FUNCTION :
                                       (expectedType == ASTNodeType::FRAGMENT_STAGE) ? CoreType::FRAGMENT_FUNCTION :
                                       CoreType::COMPUTE_FUNCTION;
 
-        // Look up the function
-        NodeRef funcRef = LookupShaderFunction(call.name.nameHash, pass, expectedReturnType, call.arguments.count);
-        if (funcRef.IsNull()) {
-            Error("Cannot find shader function with expected return type");
-            return NodeRef::Null();
-        }
-
+        std::vector<ParamSubstitution> paramSubs;
+        NodeRef funcRef = BindSpecializationCall(expr, currentPipeline, &pass, expectedReturnType, paramSubs);
+        if (funcRef.IsNull()) return hadError ? NodeRef::Null() : stageNode;
         const FunctionDeclData& func = ast->GetFunction(funcRef);
 
         // The function body should be the shader stage
@@ -129,31 +218,7 @@ NodeRef Parser::ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, 
             return NodeRef::Null();
         }
 
-        if (call.arguments.count != func.parameters.count) {
-            Error(call.arguments.count < func.parameters.count
-                      ? "Not enough arguments for shader function call"
-                      : "Too many arguments for shader function call");
-            return NodeRef::Null();
-        }
-
-        if (func.parameters.count > 0) {
-            std::vector<ParamSubstitution> paramSubs(func.parameters.count);
-
-            EvalStateSoA evalState;
-            CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
-
-            for (u32 i = 0; i < func.parameters.count; i++) {
-                LiteralValue argValue;
-                if (!CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, call.arguments[i])) {
-                    return stageNode;
-                }
-                if (!CompileTimeEvaluatorSoA::EvaluateNode(&evalState, call.arguments[i], &argValue)) {
-                    return stageNode;
-                }
-                paramSubs[i] = {func.parameters[i].first.nameHash, argValue};
-            }
-
-            // Clone the shader stage body with parameter substitution
+        if (!paramSubs.empty()) {
             shaderBody = CloneShaderStageWithParams(shaderBody, paramSubs.data(), func.parameters.count);
         }
 
@@ -706,72 +771,6 @@ NodeRef Parser::ClonePassWithParamsAndRemap(NodeRef passRef, const ParamSubstitu
     return newPass;
 }
 
-NodeRef Parser::LookupPassBlockFunction(const FunctionCallData& call, NodeRef pipeline) {
-    auto findInFunctions = [&](const ArenaArray<NodeRef>& functions) -> NodeRef {
-        for (u32 i = 0; i < functions.count; i++) {
-            const FunctionDeclData& func = ast->GetFunction(functions[i]);
-            if (func.name.nameHash == call.name.nameHash &&
-                func.returnType == CoreType::PASS_BLOCK &&
-                func.parameters.count == call.arguments.count) {
-                return functions[i];
-            }
-        }
-        return NodeRef::Null();
-    };
-
-    auto moduleNodeForSymbolIndex = [&](u32 moduleIndex) -> NodeRef {
-        if (moduleIndex == INVALID_INDEX || moduleIndex >= symbolTable.modules.count) {
-            return NodeRef::Null();
-        }
-
-        u32 moduleHash = symbolTable.modules[moduleIndex].name.nameHash;
-        for (u32 i = 0; i < ast->modules.count; i++) {
-            if (ast->modules[i].name.nameHash == moduleHash) {
-                return NodeRef(ASTNodeType::MODULE, i);
-            }
-        }
-        return NodeRef::Null();
-    };
-
-    if (call.flags & FunctionCallFlags::IS_MODULE_FUNCTION) {
-        NodeRef module = moduleNodeForSymbolIndex(call.moduleIndex);
-        if (module.IsNull() && call.moduleObject.Type() == ASTNodeType::IDENTIFIER) {
-            const IdentifierData& moduleIdent = ast->GetIdentifier(call.moduleObject);
-            module = moduleNodeForSymbolIndex(ResolveModuleIndexByWrittenName(moduleIdent.name));
-        }
-        if (module.IsValid()) {
-            return findInFunctions(ast->GetModule(module).functions);
-        }
-        return NodeRef::Null();
-    }
-
-    if (pipeline.IsValid()) {
-        const PipelineData& pipelineData = ast->GetPipeline(pipeline);
-        NodeRef local = findInFunctions(pipelineData.functions);
-        if (local.IsValid()) return local;
-
-        for (u32 i = 0; i < pipelineData.usingImports.count; i++) {
-            u32 moduleIndex = ResolveModuleIndexByWrittenName(pipelineData.usingImports[i]);
-            NodeRef module = moduleNodeForSymbolIndex(moduleIndex);
-            if (module.IsNull()) continue;
-            NodeRef imported = findInFunctions(ast->GetModule(module).functions);
-            if (imported.IsValid()) return imported;
-        }
-    }
-
-    for (u32 i = 0; i < ast->functions.count; i++) {
-        NodeRef fnRef(ASTNodeType::FUNCTION, i);
-        const FunctionDeclData& func = ast->GetFunction(fnRef);
-        if (func.name.nameHash == call.name.nameHash &&
-            func.returnType == CoreType::PASS_BLOCK &&
-            func.parameters.count == call.arguments.count) {
-            return fnRef;
-        }
-    }
-
-    return NodeRef::Null();
-}
-
 NodeRef Parser::ExpandPassBlockInstance(NodeRef passRef, NodeRef pipeline) {
     if (passRef.IsNull() || pipeline.IsNull()) return NodeRef::Null();
 
@@ -784,12 +783,10 @@ NodeRef Parser::ExpandPassBlockInstance(NodeRef passRef, NodeRef pipeline) {
         return NodeRef::Null();
     }
 
-    const FunctionCallData& call = ast->GetFunctionCall(instancePass.passBlockCall);
-    NodeRef funcRef = LookupPassBlockFunction(call, pipeline);
-    if (funcRef.IsNull()) {
-        Error("Cannot find pass_block function with matching argument count");
-        return NodeRef::Null();
-    }
+    std::vector<ParamSubstitution> paramSubs;
+    NodeRef funcRef = BindSpecializationCall(instancePass.passBlockCall, pipeline, nullptr,
+                                              CoreType::PASS_BLOCK, paramSubs);
+    if (funcRef.IsNull()) return NodeRef::Null();
 
     const FunctionDeclData& func = ast->GetFunction(funcRef);
     if (func.returnType != CoreType::PASS_BLOCK ||
@@ -797,27 +794,6 @@ NodeRef Parser::ExpandPassBlockInstance(NodeRef passRef, NodeRef pipeline) {
         func.body.Type() != ASTNodeType::PASS) {
         Error("pass_block function does not return a pass block");
         return NodeRef::Null();
-    }
-
-    if (func.parameters.count != call.arguments.count) {
-        Error("pass_block function call argument count mismatch");
-        return NodeRef::Null();
-    }
-
-    std::vector<ParamSubstitution> paramSubs;
-    paramSubs.reserve(func.parameters.count);
-    if (func.parameters.count > 0) {
-        EvalStateSoA evalState;
-        CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
-        for (u32 i = 0; i < func.parameters.count; i++) {
-            LiteralValue argValue;
-            if (!CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, call.arguments[i]) ||
-                !CompileTimeEvaluatorSoA::EvaluateNode(&evalState, call.arguments[i], &argValue)) {
-                Error("pass_block function arguments must be compile-time constants");
-                return NodeRef::Null();
-            }
-            paramSubs.push_back({func.parameters[i].first.nameHash, argValue});
-        }
     }
 
     NodeRef sourceModule = NodeRef::Null();
@@ -1277,6 +1253,22 @@ NodeRef Parser::SpecializePipelineForVariants(NodeRef pipeline,
     ResolvePassBlockInstances(pipeline);
 
     const PipelineData& srcPipeline = ast->GetPipeline(pipeline);
+    auto stagesResolved = [&](NodeRef ref) {
+        const auto& data = ast->GetPipeline(ref);
+        for (u32 i = 0; i < data.passes.count; ++i) {
+            const auto& pass = ast->GetPass(data.passes[i]);
+            for (NodeRef stage : {pass.vertexShader, pass.fragmentShader, pass.computeShader}) {
+                if (stage.IsValid() && ast->GetShaderStage(stage).isDeferred) {
+                    if (outError) {
+                        *outError = "Shader stage selection did not resolve for the requested variant selection"
+                                    " (conditions must be boolean and arguments must be compile-time constants)";
+                    }
+                    return false;
+                }
+            }
+        }
+        return !hadError;
+    };
     bool hasImplicitVariantSelection = false;
     for (const VariantSelectionValue& value : selection.values) {
         if (value.isImplicit) {
@@ -1290,7 +1282,7 @@ NodeRef Parser::SpecializePipelineForVariants(NodeRef pipeline,
         !hasImplicitVariantSelection) {
         (void)selection;
         ResolveShaderStageExpressions(pipeline);
-        return pipeline;
+        return stagesResolved(pipeline) ? pipeline : NodeRef::Null();
     }
 
     std::string pipelineName = srcPipeline.name.isHashOnly()
@@ -1369,19 +1361,7 @@ NodeRef Parser::SpecializePipelineForVariants(NodeRef pipeline,
     currentPipeline = savedPipeline;
     ClearActiveVariantSelection();
 
-    for (u32 i = 0; i < dstPipeline.passes.count; i++) {
-        const PassData& pass = ast->GetPass(dstPipeline.passes[i]);
-        auto unresolved = [&](NodeRef stageRef) -> bool {
-            return stageRef.IsValid() && ast->GetShaderStage(stageRef).isDeferred;
-        };
-        if (unresolved(pass.vertexShader) || unresolved(pass.fragmentShader) || unresolved(pass.computeShader)) {
-            if (outError) {
-                *outError = "Shader stage selection did not resolve for the requested variant selection";
-            }
-            return NodeRef::Null();
-        }
-    }
-
+    if (!stagesResolved(newPipeline)) return NodeRef::Null();
     return newPipeline;
 }
 

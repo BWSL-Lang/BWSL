@@ -1,0 +1,29 @@
+module ScaledPasses {
+    resources { result: buffer<float> }
+
+    scale :: (bool enabled) -> pass_block {
+        pass {
+            use resources { result }
+            compute "Main" [1, 1, 1] {
+                resources.result[0] = enabled ? 1.0 : 0.0;
+            }
+        }
+    }
+
+    scale :: (float amount) -> pass_block {
+        pass {
+            use resources { result }
+            compute "Main" [1, 1, 1] {
+                resources.result[0] = amount / 2;
+            }
+        }
+    }
+}
+
+pipeline PassOverloads {
+    import ScaledPasses
+    resources { output: buffer<float> }
+    pass "Compute" = ScaledPasses::scale(7) {
+        use resources { result = output }
+    }
+}

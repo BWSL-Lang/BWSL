@@ -1,0 +1,24 @@
+pipeline StageOverloads {
+    attributes { }
+    eval triple :: (int k) -> int { return 3 * k; }
+
+    paint :: (float x, float y) -> fragment_function {
+        fragment { output.color = float4(99.0); }
+    }
+
+    paint :: (int x, float y) -> fragment_function {
+        // Both arguments start as ints. Only y is converted before division.
+        fragment { output.color = float4(float(x / 2), y / 2, float(x), 1.0); }
+    }
+
+    pass "Main" {
+        vertex {
+            float2[3] positions;
+            positions[0] = float2(-1.0, -1.0);
+            positions[1] = float2( 3.0, -1.0);
+            positions[2] = float2(-1.0,  3.0);
+            output.position = float4(positions[input.vertex_id], 0.0, 1.0);
+        }
+        fragment = paint(triple(3), 5)
+    }
+}
