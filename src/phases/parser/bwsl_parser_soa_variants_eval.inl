@@ -1724,6 +1724,7 @@ NodeRef Parser::ParseSwitch() {
 
     // Create switch node
     NodeRef switchNode = ASTFactory::MakeSwitch(ast, expression, line, col);
+    bool labelsChecked = true;
     std::unordered_set<u32> seenCaseValues;
 
     // A nested statement may grow either the block or switch table. Keep
@@ -1761,7 +1762,11 @@ NodeRef Parser::ParseSwitch() {
                                   : constant.type == LiteralValue::UINT ? constant.uintValue
                                                                        : u32(constant.intValue);
                         if (!seenCaseValues.insert(value).second) Error("Duplicate switch case value");
+                    } else {
+                        labelsChecked = false;
                     }
+                } else {
+                    labelsChecked = false;
                 }
                 ast->GetSwitchCase(caseNode).values.Push(arena, caseValue);
             } while (Match(TokenType::COMMA) &&
@@ -1789,6 +1794,7 @@ NodeRef Parser::ParseSwitch() {
         MarkNodeEndAtPreviousToken(switchNode);
     }
 
+    ast->GetSwitch(switchNode).labelsChecked = labelsChecked;
     return switchNode;
 }
 

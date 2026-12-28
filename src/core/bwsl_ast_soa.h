@@ -46,7 +46,10 @@ struct NodeRef {
 struct IdentifierData {
     ArenaString name;
     SpecialIdentifier identifierKind;
-    u8 _pad[3];
+    // Once the parser leaves a local scope, this name must not resolve to
+    // an unrelated pipeline constant during specialization.
+    bool requiresLocalBinding = false;
+    u8 _pad[2];
 };
 
 // 16 bytes - very common
@@ -478,7 +481,8 @@ struct SwitchData {
     ArenaArray<NodeRef> cases;       // Array of SwitchCaseData refs
     NodeRef defaultCase;             // Default case body (or null)
     bool isExhaustive;               // All cases covered (for enums)
-    u8 _pad[3];
+    bool labelsChecked = false;      // All labels were known and unique during parsing
+    u8 _pad[2];
 };
 
 // Ternary expression
@@ -2129,6 +2133,47 @@ namespace ASTFactory {
 
 namespace ASTClone {
 
+    // Copy array descriptors by value. Recursive cloning may grow any of
+    // these SoA tables, while the arena retains the original array storage.
+    template <typename CloneOperand, typename CloneBody>
+    inline NodeRef CloneSwitch(AST* ast, NodeRef node, CloneOperand operand, CloneBody body) {
+        const SwitchData src = ast->GetSwitch(node);
+        auto copyOperand = [&](NodeRef value) {
+            NodeRef copy = operand(value);
+            NodeRef folded = ast->SwitchOperand(value);
+            if (copy.IsValid() && folded != value) {
+                ast->switchConstants.Set(ast->arena, copy.packed, folded.Index() + 1);
+            }
+            return copy;
+        };
+        NodeRef selector = copyOperand(src.expression);
+        NodeRef result = ASTFactory::MakeSwitch(ast, selector, ast->GetLine(node), ast->GetColumn(node));
+        ast->GetSwitch(result).isExhaustive = src.isExhaustive;
+        ast->GetSwitch(result).labelsChecked = src.labelsChecked;
+        ast->SetSelectionHint(result, ast->GetSelectionHint(node));
+        auto copyCase = [&](NodeRef ref) {
+            const SwitchCaseData arm = ast->GetSwitchCase(ref);
+            NodeRef copy = ASTFactory::MakeSwitchCase(ast, NodeRef::Null(), arm.isDefault,
+                                                       ast->GetLine(ref), ast->GetColumn(ref));
+            for (u32 j = 0; j < arm.values.count; ++j) {
+                NodeRef label = copyOperand(arm.values[j]);
+                if (label.IsValid()) ast->GetSwitchCase(copy).values.Push(ast->arena, label);
+            }
+            NodeRef block = body(arm.body);
+            ast->GetSwitchCase(copy).body = block;
+            return copy;
+        };
+        for (u32 i = 0; i < src.cases.count; ++i) {
+            NodeRef arm = copyCase(src.cases[i]);
+            ast->GetSwitch(result).cases.Push(ast->arena, arm);
+        }
+        if (src.defaultCase.IsValid()) {
+            NodeRef fallback = copyCase(src.defaultCase);
+            ast->GetSwitch(result).defaultCase = fallback;
+        }
+        return result;
+    }
+
     // Type substitution map: maps constraint type hash -> concrete type name
     struct TypeSubstitution {
         u32 constraintHash;     // Hash of constraint type name (e.g., "FloatVectors")
@@ -2383,6 +2428,7 @@ namespace ASTClone {
                 u32 line = ctx.ast->GetLine(node);
                 u32 col = ctx.ast->GetColumn(node);
                 NodeRef copy = ASTFactory::MakeIdentifier(ctx.ast, src.name, line, col);
+                ctx.ast->GetIdentifier(copy) = src;
                 ctx.ast->identifierConstBindingHashes[copy.Index()] =
                     ctx.ast->identifierConstBindingHashes[node.Index()];
                 return copy;
@@ -2424,6 +2470,11 @@ namespace ASTClone {
 
             case ASTNodeType::ASSIGNMENT:
                 return CloneAssignment(ctx, node);
+
+            case ASTNodeType::SWITCH: {
+                auto clone = [&](NodeRef child) { return CloneNode(ctx, child); };
+                return CloneSwitch(ctx.ast, node, clone, clone);
+            }
 
             case ASTNodeType::BLOCK:
                 return CloneBlock(ctx, node);
