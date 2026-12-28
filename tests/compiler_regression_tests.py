@@ -238,6 +238,19 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         ):
             check_lowering_error(f"index_{name}", indexed, body, expected)
 
+        for name, body, expected in (
+            ("array", "float[2] a = {1.0, 2.0}; a[0].g = 4.0;", "a scalar only has"),
+            ("field", "Pair p = Pair(1.0, 2.0); p.y.z = 3.0;", "a scalar only has"),
+            ("lane", "float a = v[0].b;", "a scalar only has"),
+            ("storage", "resources.numbers[0].y = 1.0;", "a scalar only has"),
+            ("repeated", "float2 a = v.x.xx;", "a scalar only has"),
+            ("pointer", "float a = 1.0; float^ p = ^a; float b = p.r;", "dereference a pointer"),
+            ("pointer_write", "float a = 1.0; float^ p = ^a; p.x = 2.0;", "dereference a pointer"),
+            ("mixed", "v.xr = float2(1.0);", "invalid swizzle"),
+            ("unknown", "float a = 1.0; a.missing = 2.0;", "invalid swizzle"),
+        ):
+            check_lowering_error(f"component_{name}", indexed, body, expected)
+
         # A known name with the wrong arguments used to fall through to an
         # invalid constructor or an unlocated "Function not found" message.
         overload_shader = """pipeline Calls {

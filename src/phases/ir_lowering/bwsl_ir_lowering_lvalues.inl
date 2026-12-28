@@ -8,19 +8,31 @@ namespace {
 
 using Utils::DecodeSwizzleByHash;
 
+inline void ReportInvalidMember(IRLowering *lowering, NodeRef node, CoreType type) {
+    if (mask(type) & (TypeMasks::SCALAR_TYPES | TypeMasks::ALL_VECTORS | TypeMasks::BOOL_VECTORS)) {
+        lowering->ReportErrorAt(node, "Error: invalid swizzle - swizzles use 1-4 components from a single naming set (xyzw or rgba)\n");
+    } else {
+        const auto &member = lowering->ast->GetMemberAccess(node).member;
+        lowering->ReportErrorAt(node, ("Error: unknown member '" + member.ToString() + "'\n").c_str());
+    }
+}
+
 // Reports an error and returns false if a swizzle on a vector of
 // `vectorType` uses a component past its end, e.g. .z or .xyzw on a float2.
 // The single .x or .r of a scalar is an identity.
 inline bool CheckSwizzleInRange(IRLowering *lowering, NodeRef node,
                                 CoreType vectorType, const u8 *indices,
                                 u32 length) {
-    u32 count = lowering->GetVectorDimension(vectorType);
-    if (count < 2) {
-        if (!(mask(vectorType) & TypeMasks::SCALAR_TYPES) || (length == 1 && indices[0] == 0))
-            return true;
+    if (mask(vectorType) & TypeMasks::SCALAR_TYPES) {
+        if (length == 1 && indices[0] == 0) return true;
         lowering->ReportErrorAt(node, "Error: a scalar only has the single component .x or .r\n");
         return false;
     }
+    if (!(mask(vectorType) & (TypeMasks::ALL_VECTORS | TypeMasks::BOOL_VECTORS))) {
+        lowering->ReportErrorAt(node, "Error: a swizzle requires a scalar or vector value\n");
+        return false;
+    }
+    u32 count = lowering->GetVectorDimension(vectorType);
     for (u32 i = 0; i < length; i++) {
         if (indices[i] >= count) {
             char msg[192];
@@ -678,11 +690,16 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
   // One vector component; a longer swizzle is not one place.
   u8 indices[4] = {};
   u32 length = 0;
-  if (GetVectorDimension(base.type) < 2 ||
-      !DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength, indices, &length) ||
-      length != 1 || indices[0] >= GetVectorDimension(base.type)) {
-    return false;
+  if (!DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength, indices, &length) ||
+      length != 1) return false;
+  if (mask(base.type) & TypeMasks::SCALAR_TYPES) {
+    if (indices[0] != 0) return false;
+    if (emit) return ResolveStoragePlace(access.object, true, out);
+    *out = base;
+    return true;
   }
+  if (!(mask(base.type) & (TypeMasks::ALL_VECTORS | TypeMasks::BOOL_VECTORS)) ||
+      indices[0] >= GetVectorDimension(base.type)) return false;
   *out = {};
   out->type = GetScalarComponentType(base.type);
   if (!emit) return true;
@@ -740,9 +757,11 @@ inline bool IRLowering::TryStoreStoragePlace(NodeRef target, u16 valueReg) {
     StoragePlace vector;
     u8 indices[4] = {};
     u32 length = 0;
-    if (ResolveStoragePlace(access.object, false, &vector) && vector.arrayLength == 0 &&
-        GetVectorDimension(vector.type) > 1 &&
-        DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength, indices, &length)) {
+    if (ResolveStoragePlace(access.object, false, &vector) && vector.arrayLength == 0) {
+      if (!DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength, indices, &length)) {
+        ReportInvalidMember(this, target, vector.type);
+        return true;
+      }
       if (!CheckSwizzleInRange(this, target, vector.type, indices, length)) return true;
       for (u32 i = 0; i < length; ++i) {
         for (u32 j = 0; j < i; ++j) {
@@ -1350,16 +1369,18 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
         StoreLValue(access.object, updated, interpolation, sampling);
         return;
       }
-      if ((mask(objectType) & (TypeMasks::FLOAT_VECTORS |
-                               TypeMasks::INT_VECTORS |
-                               TypeMasks::UINT_VECTORS |
-                               TypeMasks::BOOL_VECTORS)) != 0) {
+      if (mask(objectType) & (TypeMasks::ALL_VECTORS | TypeMasks::BOOL_VECTORS |
+                              TypeMasks::SCALAR_TYPES)) {
         u8 indices[4] = {};
         u32 length = 0;
         if (DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength,
                                 indices, &length)) {
           if (!CheckSwizzleInRange(this, target, objectType, indices, length))
               return;
+          if (mask(objectType) & TypeMasks::SCALAR_TYPES) {
+            StoreLValue(access.object, valueReg, interpolation, sampling);
+            return;
+          }
           CoreType component = GetScalarComponentType(objectType);
           CoreType swizzleType = GetVectorType(component, length);
           if (!CheckStoreShape(target, valueReg, swizzleType)) return;
@@ -1391,6 +1412,8 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
           StoreLValue(access.object, updated, interpolation, sampling);
           return;
         }
+        ReportInvalidMember(this, target, objectType);
+        return;
       }
     }
 
@@ -1527,6 +1550,8 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
                 outputNameHash;
             return;
           }
+          ReportInvalidMember(this, target, outputType);
+          return;
         }
       }
     }
@@ -1655,6 +1680,15 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
           }
         }
 
+        if (IsPointerValue(objReg)) {
+          ReportErrorAt(target, "Error: dereference a pointer with postfix ^ before accessing a component\n");
+          return;
+        }
+        if (IsArrayValue(objReg)) {
+          ReportErrorAt(target, "Error: index an array before accessing a component\n");
+          return;
+        }
+
         // Check for vector component assignment (pos.x = value, etc.)
         u16 componentIndex = 0xFFFF;
         u32 memberHash = access.member.nameHash;
@@ -1678,6 +1712,10 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
           u8 index = static_cast<u8>(componentIndex);
           if (!CheckSwizzleInRange(this, target, varType, &index, 1))
               return;
+          if (mask(varType) & TypeMasks::SCALAR_TYPES) {
+            StoreLValue(access.object, valueReg, interpolation, sampling);
+            return;
+          }
           CoreType component = GetScalarComponentType(varType);
           if (!CheckStoreShape(target, valueReg, component)) return;
           valueReg = ConvertRegisterToType(valueReg, component);
@@ -1762,8 +1800,7 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
           }
         }
 
-        // Fallback: unknown struct/field - just store directly
-        builder.EmitInstruction(OP_STORE_REG, objReg, valueReg);
+        ReportInvalidMember(this, target, GetRegisterType(objReg));
       }
     } else if (access.object.Type() == ASTNodeType::ARRAY_ACCESS) {
       // Struct array element field assignment: arr[i].field = value
@@ -2444,6 +2481,51 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
     }
   }
 
+  // Every expression kind uses the same component rules. Storage fields
+  // can still be addresses here. Source-level pointers require an explicit
+  // dereference, and a scalar identity needs no composite instruction.
+  auto readSwizzle = [&](u16 object) -> u16 {
+    CoreType type = GetRegisterType(object);
+    if (hadError && type == CoreType::INVALID) return object;
+    if (IsPointerValue(object)) {
+      ReportErrorAt(ref, "Error: dereference a pointer with postfix ^ before accessing a component\n");
+      return InvalidValue();
+    }
+    if (IsArrayValue(object)) {
+      ReportErrorAt(ref, "Error: index an array before accessing a component\n");
+      return InvalidValue();
+    }
+    u8 indices[4] = {};
+    u32 length = 0;
+    if (!DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength, indices, &length)) {
+      ReportInvalidMember(this, ref, type);
+      return InvalidValue();
+    }
+    if (!CheckSwizzleInRange(this, ref, type, indices, length)) return InvalidValue();
+    if (object < MAX_REGISTERS && (program.registerStorageInfo[object] & IRProgram::STORAGE_IS_PTR)) {
+      u16 loaded = AllocateRegister();
+      SetRegisterType(loaded, type);
+      builder.EmitInstruction(OP_STORAGE_LOAD, loaded, object);
+      object = loaded;
+    }
+    if (mask(type) & TypeMasks::SCALAR_TYPES) return object;
+
+    u16 result = AllocateRegister();
+    CoreType element = GetScalarComponentType(type);
+    if (length == 1) {
+      builder.EmitInstruction(OP_VEC_EXTRACT, result, object, indices[0]);
+      SetRegisterType(result, element);
+    } else {
+      u32 shuffle = 0;
+      for (u32 i = 0; i < length; ++i)
+        shuffle |= static_cast<u32>(indices[i]) << (i * 4);
+      builder.EmitInstruction(OP_VEC_SHUFFLE, result, object, object);
+      program.metadata[builder.currentInstruction - 1] = shuffle;
+      SetRegisterType(result, GetVectorType(element, length));
+    }
+    return result;
+  };
+
   // Handle chained member access (e.g., attributes.normal.y or
   // resources.lights.positions)
   if (access.object.Type() == ASTNodeType::MEMBER_ACCESS ||
@@ -2528,113 +2610,7 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
       }
     }
 
-    // Then extract the component based on the member name (x/y/z/w or
-    // r/g/b/a)
-    u32 memberHash = access.member.nameHash;
-    u16 componentIndex = 0xFFFF;
-
-    // Check for xyzw swizzle
-    if (memberHash == Utils::HashStr("x") ||
-        memberHash == Utils::HashStr("r"))
-      componentIndex = 0;
-    else if (memberHash == Utils::HashStr("y") ||
-             memberHash == Utils::HashStr("g"))
-      componentIndex = 1;
-    else if (memberHash == Utils::HashStr("z") ||
-             memberHash == Utils::HashStr("b"))
-      componentIndex = 2;
-    else if (memberHash == Utils::HashStr("w") ||
-             memberHash == Utils::HashStr("a"))
-      componentIndex = 3;
-
-    if (componentIndex != 0xFFFF) {
-      // If objectReg is a storage pointer, load it first before swizzle
-      u16 srcReg = objectReg;
-      if (objectReg < MAX_REGISTERS &&
-          (program.registerStorageInfo[objectReg] &
-           IR::IRProgram::STORAGE_IS_PTR)) {
-        srcReg = AllocateRegister();
-        CoreType loadType = GetRegisterType(objectReg);
-        SetRegisterType(srcReg, loadType);
-        builder.EmitInstruction(OP_STORAGE_LOAD, srcReg, objectReg);
-      }
-      // `.x` / `.r` on an already-scalar value is a no-op (e.g. the
-      // inner `.r` of `v.r.r`). Emitting OP_VEC_EXTRACT on a scalar
-      // makes the SPIR-V backend synthesise OpCompositeExtract on a
-      // non-composite and trips the validator. Skip when the object
-      // came from an ARRAY_ACCESS — array loads of struct-array
-      // fields carry an IR-level scalar CoreType but a SPIR-V
-      // vector type override, so the guard would incorrectly
-      // suppress a needed extract.
-      CoreType srcType = GetRegisterType(srcReg);
-      bool srcFromArrayAccess =
-          access.object.Type() == ASTNodeType::ARRAY_ACCESS;
-      if (!srcFromArrayAccess &&
-          (mask(srcType) & TypeMasks::SCALAR_TYPES) && componentIndex == 0) {
-        return srcReg;
-      }
-      u8 index = static_cast<u8>(componentIndex);
-      if (!CheckSwizzleInRange(this, ref, srcType, &index, 1))
-          return srcReg;
-      u16 dest = AllocateRegister();
-      builder.EmitInstruction(OP_VEC_EXTRACT, dest, srcReg, componentIndex);
-      // Get the scalar type from the vector type
-      CoreType vectorType = GetRegisterType(srcReg);
-      CoreType scalarType = GetScalarComponentType(vectorType);
-      SetRegisterType(dest, scalarType);
-      return dest;
-    }
-
-    // Multi-component swizzle (.xyz/.rgb/.wzy/etc): parse each character
-    // from the member name. Supports any 2-, 3-, or 4-character combination
-    // of x/y/z/w or r/g/b/a.
-    {
-      u8 indices[4] = {0, 0, 0, 0};
-      u32 swizzleLen = 0;
-      if (DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength,
-                              indices, &swizzleLen)) {
-        u16 srcReg = objectReg;
-        if (objectReg < MAX_REGISTERS &&
-            (program.registerStorageInfo[objectReg] &
-             IR::IRProgram::STORAGE_IS_PTR)) {
-          srcReg = AllocateRegister();
-          CoreType loadType = GetRegisterType(objectReg);
-          SetRegisterType(srcReg, loadType);
-          builder.EmitInstruction(OP_STORAGE_LOAD, srcReg, objectReg);
-        }
-        if (!CheckSwizzleInRange(this, ref, GetRegisterType(srcReg), indices, swizzleLen))
-            return srcReg;
-        u16 dest = AllocateRegister();
-        u32 shuffleMask = 0;
-        for (u32 i = 0; i < swizzleLen; i++) {
-          shuffleMask |= (indices[i] & 0xF) << (i * 4);
-        }
-        builder.EmitInstruction(OP_VEC_SHUFFLE, dest, srcReg, srcReg);
-        program.metadata[builder.currentInstruction - 1] = shuffleMask;
-
-        CoreType vectorType = GetRegisterType(srcReg);
-        CoreType scalarType = GetScalarComponentType(vectorType);
-        SetRegisterType(dest, GetVectorType(scalarType, swizzleLen));
-        return dest;
-      }
-    }
-
-    // Vector and scalar values only support swizzle member access, so a
-    // member that didn't decode above is invalid: mixed xyzw/rgba sets
-    // (v.xg), swizzles longer than 4 components (v.xyzxy), or unknown names.
-    {
-      CoreType objType = GetRegisterType(objectReg);
-      if (mask(objType) &
-          (TypeMasks::FLOAT_VECTORS | TypeMasks::INT_VECTORS |
-           TypeMasks::UINT_VECTORS | TypeMasks::BOOL_VECTORS |
-           TypeMasks::SCALAR_TYPES)) {
-        ReportError("Error: invalid swizzle - swizzles use 1-4 components from a single naming set (xyzw or rgba)\n");
-        return objectReg;
-      }
-    }
-
-    // Not a simple component access, fall through to return object
-    return objectReg;
+    return readSwizzle(objectReg);
   }
 
   // Handle any expression object (function call, binary/unary expression,
@@ -2687,82 +2663,7 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
       }
     }
 
-    // Then apply swizzle/member access
-    u32 memberHash = access.member.nameHash;
-    u16 componentIndex = 0xFFFF;
-
-    // Check for single component swizzle (x/y/z/w or r/g/b/a)
-    if (memberHash == Utils::HashStr("x") ||
-        memberHash == Utils::HashStr("r"))
-      componentIndex = 0;
-    else if (memberHash == Utils::HashStr("y") ||
-             memberHash == Utils::HashStr("g"))
-      componentIndex = 1;
-    else if (memberHash == Utils::HashStr("z") ||
-             memberHash == Utils::HashStr("b"))
-      componentIndex = 2;
-    else if (memberHash == Utils::HashStr("w") ||
-             memberHash == Utils::HashStr("a"))
-      componentIndex = 3;
-
-    if (componentIndex != 0xFFFF) {
-      CoreType objType = GetRegisterType(objectReg);
-      if ((mask(objType) & TypeMasks::SCALAR_TYPES) && componentIndex == 0) {
-        return objectReg;
-      }
-      u8 index = static_cast<u8>(componentIndex);
-      if (!CheckSwizzleInRange(this, ref, objType, &index, 1))
-          return objectReg;
-      u16 dest = AllocateRegister();
-      builder.EmitInstruction(OP_VEC_EXTRACT, dest, objectReg,
-                              componentIndex);
-      // Get the scalar type from the vector type
-      CoreType vectorType = GetRegisterType(objectReg);
-      CoreType scalarType = GetScalarComponentType(vectorType);
-      SetRegisterType(dest, scalarType);
-      return dest;
-    }
-
-    // Multi-component swizzle: any 2-4 components from xyzw or rgba, like
-    // swizzles on variables. Only .xyz/.rgb/.xy/.rg used to be handled
-    // here, so float2(...).xyxy kept the constructor's type.
-    {
-        u8 indices[4] = {0, 0, 0, 0};
-        u32 swizzleLen = 0;
-        if (DecodeSwizzleByHash(memberHash, access.member.nameLength, indices,
-                                &swizzleLen)) {
-            if (!CheckSwizzleInRange(this, ref, GetRegisterType(objectReg), indices,
-                                     swizzleLen))
-                return objectReg;
-            u16 dest = AllocateRegister();
-            u32 shuffleMask = 0;
-            for (u32 i = 0; i < swizzleLen; i++) {
-                shuffleMask |= (indices[i] & 0xF) << (i * 4);
-            }
-            builder.EmitInstruction(OP_VEC_SHUFFLE, dest, objectReg, objectReg);
-            program.metadata[builder.currentInstruction - 1] = shuffleMask;
-            CoreType vectorType = GetRegisterType(objectReg);
-            CoreType scalarType = GetScalarComponentType(vectorType);
-            SetRegisterType(dest, GetVectorType(scalarType, swizzleLen));
-            return dest;
-        }
-    }
-
-    // Vector and scalar values only support swizzle member access, so a
-    // member that didn't decode above is invalid.
-    {
-        CoreType objType = GetRegisterType(objectReg);
-        if (mask(objType) &
-            (TypeMasks::FLOAT_VECTORS | TypeMasks::INT_VECTORS |
-             TypeMasks::UINT_VECTORS | TypeMasks::BOOL_VECTORS |
-             TypeMasks::SCALAR_TYPES)) {
-            ReportErrorAt(ref, "Error: invalid swizzle - swizzles use 1-4 components from a single naming set (xyzw or rgba)\n");
-            return objectReg;
-        }
-    }
-
-    // Unknown member, return object as-is
-    return objectReg;
+    return readSwizzle(objectReg);
   }
 
   const IdentifierData &obj = ast->GetIdentifier(access.object);
@@ -3198,86 +3099,7 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
       }
     }
 
-    // Fallback: try vector component access (e.g., pos.x, pos.y, pos.z)
-    u16 componentIndex = 0xFFFF;
-    if (access.member.nameHash == Utils::HashStr("x") ||
-        access.member.nameHash == Utils::HashStr("r"))
-      componentIndex = 0;
-    else if (access.member.nameHash == Utils::HashStr("y") ||
-             access.member.nameHash == Utils::HashStr("g"))
-      componentIndex = 1;
-    else if (access.member.nameHash == Utils::HashStr("z") ||
-             access.member.nameHash == Utils::HashStr("b"))
-      componentIndex = 2;
-    else if (access.member.nameHash == Utils::HashStr("w") ||
-             access.member.nameHash == Utils::HashStr("a"))
-      componentIndex = 3;
-
-    if (componentIndex != 0xFFFF) {
-      CoreType objType = GetRegisterType(objReg);
-      if ((mask(objType) & TypeMasks::SCALAR_TYPES) && componentIndex == 0) {
-        return objReg;
-      }
-      u8 index = static_cast<u8>(componentIndex);
-      if (!CheckSwizzleInRange(this, ref, objType, &index, 1))
-          return 0;
-      u16 dest = AllocateRegister();
-      builder.EmitInstruction(OP_VEC_EXTRACT, dest, objReg, componentIndex);
-      // Get the scalar type from the vector type
-      CoreType vectorType = GetRegisterType(objReg);
-      CoreType scalarType = GetScalarComponentType(vectorType);
-      SetRegisterType(dest, scalarType);
-      return dest;
-    }
-
-    // Multi-component swizzle reads: parse each character of the member
-    // name. Accepts any 2/3/4-character combination of x/y/z/w or r/g/b/a
-    // (mixing the two sets is rejected).
-    {
-      u8 indices[4] = {0, 0, 0, 0};
-      u32 swizzleLen = 0;
-      if (DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength,
-                              indices, &swizzleLen)) {
-        if (!CheckSwizzleInRange(this, ref, GetRegisterType(objReg), indices, swizzleLen))
-            return 0;
-        u16 dest = AllocateRegister();
-        u32 shuffleMask = 0;
-        for (u32 i = 0; i < swizzleLen; i++) {
-          shuffleMask |= (indices[i] & 0xF) << (i * 4);
-        }
-        builder.EmitInstruction(OP_VEC_SHUFFLE, dest, objReg, objReg);
-        program.metadata[builder.currentInstruction - 1] = shuffleMask;
-
-        CoreType vectorType = GetRegisterType(objReg);
-        CoreType scalarType = GetScalarComponentType(vectorType);
-        CoreType resultType = GetVectorType(scalarType, swizzleLen);
-        SetRegisterType(dest, resultType);
-        return dest;
-      }
-    }
-
-    // Vector and scalar values only support swizzle member access, so a
-    // member that didn't decode above is invalid: mixed xyzw/rgba sets
-    // (v.xg), swizzles longer than 4 components (v.xyzxy), or unknown names.
-    {
-      CoreType objType = GetRegisterType(objReg);
-      if (mask(objType) &
-          (TypeMasks::FLOAT_VECTORS | TypeMasks::INT_VECTORS |
-           TypeMasks::UINT_VECTORS | TypeMasks::BOOL_VECTORS |
-           TypeMasks::SCALAR_TYPES)) {
-        ReportError("Error: invalid swizzle - swizzles use 1-4 components from a single naming set (xyzw or rgba)\n");
-        return 0;
-      }
-    }
-
-    // Unknown member access - emit placeholder
-    u16 dest = AllocateRegister();
-    builder.EmitInstruction(OP_LOAD_REG, dest, objReg);
-    program.metadata[builder.currentInstruction - 1] = access.member.nameHash;
-    // Copy type from source register
-    CoreType srcType = GetRegisterType(objReg);
-    SetRegisterType(dest, srcType);
-    return dest;
+    return readSwizzle(objReg);
   }
 
   default:
