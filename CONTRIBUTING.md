@@ -68,6 +68,13 @@ across backends. The suite labels comparisons without an independent expectation
 as `differential only`. GLES validation also checks the direct emitter, with CPU
 readback oracles enabled by `--equivalence`.
 
+Raster tests can provide `expected_values` and `expected_depth` directly or
+name a per-pixel calculation with `raster_reference` in the fixture JSON.
+Add the corresponding calculation in `tests/raster_reference.py`. Each color
+attachment contains one row-major image of RGBA floats. Depth is a separate
+image of one float per pixel. Use pixel centers and distinguish the framebuffer
+row from the interpolated vertical coordinate.
+
 For multi-pass compute tests, list each pass by `name` in dispatch order in
 the JSON `passes` array. The name must match the generated pass name. Each
 `groups` entry counts workgroups, so one group of eight threads already

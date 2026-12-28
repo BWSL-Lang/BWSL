@@ -1,5 +1,6 @@
 {
     "mode": "raster",
+    "raster_reference": "depth_interp",
     "width": 16,
     "height": 16,
     "output_size": 4096,

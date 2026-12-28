@@ -1,5 +1,6 @@
 {
   "mode": "raster",
+  "raster_reference": "tex_multi",
   "width": 4,
   "height": 4,
   "output_size": 256,

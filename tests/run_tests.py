@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from equivalence_common import compare_bytes, ordered_compute_outputs
+from raster_reference import raster_reference
 
 
 RED = "\033[0;31m"
@@ -2662,9 +2663,13 @@ def run_raster_equiv_test(test_name: str, test_out: Path, spec: dict,
         if not ok:
             test_failed = True
             details.append(f"{backend}: {msg}")
-    if "expected_values" in spec:
-        expected = values_to_bytes(spec.get("output_type", "float"),
-                                   spec["expected_values"])
+    try:
+        colors, depth = raster_reference(spec)
+    except (ValueError, KeyError, IndexError) as error:
+        print(f"[{RED}FAIL{NC}] {test_name} (raster reference: {error})")
+        return False
+    if colors is not None:
+        expected = values_to_bytes(spec.get("output_type", "float"), colors)
         for backend, data in outputs.items():
             ok, msg = compare_bytes(expected, data, spec)
             if not ok:
@@ -2673,20 +2678,29 @@ def run_raster_equiv_test(test_name: str, test_out: Path, spec: dict,
     # Depth readback is always float32; compare with the same tolerance as
     # the color output (or 0 by default). We synthesize a depth-only spec so
     # compare_bytes picks the float path.
-    if depth_check and "spirv" in depth_outputs:
-        depth_ref = depth_outputs["spirv"]
+    if depth_check:
+        depth_ref = depth_outputs.get("spirv")
+        depth_expected = values_to_bytes("float", depth) if depth is not None else None
         depth_spec = {
-            "tolerance": float(spec.get("depth_tolerance",
-                                        spec.get("tolerance", 0.0))),
+            "tolerance": float(spec.get("depth_tolerance", spec.get("tolerance", 0.0))),
             "output_type": "float",
         }
-        for backend, data in depth_outputs.items():
-            if backend == "spirv":
-                continue
-            ok, msg = compare_bytes(depth_ref, data, depth_spec)
-            if not ok:
+        for backend in outputs:
+            if backend not in depth_outputs:
                 test_failed = True
-                details.append(f"{backend} depth: {msg}")
+                details.append(f"{backend}: missing depth readback")
+                continue
+            data = depth_outputs[backend]
+            if backend != "spirv" and depth_ref is not None:
+                ok, msg = compare_bytes(depth_ref, data, depth_spec)
+                if not ok:
+                    test_failed = True
+                    details.append(f"{backend} depth: {msg}")
+            if depth_expected is not None:
+                ok, msg = compare_bytes(depth_expected, data, depth_spec)
+                if not ok:
+                    test_failed = True
+                    details.append(f"{backend} depth expected: {msg}")
     for e in dispatch_errors:
         test_failed = True
         details.append(e)
@@ -2705,7 +2719,7 @@ def run_raster_equiv_test(test_name: str, test_out: Path, spec: dict,
         extra.append("depth")
     if vbo_spec is not None:
         extra.append("vbo")
-    oracle = "CPU oracle" if "expected_values" in spec else "differential only"
+    oracle = "CPU oracle" if colors is not None else "differential only"
     tag = ", ".join(["raster", oracle, *extra])
     print(f"[{GREEN}PASS{NC}] {test_name} ({backend_names}, {tag})")
     return True
