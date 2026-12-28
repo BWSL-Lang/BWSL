@@ -35,16 +35,12 @@
 #include <unordered_set>
 #include <unordered_map>
 #include <csignal>
-#ifndef _WIN32
-#include <sys/wait.h>
-#else
+#ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #endif
 
-#ifdef USE_SPIRV_TOOLS_LIB
-#include "spirv-tools/libspirv.hpp"
-#endif
+#include "core/bwsl_spirv_tools.h"
 
 // SPIRV-Cross for in-process cross-compilation (much faster than CLI)
 // Must be included as a separate compilation unit due to macro conflicts with defs.h
@@ -540,85 +536,8 @@ std::string BuildGlslOutputPath(const std::string& outputStemPath,
     return BuildStageOutputPath(outputStemPath, stageName);
 }
 
-std::string GetTempSpirvPath() {
-    std::error_code ec;
-    fs::path tempDir = fs::temp_directory_path(ec);
-    if (ec || tempDir.empty()) {
-        ec.clear();
-        tempDir = fs::current_path(ec);
-    }
-    if (ec || tempDir.empty()) {
-        tempDir = ".";
-    }
-    auto now = std::chrono::high_resolution_clock::now().time_since_epoch().count();
-    std::stringstream name;
-    name << "bwslc_temp_" << now << "_" << std::hash<std::thread::id>{}(std::this_thread::get_id()) << ".spv";
-    return (tempDir / name.str()).string();
-}
-
-struct CommandResult {
-    bool launched = false;
-    int exitCode = -1;
-    std::string output;
-};
-
-CommandResult RunCommandWithStatus(const std::string& cmd) {
-    CommandResult commandResult;
-    FILE* pipe = nullptr;
-#if defined(_WIN32)
-    pipe = _popen(cmd.c_str(), "r");
-#else
-    pipe = popen(cmd.c_str(), "r");
-#endif
-    if (!pipe) return commandResult;
-
-    commandResult.launched = true;
-
-    char buffer[512];
-    while (fgets(buffer, sizeof(buffer), pipe)) {
-        commandResult.output += buffer;
-    }
-
-#if defined(_WIN32)
-    commandResult.exitCode = _pclose(pipe);
-#else
-    int status = pclose(pipe);
-    if (status == -1) {
-        commandResult.exitCode = -1;
-    } else if (WIFEXITED(status)) {
-        commandResult.exitCode = WEXITSTATUS(status);
-    } else if (WIFSIGNALED(status)) {
-        commandResult.exitCode = 128 + WTERMSIG(status);
-    } else {
-        commandResult.exitCode = status;
-    }
-#endif
-    return commandResult;
-}
-
 std::string RunCommand(const std::string& cmd) {
     return RunCommandWithStatus(cmd).output;
-}
-
-std::string ShellQuote(const fs::path& path) {
-    std::string text = path.string();
-#if defined(_WIN32)
-    std::string out = "\"";
-    for (char ch : text) {
-        if (ch == '"') out += "\\\"";
-        else out += ch;
-    }
-    out += "\"";
-    return out;
-#else
-    std::string out = "'";
-    for (char ch : text) {
-        if (ch == '\'') out += "'\\''";
-        else out += ch;
-    }
-    out += "'";
-    return out;
-#endif
 }
 
 std::string ExternalCommand(const fs::path& executable) {
@@ -1964,31 +1883,6 @@ static std::string BuildResourceBindingsJson(
 
 // Get SPIR-V disassembly using spirv-dis
 #ifdef USE_SPIRV_TOOLS_LIB
-std::string FormatSpirvToolsMessageLevel(spv_message_level_t level) {
-    switch (level) {
-        case SPV_MSG_FATAL:
-        case SPV_MSG_INTERNAL_ERROR:
-        case SPV_MSG_ERROR:
-            return "error";
-        case SPV_MSG_WARNING:
-            return "warning";
-        case SPV_MSG_INFO:
-            return "info";
-        case SPV_MSG_DEBUG:
-            return "debug";
-    }
-    return "message";
-}
-
-std::string FormatSpirvToolsMessage(spv_message_level_t level,
-                                    const spv_position_t& position,
-                                    const char* message) {
-    std::ostringstream out;
-    out << FormatSpirvToolsMessageLevel(level) << ": " << position.index << ": ";
-    out << (message ? message : "");
-    return out.str();
-}
-
 std::string GetSpirvDisassembly(const std::vector<u32>& spirv) {
     if (spirv.empty()) {
         return "";
@@ -2043,26 +1937,8 @@ bool HasSpirvValidator() {
 
 #ifdef USE_SPIRV_TOOLS_LIB
 ValidationResult ValidateSpirv(const std::vector<u32>& spirv) {
-    spvtools::SpirvTools tools(SPV_ENV_UNIVERSAL_1_6);
-    std::string diagnostics;
-    tools.SetMessageConsumer([&diagnostics](spv_message_level_t level,
-                                            const char*,
-                                            const spv_position_t& position,
-                                            const char* message) {
-        if (!diagnostics.empty()) {
-            diagnostics += "\n";
-        }
-        diagnostics += FormatSpirvToolsMessage(level, position, message);
-    });
-
-    if (tools.Validate(reinterpret_cast<const uint32_t*>(spirv.data()), spirv.size())) {
-        return {ValidationStatus::Passed, ""};
-    }
-
-    return {
-        ValidationStatus::Failed,
-        diagnostics.empty() ? "SPIR-V validation failed" : diagnostics
-    };
+    auto message = ValidateSpirvInMemory(spirv);
+    return {message.empty() ? ValidationStatus::Passed : ValidationStatus::Failed, std::move(message)};
 }
 #endif
 
@@ -2965,17 +2841,6 @@ static StageOutputResult WriteStageOutputs(const CompilerConfig& config,
         return output;
     }
 
-    struct ScopedTempFile {
-        bool enabled = false;
-        std::string path;
-
-        ~ScopedTempFile() {
-            if (!enabled || path.empty()) return;
-            std::error_code ec;
-            fs::remove(path, ec);
-        }
-    };
-
     const bool validationRequested = config.validationMode != ValidationMode::Off;
     const bool validatorAvailable = validationRequested && HasSpirvValidator();
 #ifdef USE_SPIRV_TOOLS_LIB
@@ -2998,13 +2863,17 @@ static StageOutputResult WriteStageOutputs(const CompilerConfig& config,
         crossCompileNeedsSpirvFile;
 
     std::string spvPath;
-    ScopedTempFile tempSpirv;
+    TemporarySpirv tempSpirv;
     if (needsSpirvFile) {
-        spvPath = config.outputSpirv ? (stageOutputPath + ".spv") : GetTempSpirvPath();
-        tempSpirv.enabled = !config.outputSpirv;
-        tempSpirv.path = spvPath;
-
-        if (!WriteBinaryFile(spvPath, result.spirv)) {
+        bool written;
+        if (config.outputSpirv) {
+            spvPath = stageOutputPath + ".spv";
+            written = WriteBinaryFile(spvPath, result.spirv);
+        } else {
+            written = tempSpirv.Write(result.spirv);
+            spvPath = tempSpirv.Path().string();
+        }
+        if (!written) {
             if (diagnostics) {
                 AddStageDiagnostic(*diagnostics,
                                    DiagnosticSeverity::Error,

@@ -4,6 +4,7 @@
 #undef main
 #include "core/bwsl_compiler_service_core.h"
 #include <cassert>
+#include <future>
 #include <map>
 #include <set>
 
@@ -330,6 +331,23 @@ static void CheckVariantCache(const std::filesystem::path& dir) {
     assert(!service.HasPipeline("Variants"));
 }
 
+static void CheckConcurrentValidation(const std::vector<u32>& vertex) {
+    // Independent compilations can validate different modules for the same
+    // stage at once. Each result must describe its own words.
+    const std::vector<u32> incomplete(vertex.begin(), vertex.begin() + 5);
+    std::vector<std::future<void>> tasks;
+    for (unsigned n = 0; n < 4; ++n) {
+        tasks.emplace_back(std::async(std::launch::async, [&, n]() {
+            for (unsigned i = 0; i < 4; ++i) {
+                bool valid = (i + n) % 2 == 0;
+                auto result = BWSL::ValidateSpirvBinary(valid ? vertex : incomplete, "vertex");
+                assert(result.empty() == valid);
+            }
+        }));
+    }
+    for (auto& task : tasks) task.get();
+}
+
 int main(int argc, char** argv) {
     CheckResourceBindings();
     CheckOptionalResourceSelection();
@@ -363,6 +381,7 @@ int main(int argc, char** argv) {
     assert(service.GetOrCompileVariant("Shadowing", "Main", 0) == shadowing);
     auto* valid = service.GetOrCompileVariant("Good", "Main", 0);
     assert(valid && !valid->vertexSpirv.empty() && !valid->fragmentSpirv.empty());
+    CheckConcurrentValidation(valid->vertexSpirv);
     assert(service.GetOrCompileVariant("Good", "Main", 0) == valid);
     for (int i=0; i<2; ++i) assert(service.GetOrCompileVariant("Bad", "Main", 0) == nullptr);
     for (int i=0; i<2; ++i) assert(service.GetOrCompileVariant("UnknownName", "Main", 0) == nullptr);
