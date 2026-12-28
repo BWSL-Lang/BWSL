@@ -13,7 +13,10 @@
 #undef f64
 #endif
 
-#if __has_include(<spirv_cross/spirv_msl.hpp>)
+#if defined(USE_SPIRV_CROSS_LIB)
+#include "SPIRV-Cross/spirv_msl.hpp"
+#define HAS_SPIRV_CROSS 1
+#elif __has_include(<spirv_cross/spirv_msl.hpp>)
 #include <spirv_cross/spirv_msl.hpp>
 #define HAS_SPIRV_CROSS 1
 #else
@@ -501,7 +504,20 @@ static id<MTLLibrary> CompileMSLInternal(
     
     NSError* error = nil;
     MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
-    options.fastMathEnabled = config.fastMathEnabled;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000 || __IPHONE_OS_VERSION_MAX_ALLOWED >= 180000
+    if (@available(macOS 15.0, iOS 18.0, *)) {
+        options.mathMode = config.fastMathEnabled ? MTLMathModeFast : MTLMathModeSafe;
+        options.mathFloatingPointFunctions = config.fastMathEnabled
+            ? MTLMathFloatingPointFunctionsFast : MTLMathFloatingPointFunctionsPrecise;
+    } else
+#endif
+    {
+        // The separate math options are unavailable on older operating systems.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        options.fastMathEnabled = config.fastMathEnabled;
+#pragma clang diagnostic pop
+    }
     
     // Set language version
     switch (config.metalLanguageVersion) {
