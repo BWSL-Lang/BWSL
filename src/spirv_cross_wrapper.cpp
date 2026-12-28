@@ -25,23 +25,9 @@
 #include "SPIRV-Cross/spirv_msl.cpp"
 #include "SPIRV-Cross/spirv_hlsl.cpp"
 
-namespace spirv_cross_wrapper {
+#include "spirv_cross_msl.h"
 
-static std::string MetalResourceBindingError(spirv_cross::CompilerMSL& compiler) {
-    const auto resources = compiler.get_shader_resources();
-    for (const auto& buffer : resources.uniform_buffers)
-        if (compiler.get_decoration(buffer.id, spv::DecorationBinding) >= 31)
-            return "error: Metal supports buffer bindings 0 through 30; reduce buffer resources or vertex-pulling attributes";
-    for (const auto& buffer : resources.storage_buffers)
-        if (compiler.get_decoration(buffer.id, spv::DecorationBinding) >= 31)
-            return "error: Metal supports buffer bindings 0 through 30; reduce buffer resources or vertex-pulling attributes";
-    for (const auto& sampler : resources.separate_samplers)
-        if (compiler.get_decoration(sampler.id, spv::DecorationBinding) >= 16)
-            return "error: Metal supports sampler bindings 0 through 15";
-    if (resources.separate_samplers.size() + resources.sampled_images.size() > 16)
-        return "error: Metal supports at most 16 active samplers";
-    return {};
-}
+namespace spirv_cross_wrapper {
 
 static uint32_t RequiredMSLVersion(const spirv_cross::CompilerMSL& compiler) {
     for (auto capability : compiler.get_declared_capabilities()) {
@@ -56,107 +42,6 @@ static uint32_t RequiredMSLVersion(const spirv_cross::CompilerMSL& compiler) {
         }
     }
     return spirv_cross::CompilerMSL::Options::make_msl_version(2, 0);
-}
-
-// Helper to add MSL resource bindings that preserve SPIR-V binding indices
-// Note: Metal only allows sampler indices 0-15, so we remap sampler bindings
-// to stay within this range while keeping texture bindings as-is.
-static void preserveBindingIndices(spirv_cross::CompilerMSL& compiler, spv::ExecutionModel stage) {
-    auto resources = compiler.get_shader_resources();
-    bool samplerSlots[16] = {};
-    for (const auto& res : resources.separate_samplers) {
-        uint32_t binding = compiler.get_decoration(res.id, spv::DecorationBinding);
-        if (binding >= 16) SPIRV_CROSS_THROW("Metal supports sampler bindings 0 through 15");
-        samplerSlots[binding] = true;
-    }
-    // A texture array's samplers take `count` consecutive slots.
-    auto allocateSamplerSlots = [&](uint32_t count) -> uint32_t {
-        for (uint32_t first = 0; first + count <= 16; ++first) {
-            uint32_t free = 0;
-            while (free < count && !samplerSlots[first + free]) ++free;
-            if (free < count) continue;
-            for (uint32_t slot = first; slot < first + count; ++slot) samplerSlots[slot] = true;
-            return first;
-        }
-        SPIRV_CROSS_THROW("Metal supports at most 16 active samplers");
-    };
-
-    // Helper lambda to add binding for a resource (non-sampler)
-    auto addBinding = [&](const spirv_cross::Resource& res) {
-        uint32_t set = compiler.get_decoration(res.id, spv::DecorationDescriptorSet);
-        uint32_t binding = compiler.get_decoration(res.id, spv::DecorationBinding);
-
-        spirv_cross::MSLResourceBinding mslBinding;
-        mslBinding.stage = stage;
-        mslBinding.desc_set = set;
-        mslBinding.binding = binding;
-        mslBinding.msl_buffer = binding;
-        mslBinding.msl_texture = binding;
-        mslBinding.msl_sampler = binding;  // Not used for non-sampler resources
-        compiler.add_msl_resource_binding(mslBinding);
-    };
-
-    // Helper lambda to add binding for combined image sampler
-    // Texture binding stays as-is, sampler binding is remapped to 0-15 range
-    auto addSampledImageBinding = [&](const spirv_cross::Resource& res) {
-        uint32_t set = compiler.get_decoration(res.id, spv::DecorationDescriptorSet);
-        uint32_t binding = compiler.get_decoration(res.id, spv::DecorationBinding);
-
-        spirv_cross::MSLResourceBinding mslBinding;
-        mslBinding.stage = stage;
-        mslBinding.desc_set = set;
-        mslBinding.binding = binding;
-        mslBinding.msl_buffer = binding;
-        mslBinding.msl_texture = binding;
-        // Remap sampler to sequential slots within 0-15 range
-        const auto& type = compiler.get_type(res.type_id);
-        mslBinding.msl_sampler = allocateSamplerSlots(type.array.empty() ? 1 : type.array[0]);
-        compiler.add_msl_resource_binding(mslBinding);
-    };
-
-    // Uniform buffers
-    for (const auto& res : resources.uniform_buffers) {
-        if (compiler.get_decoration(res.id, spv::DecorationBinding) >= 31)
-            SPIRV_CROSS_THROW("Metal supports buffer bindings 0 through 30; reduce buffer resources or vertex-pulling attributes");
-        addBinding(res);
-    }
-
-    // Storage buffers
-    for (const auto& res : resources.storage_buffers) {
-        if (compiler.get_decoration(res.id, spv::DecorationBinding) >= 31)
-            SPIRV_CROSS_THROW("Metal supports buffer bindings 0 through 30; reduce buffer resources or vertex-pulling attributes");
-        addBinding(res);
-    }
-
-    // Separate images (textures)
-    for (const auto& res : resources.separate_images) {
-        addBinding(res);
-    }
-
-    // Separate samplers - these also need remapped bindings
-    for (const auto& res : resources.separate_samplers) {
-        uint32_t set = compiler.get_decoration(res.id, spv::DecorationDescriptorSet);
-        uint32_t binding = compiler.get_decoration(res.id, spv::DecorationBinding);
-
-        spirv_cross::MSLResourceBinding mslBinding;
-        mslBinding.stage = stage;
-        mslBinding.desc_set = set;
-        mslBinding.binding = binding;
-        mslBinding.msl_buffer = binding;
-        mslBinding.msl_texture = binding;
-        mslBinding.msl_sampler = binding;
-        compiler.add_msl_resource_binding(mslBinding);
-    }
-
-    // Combined image samplers - texture binding preserved, sampler remapped
-    for (const auto& res : resources.sampled_images) {
-        addSampledImageBinding(res);
-    }
-
-    // Storage images
-    for (const auto& res : resources.storage_images) {
-        addBinding(res);
-    }
 }
 
 static bool LiteralStringEquals(const std::vector<uint32_t>& words,
@@ -699,37 +584,24 @@ static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words,
 
 } // namespace hlsl_rewrite
 
-std::string CompileToMSL(const std::vector<uint32_t>& spirv) {
-#ifdef SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS
-    // No exceptions - just compile (will abort on error)
+static std::string CompileToMSLImpl(const std::vector<uint32_t>& spirv) {
     spirv_cross::CompilerMSL compiler(spirv);
     spirv_cross::CompilerMSL::Options mslOpts;
     mslOpts.platform = spirv_cross::CompilerMSL::Options::macOS;
     mslOpts.msl_version = RequiredMSLVersion(compiler);
     compiler.set_msl_options(mslOpts);
     EnableLineDirectives(compiler, spirv);
-    if (auto error = MetalResourceBindingError(compiler); !error.empty()) return error;
-
-    // Preserve SPIR-V binding indices in Metal output
-    auto entry = compiler.get_entry_points_and_stages()[0];
-    preserveBindingIndices(compiler, entry.execution_model);
-
+    auto error = PreserveBindingIndices(compiler, compiler.get_execution_model(), compiler.get_shader_resources());
+    if (!error.empty()) return error;
     return CollapseLineDirectives(compiler.compile());
+}
+
+std::string CompileToMSL(const std::vector<uint32_t>& spirv) {
+#ifdef SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS
+    return CompileToMSLImpl(spirv);
 #else
     try {
-        spirv_cross::CompilerMSL compiler(spirv);
-        spirv_cross::CompilerMSL::Options mslOpts;
-        mslOpts.platform = spirv_cross::CompilerMSL::Options::macOS;
-        mslOpts.msl_version = RequiredMSLVersion(compiler);
-        compiler.set_msl_options(mslOpts);
-        EnableLineDirectives(compiler, spirv);
-        if (auto error = MetalResourceBindingError(compiler); !error.empty()) return error;
-
-        // Preserve SPIR-V binding indices in Metal output
-        auto entry = compiler.get_entry_points_and_stages()[0];
-        preserveBindingIndices(compiler, entry.execution_model);
-
-        return CollapseLineDirectives(compiler.compile());
+        return CompileToMSLImpl(spirv);
     } catch (const spirv_cross::CompilerError& e) {
         return std::string("error: ") + e.what();
     } catch (const std::exception& e) {

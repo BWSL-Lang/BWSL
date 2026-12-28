@@ -24,6 +24,10 @@
 #endif
 
 // Restore the macros after spirv_cross
+#if HAS_SPIRV_CROSS
+#include "spirv_cross_msl.h"
+#endif
+
 #ifdef BWSL_HAD_F32
 #define f32 float
 #undef BWSL_HAD_F32
@@ -46,7 +50,8 @@ static std::string ConvertSPIRVToMSL(
     MetalMiddlewareData* data,
     const std::vector<u32>& spirv,
     ShaderStage stage,
-    std::vector<MiddlewareCompilationResult::BindingRemap>* outRemaps
+    std::vector<MiddlewareCompilationResult::BindingRemap>* outRemaps,
+    std::string* outError
 );
 
 static id<MTLLibrary> CompileMSLInternal(
@@ -98,10 +103,10 @@ static MiddlewareCompilationResult Metal_CompileSPIRV(
     metalConfig.debugMode = config.debugMode;
     metalConfig.optimizationLevel = config.optimizationLevel;
     
-    std::string msl = ConvertSPIRVToMSL(data, spirv, stage, &result.bindingRemaps);
+    std::string msl = ConvertSPIRVToMSL(data, spirv, stage, &result.bindingRemaps, &result.errorMessage);
     
     if (msl.empty()) {
-        result.errorMessage = "Failed to convert SPIR-V to MSL";
+        if (result.errorMessage.empty()) result.errorMessage = "Failed to convert SPIR-V to MSL";
         return result;
     }
     
@@ -169,7 +174,7 @@ static std::string Metal_ConvertToSource(
     ShaderStage stage
 ) {
     MetalMiddlewareData* data = ctx->GetPlatformData<MetalMiddlewareData>();
-    return ConvertSPIRVToMSL(data, spirv, stage, nullptr);
+    return ConvertSPIRVToMSL(data, spirv, stage, nullptr, nullptr);
 }
 
 static bool Metal_SupportsFeature(ShaderMiddleware* ctx, const char* feature) {
@@ -310,10 +315,10 @@ MiddlewareCompilationResult CompileVariantMetal(
 
     auto compile = [&](const std::vector<u32>& spirv, ShaderStage stage,
                        const char* name, std::string& source) -> id<MTLLibrary> {
-        auto* remaps = stage == ShaderStage::Fragment ? nullptr : &result.bindingRemaps;
-        std::string msl = ConvertSPIRVToMSL(data, spirv, stage, remaps);
+        std::string msl = ConvertSPIRVToMSL(data, spirv, stage, &result.bindingRemaps, &result.errorMessage);
         if (msl.empty()) {
-            result.errorMessage = std::string("Failed to convert ") + name + " SPIR-V to MSL";
+            if (result.errorMessage.empty())
+                result.errorMessage = std::string("Failed to convert ") + name + " SPIR-V to MSL";
             return nil;
         }
         std::string error;
@@ -357,7 +362,8 @@ static std::string ConvertSPIRVToMSL(
     MetalMiddlewareData* data,
     const std::vector<u32>& spirv,
     ShaderStage stage,
-    std::vector<MiddlewareCompilationResult::BindingRemap>* outRemaps
+    std::vector<MiddlewareCompilationResult::BindingRemap>* outRemaps,
+    std::string* outError
 ) {
 #if HAS_SPIRV_CROSS
     try {
@@ -377,65 +383,43 @@ static std::string ConvertSPIRVToMSL(
         
         msl.set_msl_options(mslOptions);
         
-        // Configure resource bindings if needed
-        if (data->config.useExplicitBufferBindings) {
-            auto resources = msl.get_shader_resources();
-            
-            // Remap uniform buffers
-            for (const auto& ubo : resources.uniform_buffers) {
-                auto binding = msl.get_decoration(ubo.id, spv::DecorationBinding);
-                auto set = msl.get_decoration(ubo.id, spv::DecorationDescriptorSet);
-                
-                spirv_cross::MSLResourceBinding resourceBinding;
-                resourceBinding.stage = (stage == ShaderStage::Vertex) ? spv::ExecutionModelVertex :
-                                       (stage == ShaderStage::Fragment) ? spv::ExecutionModelFragment :
-                                       spv::ExecutionModelGLCompute;
-                resourceBinding.desc_set = set;
-                resourceBinding.binding = binding;
-                resourceBinding.msl_buffer = binding;
-                
-                msl.add_msl_resource_binding(resourceBinding);
-                
-                if (outRemaps) {
-                    MiddlewareCompilationResult::BindingRemap remap;
-                    remap.originalSet = set;
-                    remap.originalBinding = binding;
-                    remap.newBinding = binding;
-                    remap.name = ubo.name;
-                    outRemaps->push_back(remap);
-                }
-            }
-            
-            // Remap storage buffers (for vertex pulling)
-            for (const auto& ssbo : resources.storage_buffers) {
-                auto binding = msl.get_decoration(ssbo.id, spv::DecorationBinding);
-                auto set = msl.get_decoration(ssbo.id, spv::DecorationDescriptorSet);
-                
-                spirv_cross::MSLResourceBinding resourceBinding;
-                resourceBinding.stage = (stage == ShaderStage::Vertex) ? spv::ExecutionModelVertex :
-                                       (stage == ShaderStage::Fragment) ? spv::ExecutionModelFragment :
-                                       spv::ExecutionModelGLCompute;
-                resourceBinding.desc_set = set;
-                resourceBinding.binding = binding;
-                resourceBinding.msl_buffer = binding;
-                
-                msl.add_msl_resource_binding(resourceBinding);
-                
-                if (outRemaps) {
-                    MiddlewareCompilationResult::BindingRemap remap;
-                    remap.originalSet = set;
-                    remap.originalBinding = binding;
-                    remap.newBinding = binding;
-                    remap.name = ssbo.name;
-                    outRemaps->push_back(remap);
-                }
+        const auto resources = msl.get_shader_resources();
+        if (mslOptions.enable_decoration_binding && !mslOptions.argument_buffers) {
+            auto error = spirv_cross_wrapper::PreserveBindingIndices(msl, msl.get_execution_model(), resources);
+            if (!error.empty()) {
+                if (outError) *outError = std::move(error);
+                return {};
             }
         }
-        
-        return msl.compile();
-    }
-    catch (const spirv_cross::CompilerError& e) {
-        return "";
+
+        auto source = msl.compile();
+        if (outRemaps) {
+            // Read back the indices actually assigned by SPIRV-Cross. A single
+            // combined SPIR-V descriptor can occupy two different Metal slots.
+            using Remap = MiddlewareCompilationResult::BindingRemap;
+            auto record = [&](const spirv_cross::Resource& res, Remap::Kind kind, bool secondary = false) {
+                const auto index = secondary ? msl.get_automatic_msl_resource_binding_secondary(res.id)
+                                             : msl.get_automatic_msl_resource_binding(res.id);
+                if (index == ~0u) return;
+                outRemaps->push_back({msl.get_decoration(res.id, spv::DecorationDescriptorSet),
+                                      msl.get_decoration(res.id, spv::DecorationBinding),
+                                      index, res.name, stage, kind,
+                                      spirv_cross_wrapper::DescriptorCount(msl, res)});
+            };
+            for (const auto& res : resources.uniform_buffers) record(res, Remap::Kind::Buffer);
+            for (const auto& res : resources.storage_buffers) record(res, Remap::Kind::Buffer);
+            for (const auto& res : resources.separate_images) record(res, Remap::Kind::Texture);
+            for (const auto& res : resources.storage_images) record(res, Remap::Kind::Texture);
+            for (const auto& res : resources.separate_samplers) record(res, Remap::Kind::Sampler);
+            for (const auto& res : resources.sampled_images) {
+                record(res, Remap::Kind::Texture);
+                record(res, Remap::Kind::Sampler, true);
+            }
+        }
+        return source;
+    } catch (const spirv_cross::CompilerError& e) {
+        if (outError) *outError = e.what();
+        return {};
     }
 #else
     (void)data;

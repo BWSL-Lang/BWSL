@@ -71,7 +71,9 @@ static void Dispatch(id<MTLDevice> device, const MetalCompiledVariant& variant, 
     for (u32 i = 0; i < 32; ++i) assert(actual[i] == inputs[i] * gain + i);
 }
 
-static void Draw(id<MTLDevice> device, const MetalCompiledVariant& variant, float gain) {
+template<class Bind>
+static void DrawPixels(id<MTLDevice> device, const MetalCompiledVariant& variant,
+                       const float (&expected)[4], Bind bind) {
     NSString* entry = [NSString stringWithUTF8String:variant.functionName.c_str()];
     auto* pipeline = [MTLRenderPipelineDescriptor new];
     pipeline.vertexFunction = [variant.vertexLib newFunctionWithName:entry];
@@ -97,24 +99,7 @@ static void Draw(id<MTLDevice> device, const MetalCompiledVariant& variant, floa
     auto commands = [queue commandBuffer];
     auto encoder = [commands renderCommandEncoderWithDescriptor:pass];
     [encoder setRenderPipelineState:state];
-    const float positions[] = {-1, -1, 3, -1, -1, 3};
-    const float weights[] = {2, 2, 2};
-    const float tint[] = {0.25f, 0.5f, 0.75f, 1};
-    const auto& core = *variant.coreVariant;
-    assert(core.attributeBindings.size() == 2 && core.resources.size() == 1);
-    const auto base = core.attributeBindings[0].binding;
-    if (variant.vertexMode == Mode::SeparateBuffers) {
-        [encoder setVertexBytes:positions length:sizeof(positions) atIndex:base];
-        [encoder setVertexBytes:weights length:sizeof(weights) atIndex:core.attributeBindings[1].binding];
-    } else {
-        const u32 offsets[] = {8, 0, 40};
-        unsigned char packed[64]{};
-        std::memcpy(packed + offsets[0], positions, sizeof(positions));
-        std::memcpy(packed + offsets[2], weights, sizeof(weights));
-        [encoder setVertexBytes:packed length:sizeof(packed) atIndex:base];
-        [encoder setVertexBytes:offsets length:sizeof(offsets) atIndex:base + 1];
-    }
-    [encoder setFragmentBytes:tint length:sizeof(tint) atIndex:core.resources[0].binding];
+    bind(encoder);
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [encoder endEncoding];
 
@@ -129,8 +114,81 @@ static void Draw(id<MTLDevice> device, const MetalCompiledVariant& variant, floa
     assert(commands.status == MTLCommandBufferStatusCompleted);
     for (unsigned y = 0; y < 2; ++y) {
         auto row = static_cast<const float*>(pixels.contents) + y * 64;
-        for (unsigned i = 0; i < 8; ++i) assert(row[i] == tint[i % 4] * 2 * gain);
+        for (unsigned i = 0; i < 8; ++i) assert(row[i] == expected[i % 4]);
     }
+}
+
+static void Draw(id<MTLDevice> device, const MetalCompiledVariant& variant, float gain) {
+    const float tint[] = {0.25f, 0.5f, 0.75f, 1};
+    const float expected[] = {0.5f * gain, gain, 1.5f * gain, 2 * gain};
+    DrawPixels(device, variant, expected, [&](id<MTLRenderCommandEncoder> encoder) {
+        const float positions[] = {-1, -1, 3, -1, -1, 3};
+        const float weights[] = {2, 2, 2};
+        const auto& core = *variant.coreVariant;
+        assert(core.attributeBindings.size() == 2 && core.resources.size() == 1);
+        const auto base = core.attributeBindings[0].binding;
+        if (variant.vertexMode == Mode::SeparateBuffers) {
+            [encoder setVertexBytes:positions length:sizeof(positions) atIndex:base];
+            [encoder setVertexBytes:weights length:sizeof(weights) atIndex:core.attributeBindings[1].binding];
+        } else {
+            const u32 offsets[] = {8, 0, 40};
+            unsigned char packed[64]{};
+            std::memcpy(packed + offsets[0], positions, sizeof(positions));
+            std::memcpy(packed + offsets[2], weights, sizeof(weights));
+            [encoder setVertexBytes:packed length:sizeof(packed) atIndex:base];
+            [encoder setVertexBytes:offsets length:sizeof(offsets) atIndex:base + 1];
+        }
+        [encoder setFragmentBytes:tint length:sizeof(tint) atIndex:core.resources[0].binding];
+    });
+}
+
+static void WriteTextureShader(const std::filesystem::path& dir) {
+    // Keep the texture above Metal's highest sampler slot (15).
+    std::ofstream source(dir / "Textured.bwsl");
+    source << "pipeline Textured { resources { ";
+    for (unsigned i = 0; i < 17; ++i) source << "pad" << i << ": float ";
+    source << "images: texture2D[2] } pass \"Main\" { use resources { ";
+    for (unsigned i = 0; i < 17; ++i) source << "pad" << i << ", ";
+    source << R"(images }
+        vertex {
+            float2[3] triangle = {float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
+            output.position = float4(triangle[input.vertex_id], 0.0, 1.0);
+        }
+        fragment { output.color = sample(resources.images[1], float2(0.5)); }
+    } })";
+}
+
+static void DrawTexture(id<MTLDevice> device, const MetalCompiledVariant& variant) {
+    using Remap = BWSL::MiddlewareCompilationResult::BindingRemap;
+    const auto& bindings = variant.bindingRemaps;
+    assert(bindings.size() == 2);
+    const auto& resource = variant.coreVariant->resources.at(0);
+    assert(resource.binding == 17);
+    const float expected[] = {1, 0, 1, 1};
+    DrawPixels(device, variant, expected, [&](id<MTLRenderCommandEncoder> encoder) {
+        for (const auto& binding : bindings) {
+            assert(binding.stage == ShaderStage::Fragment && binding.count == 2);
+            assert(binding.originalSet == resource.set && binding.originalBinding == resource.binding);
+            if (binding.kind == Remap::Kind::Texture) {
+                assert(binding.newBinding == 17);
+                auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                             width:1 height:1 mipmapped:NO];
+                desc.usage = MTLTextureUsageShaderRead;
+                const uint8_t pixels[2][4] = {{0, 255, 0, 255}, {255, 0, 255, 255}};
+                for (u32 i = 0; i < binding.count; ++i) {
+                    auto texture = [device newTextureWithDescriptor:desc];
+                    [texture replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0
+                                 withBytes:pixels[i] bytesPerRow:4];
+                    [encoder setFragmentTexture:texture atIndex:binding.newBinding + i];
+                }
+            } else {
+                assert(binding.kind == Remap::Kind::Sampler && binding.newBinding == 0);
+                auto sampler = [device newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+                for (u32 i = 0; i < binding.count; ++i)
+                    [encoder setFragmentSamplerState:sampler atIndex:binding.newBinding + i];
+            }
+        }
+    });
 }
 
 int main(int argc, char** argv) {
@@ -144,10 +202,15 @@ int main(int argc, char** argv) {
             WriteShader(dir, name, 1);
             config.passes.emplace_back().descriptor.pipelineName = name;
         }
+        WriteTextureShader(dir);
+        config.passes.emplace_back().descriptor.pipelineName = "Textured";
         WriteCompute(dir, 3);
         config.passes.emplace_back().descriptor.pipelineName = "Pulse";
         BWSLCompilerService service;
         service.Initialize(device, config, dir.string());
+        auto* textured = service.GetOrCompileVariant("Textured", "Main", 0);
+        assert(textured);
+        DrawTexture(device, *textured);
         auto get = [&](Mode mode) {
             return service.GetOrCompileVariant("Stream", "Main", 7, mode);
         };
@@ -239,6 +302,6 @@ int main(int argc, char** argv) {
         Dispatch(device, *pulse, 5);
         service.Shutdown();
         assert(!service.GetDevice());
-        std::puts("Metal service: seven draws, two dispatches, cache separation and hot reload passed");
+        std::puts("Metal service: eight draws, two dispatches, cache separation and hot reload passed");
     }
 }
