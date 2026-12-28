@@ -347,6 +347,8 @@ void PrintUsage(const char* programName) {
     printf("  -validation <auto|strict|off>\n");
     printf("                 SPIR-V validation mode (default: auto)\n");
     printf("  -no-validate   Alias for -validation off (faster compilation)\n");
+    printf("  --list-optimizations\n");
+    printf("                 Print optimization and group metadata as JSON. Use alone.\n");
     printf("  --optimizations <list>\n");
     printf("                 Optimizations to run: at most one group (%s;\n",
            Optimizations::ListGroups().c_str());
@@ -1366,6 +1368,46 @@ void DumpIR(const IRProgram& prog) {
 // Escape a string for JSON output
 std::string EscapeJsonString(const std::string& str) {
     return ReflectionJson::EscapeJsonString(str);
+}
+
+// Emit both directions of membership from the same masks used by
+// --optimizations. Registry order is stable, including empty groups.
+static void PrintOptimizationCatalog() {
+    using namespace Optimizations;
+    auto quote = [](const char* text) { return "\"" + EscapeJsonString(text) + "\""; };
+    std::string json = "{\n  \"optimizations\": [";
+    bool first = true;
+    for (const auto& opt : OPTIMIZATIONS) {
+        if (!first) json += ',';
+        first = false;
+        json += "\n    {\"key\": " + quote(opt.name) +
+                ", \"description\": " + quote(opt.description) + ", \"groups\": [";
+        bool firstGroup = true;
+        for (const auto& group : GROUPS) {
+            if (!IsEnabled(GroupSet(group), opt.id)) continue;
+            if (!firstGroup) json += ", ";
+            firstGroup = false;
+            json += quote(group.name);
+        }
+        json += "], \"longDescription\": " + quote(opt.longDescription) + "}";
+    }
+    json += "\n  ],\n  \"groups\": [";
+    first = true;
+    for (const auto& group : GROUPS) {
+        if (!first) json += ',';
+        first = false;
+        json += "\n    {\"name\": " + quote(group.name) + ", \"optimizations\": [";
+        bool firstOpt = true;
+        for (const auto& opt : OPTIMIZATIONS) {
+            if (!IsEnabled(GroupSet(group), opt.id)) continue;
+            if (!firstOpt) json += ", ";
+            firstOpt = false;
+            json += quote(opt.name);
+        }
+        json += "]}";
+    }
+    json += "\n  ]\n}";
+    puts(json.c_str());
 }
 
 static bool IsErrorsJsonArg(const std::string& arg) {
@@ -2583,6 +2625,7 @@ CompileResult CompileShaderStage(
             result.error = wgslBuilder.Error();
             return result;
         }
+        wgslBuilder.SetOptimizations(optimizations);
         wgslBuilder.SetComputeWorkgroupSize(shaderStageData->workgroupSizeX,
                                            shaderStageData->workgroupSizeY,
                                            shaderStageData->workgroupSizeZ);
@@ -3404,6 +3447,11 @@ int main(int argc, char* argv[]) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
 
+    if (argc == 2 && std::string_view(argv[1]) == "--list-optimizations") {
+        PrintOptimizationCatalog();
+        return 0;
+    }
+
     CompilerConfig config;
     config.errorsJson = ArgsRequestErrorsJson(argc, argv);
     static constexpr size_t DIAGNOSTIC_ARENA_SIZE = 4 * 1024 * 1024;
@@ -3427,6 +3475,16 @@ int main(int argc, char* argv[]) {
     };
 
     try {
+    // Check before early exits (including --help) and before any option
+    // can consume the standalone command as a value.
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--list-optimizations") {
+            diagnostics.AddMessage(DiagnosticSeverity::Error, DiagnosticPhase::CLI,
+                                   DiagnosticMessageId::ListOptimizationsAlone);
+            return emitFailure();
+        }
+    }
+
     for (int i = 1; i < argc; ++i) {
         std::string_view flag = argv[i];
         if (flag != "--format" && flag != "--format-check") continue;

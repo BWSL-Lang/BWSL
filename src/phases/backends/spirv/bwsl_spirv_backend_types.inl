@@ -62,30 +62,17 @@ u32 SPIRVBuilder::GetFunctionTypeId(u32 return_type, u32 *param_types,
   return func_type_id;
 }
 
-u32 SPIRVBuilder::GetStructTypeId(u32 structTypeHash) {
-  // Check if we already have this struct type
-  for (u32 i = 0; i < structTypeCount; i++) {
-    if (structTypeHashes[i] == structTypeHash && structTypeIds[i] != 0) {
-      return structTypeIds[i];
-    }
-  }
+const u32 *SPIRVBuilder::GetStructTypeOperands(u32 structTypeHash, u32 *memberCount) {
+  if (!ir || !ir->structTypes) return nullptr;
 
-  // Find the struct type info in IR
-  if (!ir || !ir->structTypes) {
-    return 0;
-  }
-
-  const IR::IRProgram::StructTypeInfo *structInfo = nullptr;
-  for (u32 i = 0; i < ir->structTypeCount; i++) {
-    if (ir->structTypes[i].nameHash == structTypeHash) {
-      structInfo = &ir->structTypes[i];
-      break;
-    }
-  }
-
-  if (!structInfo || structInfo->fieldCount == 0) {
-    return 0;
-  }
+  u32 index = 0;
+  while (index < ir->structTypeCount && ir->structTypes[index].nameHash != structTypeHash)
+    ++index;
+  if (index == ir->structTypeCount) return nullptr;
+  const auto *structInfo = &ir->structTypes[index];
+  if (memberCount) *memberCount = structInfo->fieldCount;
+  if (!structInfo->fieldCount) return nullptr;
+  if (structTypeOperands[index]) return structTypeOperands[index];
 
   // Allocate the struct type ID
   u32 struct_type_id = AllocateId();
@@ -186,46 +173,21 @@ u32 SPIRVBuilder::GetStructTypeId(u32 structTypeHash) {
     }
   }
 
-  // Cache the struct type and its field type IDs
-  if (structTypeCount < 64) {
-    u32 structIdx = structTypeCount;
-    structTypeHashes[structIdx] = structTypeHash;
-    structTypeIds[structIdx] = struct_type_id;
-
-    // Store all field type IDs for later lookup (no fixed field-count cap)
-    u32 *fieldIds =
-        (u32 *)arena->Allocate(fieldCount * sizeof(u32), alignof(u32));
-    if (fieldIds) {
-      for (u32 i = 0; i < fieldCount; i++) {
-        fieldIds[i] = ops[1 + i];
-      }
-      structFieldTypeIds[structIdx] = fieldIds;
-      structFieldCounts[structIdx] = fieldCount;
-    } else {
-      structFieldTypeIds[structIdx] = nullptr;
-      structFieldCounts[structIdx] = 0;
-    }
-
-    structTypeCount++;
-  }
-
-  return struct_type_id;
+  // The operand list lives in the builder arena until emission finishes.
+  structTypeOperands[index] = ops;
+  return ops;
 }
 
-// The type a struct declares for a member. Array members are the struct's own
-// OpTypeArray (with its ArrayStride), which an access chain must match.
-// Returns 0 when the struct isn't in the field-type cache.
+u32 SPIRVBuilder::GetStructTypeId(u32 structTypeHash) {
+  const u32 *ops = GetStructTypeOperands(structTypeHash);
+  return ops ? ops[0] : 0;
+}
+
+// An access chain must use the exact member type, including ArrayStride.
 u32 SPIRVBuilder::GetStructMemberTypeId(u32 structTypeHash, u32 fieldIndex) {
-  if (GetStructTypeId(structTypeHash) == 0)
-    return 0;
-  for (u32 i = 0; i < structTypeCount; i++) {
-    if (structTypeHashes[i] == structTypeHash) {
-      if (structFieldTypeIds[i] && fieldIndex < structFieldCounts[i])
-        return structFieldTypeIds[i][fieldIndex];
-      return 0;
-    }
-  }
-  return 0;
+  u32 count = 0;
+  const u32 *ops = GetStructTypeOperands(structTypeHash, &count);
+  return ops && fieldIndex < count ? ops[1 + fieldIndex] : 0;
 }
 
 // ============= Texture Type Management =============

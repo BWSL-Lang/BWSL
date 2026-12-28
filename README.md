@@ -326,6 +326,7 @@ same tokens and comments before printing it.
 | `-debug-info` | Emit source-level debug info for GPU debuggers (implies `-debug-names`); see [Source debugging](#source-debugging) |
 | `-validation auto\|strict\|off` | Control SPIR-V validation (`auto` is default; linked native builds validate in-process) |
 | `-no-validate` | Alias for `-validation off` |
+| `--list-optimizations` | Print the optimization catalog as JSON. Use this flag alone |
 | `--optimizations <list>` | Choose optimizations: at most one group (`off`, `default`, `amd`, `nvidia`, `intel`) plus names to enable, or to disable with `no-` (e.g. `amd,no-dead-values`). Names override the group; `default` applies when no group is given. See below |
 | `-internals` | Output SPIR-V disassembly and IR to JSON |
 
@@ -367,6 +368,21 @@ follows the source closely, combine it with `--optimizations off`.
 
 ### Optimizations
 
+Run `bwslc --list-optimizations` on its own to read the compiler's catalog.
+It writes a single JSON object to standard output. Editors can use the two
+arrays to populate a picker and show which options each preset enables.
+
+- Each `optimizations` entry has a `key` accepted by `--optimizations`, a
+  plain text `description`, a list of group names in `groups`, and an HTML
+  `longDescription` with an example.
+- Each `groups` entry has a `name` and an `optimizations` array of enabled
+  keys. The `off` group has an empty list. An option with no groups can
+  still be enabled by key.
+
+For example, `bwslc --list-optimizations | jq '.groups[] | select(.name == "default")'`
+shows the default set. Combining the flag with another argument produces
+diagnostic `BWSL0105`.
+
 `--optimizations` takes a comma-separated list. A group picks a starting
 set; names then enable optimizations (`dead-values`) or disable them
 (`no-dead-values`), wherever they appear in the list, so
@@ -390,7 +406,7 @@ what is known to help or hurt on that vendor; today they equal `default`.
 | `common-subexpressions` | A value computed again is reused |
 | `select-ternaries` | A cheap, side-effect-free `?:` evaluates both arms and selects |
 | `speculate-logical-ops` | A cheap, side-effect-free right operand of `&&`/`\|\|` is evaluated without a branch |
-| `array-fill-stores` | SPIR-V: an array filled element by element, in order, is stored at once |
+| `array-fill-stores` | SPIR-V and WGSL: an array filled element by element, in order, is stored at once. WGSL: one filled once with constants gets them in its declaration |
 | `gles-const-tables` | `-gles-direct`: an array filled once with constants gets them in its declaration |
 | `enforce-branch-hints` | `@branch if`: `&&`/`\|\|` inside branch on every operand, and values merged after it stay in memory, so drivers that ignore the branch hint (AMD's) keep the branch |
 | `split-structs` | A local struct variable becomes one variable per field, so fields fold, merge and get removed like other variables. New: in no group yet |

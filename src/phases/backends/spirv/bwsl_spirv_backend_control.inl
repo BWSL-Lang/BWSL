@@ -6,29 +6,18 @@
 namespace BWSL {
 
 u32 SPIRVBuilder::TranslateArrayStoreSequence(u32 first, u32 end) {
-    if (ir->opcodes[first] != IR::OP_ARRAY_STORE ||
-        !Optimizations::IsEnabled(optimizations, OptimizationId::ARRAY_FILL_STORES)) return 0;
-  u16 base = ir->destinations[first];
-  if (base >= ir->registerCount || !ir->registerStorageInfo ||
-      !(ir->registerStorageInfo[base] & IR::IRProgram::STORAGE_IS_LOCAL_ARRAY)) return 0;
-  u32 array = ir->registerStorageInfo[base] >> IR::IRProgram::STORAGE_BINDING_SHIFT;
-  if (array >= ir->localArrayCount) return 0;
-  u32 count = ir->localArraySizes[array];
-  // Stay inside the current basic block and the SPIR-V instruction word limit.
-  // Partial writes and sequences interrupted by an expression retain their
-  // original element stores, so no reads or side effects move across a write.
-  if (count == 0 || count > end - first || count > 0xFFFF - 3) return 0;
-  bool constant = true;
-  for (u32 i = 0; i < count; ++i) {
-    u32 inst = first + i;
-    if (ir->opcodes[inst] != IR::OP_ARRAY_STORE || ir->destinations[inst] != base) return 0;
-    u16 index = ir->GetOperand(inst, 0);
-    if (!IR::IsUintConstant(index) || ir->uintConstants[IR::UintConstantIndex(index)] != i) return 0;
-    u16 value = ir->GetOperand(inst, 1);
-    if (value == 0xFFFF) return 0;
-    constant &= IR::IsConstant(value) ||
-                (value < idCapacity && constantComposites[value]);
-  }
+    if (!Optimizations::IsEnabled(optimizations, OptimizationId::ARRAY_FILL_STORES)) return 0;
+    // Stay inside the current basic block and the SPIR-V instruction word limit.
+    // Partial writes and sequences interrupted by an expression retain their
+    // original element stores, so no reads or side effects move across a write.
+    u32 count = IR::GetArrayFillLength(ir, first, end);
+    if (count == 0 || count > 0xFFFF - 3) return 0;
+    u32 array = ir->registerStorageInfo[ir->destinations[first]] >> IR::IRProgram::STORAGE_BINDING_SHIFT;
+    bool constant = true;
+    for (u32 i = 0; i < count; ++i) {
+        u16 value = ir->GetOperand(first + i, 1);
+        constant &= IR::IsConstant(value) || (value < idCapacity && constantComposites[value]);
+    }
   std::vector<u32> values;
   values.reserve(count);
   for (u32 i = 0; i < count; ++i) values.push_back(GetSpirvId(ir->GetOperand(first + i, 1)));

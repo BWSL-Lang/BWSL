@@ -103,6 +103,15 @@ pipeline Y{pass "\"//pass\""{}}
                     self.assertEqual(result.returncode, 2)
                     self.assertFalse(result.stdout)
 
+        def test_formatter_and_optimization_listing_are_exclusive(self):
+            for flag in ("--format", "--format-check"):
+                for args in ((flag, "--list-optimizations"), ("--list-optimizations", flag)):
+                    with self.subTest(args=args):
+                        result = self.invoke(*args)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertFalse(result.stdout)
+                        self.assertIn(b"BWSL0105", result.stderr)
+
         def test_preserve_line_sensitive_bounds_and_shader_binary(self):
             source = '''pipeline P{attributes{@bounds(>=0,<=1) position:float2
 @bounds(>=0) amount:float

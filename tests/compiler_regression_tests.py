@@ -71,6 +71,55 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         res = _run([compiler, src, "-spv", "-gles", "-validation", "strict", "-o", out], root)
         check("struct_over_32_fields", res.returncode == 0, res.stdout)
 
+        # Both dimensions of the struct metadata can outgrow their old
+        # capacities. Registering nested types also grows the tables while
+        # the outer struct's layout is still being computed.
+        from local_debug_names_tests import instructions
+        for nested in (False, True):
+            name = "many_nested_structs" if nested else "wide_uniform"
+            count = 80 if nested else 300
+            types = "\n".join(
+                f"    struct T{i} {{ float a; float b; float c; float4[2] values; }};"
+                for i in range(count)) if nested else ""
+            fields = "\n".join(f"        T{i} e{i};" if nested else f"        float4 e{i};"
+                               for i in range(count))
+            suffix = ".values[uint(input.position.x) % 2u]" if nested else ""
+            src = _write_lf(root / f"{name}.bwsl", f"""pipeline Growth {{
+{types}
+    struct Params {{
+{fields}
+    }};
+    resources {{ data: Params }}
+    pass "P" {{
+        use resources {{ data }}
+        vertex {{ output.position = float4(0.0, 0.0, 0.0, 1.0); }}
+        fragment {{
+            output.color = resources.data.e0{suffix} + resources.data.e{count-1}{suffix};
+        }}
+    }}
+}}
+""")
+            out = root / name
+            out.mkdir()
+            res = _run([compiler, src, "-spv", "-glsl", "-wgsl", "-validation", "strict",
+                        "-o", out], root)
+            ok = res.returncode == 0
+            detail = res.stdout
+            if ok:
+                ops = list(instructions(out / f"{name}.frag.spv"))
+                # OpTypeStruct operands are the result ID and member types.
+                parents = [args[0] for op, args in ops if op == 30 and len(args) == count + 1]
+                offsets = {args[1]: args[3] for op, args in ops if op == 72 and
+                           args[0] in parents and args[2] == 35}  # Offset
+                stride = 48 if nested else 16
+                expected = {i: i * stride for i in range(count)}
+                glsl = (out / f"{name}.frag").read_text(encoding="utf-8")
+                wgsl = (out / f"{name}.frag.wgsl").read_text(encoding="utf-8")
+                ok = (len(parents) == 1 and offsets == expected and
+                      f".e{count-1}" in glsl and f"array<vec4<u32>, {count * stride // 16}>" in wgsl)
+                detail = f"{len(parents)} parent structs, {len(offsets)} offsets, last={offsets.get(count-1)}"
+            check(name, ok, detail)
+
         # 2. Module function with >16 parameters (20 float parameters).
         params = ", ".join(f"float p{i}" for i in range(20))
         expr = " + ".join(f"p{i}" for i in range(20))

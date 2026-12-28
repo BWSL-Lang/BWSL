@@ -60,16 +60,12 @@ void SPIRVBuilder::Initialize(BWSL_Arena *arena, IR::IRProgram *ir,
   compositeTypeIds = (u32 *)arena->Allocate(256 * sizeof(u32), 64);
   compositeTypeHashes = (u32 *)arena->Allocate(256 * sizeof(u32), 64);
 
-  // Initialize struct type tracking
-  structTypeCount = 0;
-  structTypeIds = (u32 *)arena->Allocate(64 * sizeof(u32), 64);
-  structTypeHashes = (u32 *)arena->Allocate(64 * sizeof(u32), 64);
-  memset(structTypeIds, 0, 64 * sizeof(u32));
-  memset(structTypeHashes, 0, 64 * sizeof(u32));
-
-  // Initialize per-struct field type ID slices (allocated on demand per struct)
-  memset(structFieldTypeIds, 0, sizeof(structFieldTypeIds));
-  memset(structFieldCounts, 0, sizeof(structFieldCounts));
+  structTypeOperands = nullptr;
+  if (ir->structTypeCount) {
+    size_t bytes = ir->structTypeCount * sizeof(*structTypeOperands);
+    structTypeOperands = static_cast<const u32 **>(arena->Allocate(bytes, 64));
+    memset(structTypeOperands, 0, bytes);
+  }
 
   // Initialize struct array field tracking (tracks registers holding struct
   // field arrays)
