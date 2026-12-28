@@ -49,6 +49,45 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         mods = root / "mods"
         mods.mkdir()
 
+        for spelling in ("bool", "bool3", "mat2", "mat3", "mat4", "double", "uint64",
+                         "texture2D", "sampler", "void", "Unknown"):
+            source = _write_lf(root / f"attribute_{spelling}.bwsl",
+                               f"pipeline Bad {{ attributes {{ position: {spelling} }} }}")
+            result = _run([compiler, source, "-check", "-errors-json"], root)
+            diagnostics = json.loads(result.stdout)["diagnostics"]
+            check(f"attribute_{spelling}", result.returncode != 0 and len(diagnostics) == 1 and
+                  diagnostics[0]["phase"] == "parse" and "Vertex attributes must use" in
+                  diagnostics[0]["message"], result.stdout)
+
+        # A new block continues location numbering. The alias denotes the
+        # physical input type in both the generated shader and reflection.
+        source = _write_lf(root / "locations.bwsl", """pipeline Locations {
+    using Index = uint2
+    attributes { position: float3 }
+    attributes { weight: float }
+    attributes { ids: Index }
+    pass "P" {
+        use attributes { ids, position, weight }
+        vertex { output.position = float4(attributes.position * weight, float(attributes.ids.y)); }
+    }
+}
+""")
+        for flag in ("-all", "-spv", "-wgsl", "-gles-direct"):
+            out = root / f"locations{flag}"
+            result = _run([compiler, source, flag, "-bindings", "-validation", "strict", "-o", out], root)
+            if flag == "-wgsl":
+                bindings = out / "locations.vert.wgsl.bindings.json"
+                inputs = json.loads(bindings.read_text())["inputs"] if bindings.exists() else []
+                actual = {a["location"]: a["type"] for a in inputs}
+                expected = {0: "FLOAT3", 1: "FLOAT", 2: "UINT2"}
+            else:
+                bindings = out / "locations.bindings.json"
+                attrs = json.loads(bindings.read_text())["attributes"] if bindings.exists() else []
+                actual = {a["name"]: (a["location"], a["type"]) for a in attrs}
+                expected = {"position": (0, "float3"), "weight": (1, "float"), "ids": (2, "uint2")}
+            check(f"attribute_locations{flag}", result.returncode == 0 and actual == expected,
+                  f"{result.stdout}\n{actual=}")
+
         # Pulling three vertex streams shifts the last uniform beyond Metal
         # buffer 30. The second layout also fills every low set-zero gap
         # with textures, so an array has to move without splitting it.

@@ -1194,18 +1194,9 @@ struct IRLowering {
   u32 FindOutputSlot(u32 nameHash);
   CoreType PartialOutputType(u32 nameHash);
 
-  u32 GetAttributeIndex(u32 nameHash);
-  const DeclaredBounds *GetAttributeBounds(u32 nameHash);
-
+  const AttributeDeclData *FindAttribute(u32 nameHash) const;
+  u16 LowerAttribute(NodeRef ref, u32 nameHash);
   u32 GetInputSlotIndex(u32 nameHash);
-
-  // Get the type of a fragment shader input (varying) from the pipeline
-  // attributes
-  CoreType GetInputTypeFromAttribute(u32 nameHash);
-
-  // Check if an attribute is compressed and return appropriate type
-  // Returns UINT for compressed attributes (raw packed data), otherwise INVALID
-  CompressionFormat GetAttributeCompression(u32 attrIndex);
 
   CoreType GetRegisterType(u16 reg);
 
