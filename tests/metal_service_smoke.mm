@@ -20,6 +20,55 @@ static void WriteShader(const std::filesystem::path& dir, const std::string& nam
     })";
 }
 
+static void WriteCompute(const std::filesystem::path& dir, unsigned gain) {
+    std::ofstream(dir / "Pulse.bwsl") << R"(pipeline Pulse {
+        resources { values: buffer<uint> result: buffer<uint> }
+        pass "Run" {
+            use resources { result, values }
+            compute "Main" [4,2,2] {
+                uint3 p = input.global_id;
+                uint i = p.x + 8u * (p.y + 2u * p.z);
+                resources.result[i] = resources.values[i] * )" << gain << R"(u + i;
+            }
+        }
+    })";
+}
+
+static void Dispatch(id<MTLDevice> device, const MetalCompiledVariant& variant, u32 gain) {
+    assert(variant.computeLib && !variant.vertexLib && !variant.fragmentLib);
+    assert(!variant.computeSource.empty());
+    NSString* entry = [NSString stringWithUTF8String:variant.functionName.c_str()];
+    auto function = [variant.computeLib newFunctionWithName:entry];
+    assert(function);
+    NSError* error = nil;
+    auto state = [device newComputePipelineStateWithFunction:function error:&error];
+    if (!state) NSLog(@"%@", error);
+    assert(state);
+    u32 inputs[32];
+    for (u32 i = 0; i < 32; ++i) inputs[i] = i * 7 + 5;
+    auto source = [device newBufferWithBytes:inputs length:sizeof(inputs) options:MTLResourceStorageModeShared];
+    auto result = [device newBufferWithLength:sizeof(inputs) options:MTLResourceStorageModeShared];
+    std::memset(result.contents, 0xff, sizeof(inputs));
+    auto queue = [device newCommandQueue];
+    auto commands = [queue commandBuffer];
+    auto encoder = [commands computeCommandEncoder];
+    [encoder setComputePipelineState:state];
+    const auto& core = *variant.coreVariant;
+    assert(core.resources.size() == 2 && core.attributeBindings.empty());
+    for (const auto& resource : core.resources) {
+        assert(resource.name == "values" || resource.name == "result");
+        [encoder setBuffer:(resource.name == "values" ? source : result) offset:0 atIndex:resource.binding];
+    }
+    [encoder dispatchThreadgroups:MTLSizeMake(2, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(core.workgroupSizeX, core.workgroupSizeY, core.workgroupSizeZ)];
+    [encoder endEncoding];
+    [commands commit];
+    [commands waitUntilCompleted];
+    assert(commands.status == MTLCommandBufferStatusCompleted);
+    auto actual = static_cast<const u32*>(result.contents);
+    for (u32 i = 0; i < 32; ++i) assert(actual[i] == inputs[i] * gain + i);
+}
+
 static void Draw(id<MTLDevice> device, const MetalCompiledVariant& variant, float gain) {
     NSString* entry = [NSString stringWithUTF8String:variant.functionName.c_str()];
     auto* pipeline = [MTLRenderPipelineDescriptor new];
@@ -93,6 +142,8 @@ int main(int argc, char** argv) {
             WriteShader(dir, name, 1);
             config.passes.emplace_back().descriptor.pipelineName = name;
         }
+        WriteCompute(dir, 3);
+        config.passes.emplace_back().descriptor.pipelineName = "Pulse";
         BWSLCompilerService service;
         service.Initialize(device, config, dir.string());
         auto get = [&](Mode mode) {
@@ -129,8 +180,27 @@ int main(int argc, char** argv) {
         Draw(device, *separate, 3);
         Draw(device, *unified, 3);
         assert(service.GetOrCompileVariant("StreamExtra", "Main", 7)->vertexLib == other);
+        auto compute = [&]() { return service.GetOrCompileVariant("Pulse", "Run", 0); };
+        auto* pulse = compute();
+        assert(pulse && pulse == compute());
+        Dispatch(device, *pulse, 3);
+        int computeCallbacks = 0;
+        service.SetComputeUpdateCallback([&](const std::string& pipeline, const std::string& pass,
+                                             id<MTLLibrary> library) {
+            assert(pipeline == "Pulse" && pass == "Run" && library);
+            ++computeCallbacks;
+        });
+        std::ofstream(dir / "Pulse.bwsl") << R"(pipeline Pulse { pass "Run" {} })";
+        service.HandleFileChange((dir / "Pulse.bwsl").string());
+        assert(computeCallbacks == 0 && !compute());
+        WriteCompute(dir, 5);
+        service.HandleFileChange((dir / "Pulse.bwsl").string());
+        assert(computeCallbacks == 1 && callbacks == 2);
+        pulse = compute();
+        assert(pulse);
+        Dispatch(device, *pulse, 5);
         service.Shutdown();
         assert(!service.GetDevice());
-        std::puts("Metal service: four draws, cache separation and hot reload passed");
+        std::puts("Metal service: four draws, two dispatches, cache separation and hot reload passed");
     }
 }

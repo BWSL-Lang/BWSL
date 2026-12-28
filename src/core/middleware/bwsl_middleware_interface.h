@@ -40,6 +40,7 @@ struct MiddlewareCompilationResult {
     // Generated source code (if requested)
     std::string vertexSource;
     std::string fragmentSource;
+    std::string computeSource;
     
     // Reflection info (remapped bindings after spirv-cross)
     struct BindingRemap {
