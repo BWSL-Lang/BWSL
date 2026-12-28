@@ -58,6 +58,8 @@ def run_buffers(oracle: Path, shader: Path, case: dict, path: Path) -> tuple[str
 
 
 def compare(actual: list[int], reference: list[int], kind: str, tolerance: float) -> list[str]:
+    if len(actual) != len(reference):
+        return [f"word count mismatch: got {len(actual)}, expected {len(reference)}"]
     errors = []
     for index, (got, want) in enumerate(zip(actual, reference)):
         if got == want:
@@ -152,6 +154,9 @@ def main() -> int:
             return 1
     sources = sorted(path for path in EQUIVALENCE.glob("*.bwsl") if path.with_suffix(".json").is_file())
     if args.tests:
+        missing = sorted(set(args.tests) - {path.stem for path in sources})
+        if missing:
+            parser.error("unknown equivalence test(s): " + ", ".join(missing))
         sources = [path for path in sources if path.stem in args.tests]
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         results = list(pool.map(lambda source: run_test(source, args), sources))

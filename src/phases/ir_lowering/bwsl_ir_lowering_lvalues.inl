@@ -430,38 +430,46 @@ inline bool IRLowering::ResolveLocalField(const LocalPlace &base,
   for (u32 i = 0; i < info.fieldCount; i++) {
     u32 field = info.fieldOffset + i;
     if (program.structFieldNameHashes[field] != memberHash) continue;
-    CoreType fieldType = static_cast<CoreType>(program.structFieldTypes[field]);
-    u32 fieldTypeHash =
-        program.structFieldTypeHashes ? program.structFieldTypeHashes[field] : 0;
-    *out = base;
-    out->isPointer = true;
-    out->type = fieldType;
-    out->structHash = (fieldType == CoreType::CUSTOM ||
-                       fieldType == CoreType::ENUM) ? fieldTypeHash : 0;
-    out->arrayLength =
-        program.structFieldArraySizes ? program.structFieldArraySizes[field] : 0;
-    if (!emit) return true;
-
-    u16 dest = AllocateRegister();
-    if (dest >= MAX_REGISTERS) return false;
-    builder.EmitInstruction(OP_LOCAL_FIELD_PTR, dest, base.reg,
-                            static_cast<u16>(i));
-    program.metadata[builder.currentInstruction - 1] = base.structHash;
-    SetRegisterType(dest, CoreType::CUSTOM);
-    program.registerStorageInfo[dest] =
-        (static_cast<u32>(base.reg) << 16) |
-        (static_cast<u32>(fieldType) << 8) | IRProgram::STORAGE_IS_PTR |
-        IRProgram::STORAGE_IS_FIELD_PTR;
-    program.registerStructTypes[dest] = out->structHash;
-    if (!base.isPointer) {
-      // The variable now lives in memory; SSA leaves it alone.
-      program.registerStorageInfo[base.reg] |=
-          IRProgram::STORAGE_IS_ADDRESS_TAKEN;
-    }
-    out->reg = dest;
-    return true;
+    return ResolveLocalFieldAt(base, info, i, emit, out);
   }
   return false;
+}
+
+inline bool IRLowering::ResolveLocalFieldAt(
+    const LocalPlace &base, const IRProgram::StructTypeInfo &info,
+    u32 index, bool emit, LocalPlace *out) {
+  if (index >= info.fieldCount) return false;
+  u32 field = info.fieldOffset + index;
+  CoreType fieldType = static_cast<CoreType>(program.structFieldTypes[field]);
+  u32 fieldTypeHash =
+      program.structFieldTypeHashes ? program.structFieldTypeHashes[field] : 0;
+  *out = base;
+  out->isPointer = true;
+  out->type = fieldType;
+  out->structHash = (fieldType == CoreType::CUSTOM ||
+                     fieldType == CoreType::ENUM) ? fieldTypeHash : 0;
+  out->arrayLength =
+      program.structFieldArraySizes ? program.structFieldArraySizes[field] : 0;
+  if (!emit) return true;
+
+  u16 dest = AllocateRegister();
+  if (dest >= MAX_REGISTERS) return false;
+  builder.EmitInstruction(OP_LOCAL_FIELD_PTR, dest, base.reg,
+                          static_cast<u16>(index));
+  program.metadata[builder.currentInstruction - 1] = base.structHash;
+  SetRegisterType(dest, CoreType::CUSTOM);
+  program.registerStorageInfo[dest] =
+      (static_cast<u32>(base.reg) << 16) |
+      (static_cast<u32>(fieldType) << 8) | IRProgram::STORAGE_IS_PTR |
+      IRProgram::STORAGE_IS_FIELD_PTR;
+  program.registerStructTypes[dest] = out->structHash;
+  if (!base.isPointer) {
+    // The variable now lives in memory; SSA leaves it alone.
+    program.registerStorageInfo[base.reg] |=
+        IRProgram::STORAGE_IS_ADDRESS_TAKEN;
+  }
+  out->reg = dest;
+  return true;
 }
 
 inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
@@ -508,26 +516,33 @@ inline bool IRLowering::ResolveLocalPlace(NodeRef expr, bool emit,
     if (!ResolveLocalPlace(access.array, emit, &base) || base.arrayLength == 0)
       return false;
     *out = base;
-    out->arrayLength = 0;
-    if (!emit) return true;
+    if (!emit) {
+      out->arrayLength = 0;
+      return true;
+    }
 
     u16 index = LowerExpression(access.index);
     CheckConstIndexInBounds(index, access.index, base.arrayLength);
-    u16 dest = AllocateRegister();
-    if (dest >= MAX_REGISTERS) return false;
-    builder.EmitInstruction(OP_LOCAL_INDEX_PTR, dest, base.reg, index);
-    SetRegisterType(dest, CoreType::CUSTOM);
-    program.registerStorageInfo[dest] =
-        (static_cast<u32>(base.reg) << 16) |
-        (static_cast<u32>(base.type) << 8) | IRProgram::STORAGE_IS_PTR |
-        IRProgram::STORAGE_IS_FIELD_PTR;
-    program.registerStructTypes[dest] = base.structHash;
-    out->reg = dest;
-    return true;
+    return EmitLocalElementPointer(out, index);
   }
   default:
     return false;
   }
+}
+
+inline bool IRLowering::EmitLocalElementPointer(LocalPlace *place, u16 index) {
+  u16 dest = AllocateRegister();
+  if (dest >= MAX_REGISTERS) return false;
+  builder.EmitInstruction(OP_LOCAL_INDEX_PTR, dest, place->reg, index);
+  SetRegisterType(dest, CoreType::CUSTOM);
+  program.registerStorageInfo[dest] =
+      (static_cast<u32>(place->reg) << 16) |
+      (static_cast<u32>(place->type) << 8) | IRProgram::STORAGE_IS_PTR |
+      IRProgram::STORAGE_IS_FIELD_PTR;
+  program.registerStructTypes[dest] = place->structHash;
+  place->reg = dest;
+  place->arrayLength = 0;
+  return true;
 }
 
 inline u16 IRLowering::TryLoadLocalPlace(NodeRef expr) {

@@ -28,7 +28,12 @@ pipeline EquivPhiMultivar {
                 }
             }
 
-            resources.output[idx] = a * 100.0 + b + float(count) * 0.1 + product * 0.001;
+            // Check each loop-carried value independently. All four are
+            // exactly representable, including the half-integer products.
+            resources.output[idx * 4u] = a;
+            resources.output[idx * 4u + 1u] = b;
+            resources.output[idx * 4u + 2u] = float(count);
+            resources.output[idx * 4u + 3u] = product;
         }
     }
 }

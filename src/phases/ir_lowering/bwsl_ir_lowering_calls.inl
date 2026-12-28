@@ -48,6 +48,101 @@ inline void IRLowering::RecordParameterArrayDimensions(
   }
 }
 
+// A bare local array is represented by its storage register. A struct
+// field carries the parent and member index needed to read its elements.
+inline bool IRLowering::GetArrayValue(u16 reg, StructArrayValueInfo *out) const {
+  auto field = structArrayValueRegs.find(reg);
+  if (field != structArrayValueRegs.end()) {
+    *out = field->second;
+    return true;
+  }
+  u32 index = IR::LocalArrayIndex(&program, reg);
+  if (index >= program.localArrayCount) return false;
+  *out = {static_cast<CoreType>(program.localArrayTypes[index]),
+          program.localArraySizes[index], IR::InvalidOperand, 0, 0,
+          program.localArrayStructTypes[index]};
+  return true;
+}
+
+inline void IRLowering::CopyArrayElements(u16 source, const StructArrayValueInfo &array,
+                                           u16 copy, const LocalPlace *destinationField) {
+  // For a named local struct, take the member address once outside the
+  // loop. Extracting from its value would spill a whole struct per element.
+  LocalPlace sourceField;
+  if (IsInPlaceStructVariable(array.parentStructReg)) {
+    const auto it = structTypeMap.find(array.parentStructHash);
+    if (it != structTypeMap.end()) {
+      LocalPlace base{array.parentStructReg, false, CoreType::CUSTOM, array.parentStructHash};
+      if (!ResolveLocalFieldAt(base, program.structTypes[it->second],
+                               array.fieldIndex, true, &sourceField)) return;
+    }
+  }
+  // One bounded copy loop works for arbitrary fixed lengths without emitting
+  // one IR register per element. Struct elements copy their complete value.
+  u16 index = AllocateRegister();
+  SetRegisterType(index, CoreType::UINT);
+  builder.EmitInstruction(OP_STORE_REG, index, EmitConstantUint(0));
+  u32 header = builder.currentInstruction;
+  u16 condition = AllocateRegister();
+  SetRegisterType(condition, CoreType::BOOL);
+  builder.EmitInstruction(OP_ULT, condition, index, EmitConstantUint(array.length));
+  u32 branch = builder.currentInstruction;
+  builder.EmitInstruction(OP_BRANCH, 0, condition);
+  u32 body = builder.currentInstruction;
+  u16 value = AllocateRegister();
+  SetRegisterType(value, array.elemType);
+  program.registerStructTypes[value] = array.elemStructHash;
+  if (sourceField.isPointer) {
+    if (!EmitLocalElementPointer(&sourceField, index)) return;
+    builder.EmitInstruction(OP_LOCAL_LOAD, value, sourceField.reg);
+  } else if (array.parentStructReg != IR::InvalidOperand) {
+    builder.EmitInstruction(OP_STRUCT_ARRAY_EXTRACT, value, array.parentStructReg, array.fieldIndex, index);
+    program.metadata[builder.currentInstruction - 1] = array.parentStructHash;
+  } else {
+    builder.EmitInstruction(OP_ARRAY_LOAD, value, source, index);
+  }
+  if (destinationField) {
+    LocalPlace element = *destinationField;
+    if (!EmitLocalElementPointer(&element, index)) return;
+    builder.EmitInstruction(OP_LOCAL_STORE, 0, element.reg, value);
+  } else {
+    builder.EmitInstruction(OP_ARRAY_STORE, copy, index, value);
+  }
+  u32 continuation = builder.currentInstruction;
+  builder.EmitInstruction(OP_IADD, index, index, EmitConstantUint(1));
+  u32 jump = builder.currentInstruction;
+  builder.EmitInstruction(OP_JUMP, 0, 0);
+  program.metadata[jump] = header;
+  u32 merge = builder.currentInstruction;
+  builder.EmitInstruction(OP_NOP, 0, 0);
+  program.SetBranchTargets(branch, body, merge);
+  program.structureInfo[branch] = IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, merge);
+  program.continueInfo[branch] = continuation;
+}
+
+// Copy arrays into fresh storage one element at a time. A local array
+// register is a pointer, not a composite constituent. A uniform's physical
+// array stride can also differ from the element width in Metal.
+inline bool IRLowering::ConstructStructWithArrays(
+    u16 dest, const IRProgram::StructTypeInfo &info, const u16 *args) {
+  if (dest >= MAX_REGISTERS) return false;
+  SetRegisterType(dest, CoreType::CUSTOM);
+  program.registerStructTypes[dest] = info.nameHash;
+  LocalPlace base{dest, false, CoreType::CUSTOM, info.nameHash};
+  for (u32 i = 0; i < info.fieldCount; ++i) {
+    LocalPlace field;
+    if (!ResolveLocalFieldAt(base, info, i, true, &field)) return false;
+    if (field.arrayLength == 0) {
+      builder.EmitInstruction(OP_LOCAL_STORE, 0, field.reg, args[i]);
+    } else {
+      StructArrayValueInfo array;
+      if (!GetArrayValue(args[i], &array)) return false;
+      CopyArrayElements(args[i], array, dest, &field);
+    }
+  }
+  return !hadError;
+}
+
 inline u16 IRLowering::CopyArgumentValue(u16 source) {
   u16 copy = AllocateRegister();
   CoreType type = GetRegisterType(source);
@@ -55,51 +150,14 @@ inline u16 IRLowering::CopyArgumentValue(u16 source) {
   u32 storage = source < MAX_REGISTERS ? program.registerStorageInfo[source] : 0;
   u32 structHash = source < MAX_REGISTERS ? program.registerStructTypes[source] : 0;
   program.registerStructTypes[copy] = structHash;
-  auto arrayField = structArrayValueRegs.find(source);
-  bool isArrayField = arrayField != structArrayValueRegs.end();
-  if ((storage & IRProgram::STORAGE_IS_LOCAL_ARRAY) || isArrayField) {
-    u32 array = storage >> IRProgram::STORAGE_BINDING_SHIFT;
-    u32 count = isArrayField ? arrayField->second.length : program.localArraySizes[array];
-    type = isArrayField ? arrayField->second.elemType : static_cast<CoreType>(program.localArrayTypes[array]);
-    structHash = isArrayField ? arrayField->second.elemStructHash : program.localArrayStructTypes[array];
-    if (structHash) {
-      u32 canonical = LookupOrRegisterStructType(structHash);
-      if (canonical) structHash = canonical;
+  StructArrayValueInfo array;
+  if (GetArrayValue(source, &array)) {
+    if (array.elemStructHash) {
+      u32 canonical = LookupOrRegisterStructType(array.elemStructHash);
+      if (canonical) array.elemStructHash = canonical;
     }
-    RegisterLocalArray(copy, type, structHash, count, 0);
-    // One bounded copy loop works for arbitrary fixed lengths without emitting
-    // one IR register per element. Struct elements copy their complete value.
-    u16 index = AllocateRegister();
-    SetRegisterType(index, CoreType::UINT);
-    builder.EmitInstruction(OP_STORE_REG, index, EmitConstantUint(0));
-    u32 header = builder.currentInstruction;
-    u16 condition = AllocateRegister();
-    SetRegisterType(condition, CoreType::BOOL);
-    builder.EmitInstruction(OP_ULT, condition, index, EmitConstantUint(count));
-    u32 branch = builder.currentInstruction;
-    builder.EmitInstruction(OP_BRANCH, 0, condition);
-    u32 body = builder.currentInstruction;
-    u16 value = AllocateRegister();
-    SetRegisterType(value, type);
-    program.registerStructTypes[value] = structHash;
-    if (isArrayField) {
-      const StructArrayValueInfo& field = arrayField->second;
-      builder.EmitInstruction(OP_STRUCT_ARRAY_EXTRACT, value, field.parentStructReg, field.fieldIndex, index);
-      program.metadata[builder.currentInstruction - 1] = field.parentStructHash;
-    } else {
-      builder.EmitInstruction(OP_ARRAY_LOAD, value, source, index);
-    }
-    builder.EmitInstruction(OP_ARRAY_STORE, copy, index, value);
-    u32 continuation = builder.currentInstruction;
-    builder.EmitInstruction(OP_IADD, index, index, EmitConstantUint(1));
-    u32 jump = builder.currentInstruction;
-    builder.EmitInstruction(OP_JUMP, 0, 0);
-    program.metadata[jump] = header;
-    u32 merge = builder.currentInstruction;
-    builder.EmitInstruction(OP_NOP, 0, 0);
-    program.SetBranchTargets(branch, body, merge);
-    program.structureInfo[branch] = IRProgram::PackStructure(IRProgram::STRUCT_LOOP_HEADER, merge);
-    program.continueInfo[branch] = continuation;
+    RegisterLocalArray(copy, array.elemType, array.elemStructHash, array.length, 0);
+    CopyArrayElements(source, array, copy);
   } else {
     // Pointer parameters copy the pointer value, preserving its pointee. Plain
     // values do not inherit the caller's address-taken or storage metadata.
@@ -1853,20 +1911,39 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
               return dest;
             }
             if (it != structTypeMap.end()) {
-              const IRProgram::StructTypeInfo &info = program.structTypes[it->second];
+              const IRProgram::StructTypeInfo info = program.structTypes[it->second];
+              bool hasArray = false;
               for (u32 i = 0; i < argCount; i++) {
                 u32 field = info.fieldOffset + i;
                 CoreType fieldType = static_cast<CoreType>(program.structFieldTypes[field]);
                 NodeRef argument = i < call.arguments.count ? call.arguments[i] : NodeRef::Null();
-                if (program.structFieldArraySizes[field] == 0 &&
-                    !CheckStoreShape(argument, args[i], fieldType,
+                u32 length = program.structFieldArraySizes[field];
+                StructArrayValueInfo array;
+                bool arrayArgument = GetArrayValue(args[i], &array);
+                if (length || arrayArgument) {
+                  if (!length || !arrayArgument || array.length != length ||
+                      array.elemType != fieldType ||
+                      ((fieldType == CoreType::CUSTOM || fieldType == CoreType::ENUM) &&
+                       array.elemStructHash != program.structFieldTypeHashes[field])) {
+                    ReportErrorAt(argument, "Error: struct constructor argument must match the field's array length and element type\n");
+                    SetRegisterType(dest, CoreType::INVALID);
+                    return dest;
+                  }
+                  hasArray = true;
+                  continue;
+                }
+                if (!CheckStoreShape(argument, args[i], fieldType,
                                      program.structFieldTypeHashes[field])) {
                   SetRegisterType(dest, CoreType::INVALID);
                   return dest;
                 }
-                if (program.structFieldArraySizes[field] == 0 &&
-                    fieldType != CoreType::CUSTOM && fieldType != CoreType::ENUM)
+                if (fieldType != CoreType::CUSTOM && fieldType != CoreType::ENUM)
                   args[i] = ConvertRegisterToType(args[i], fieldType);
+              }
+              if (hasArray) {
+                if (!ConstructStructWithArrays(dest, info, args))
+                  SetRegisterType(dest, CoreType::INVALID);
+                return dest;
               }
             }
 

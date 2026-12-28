@@ -469,6 +469,10 @@ ERROR_CASE_TESTS = {
     "vector_index_out_of_bounds.bwsl": "index 3 is out of bounds for mat2, which has 2 columns",
     "struct_store_type_mismatch.bwsl": "cannot assign a value of struct B to struct A",
     "struct_constructor_argument_count.bwsl": "struct A constructor expects 2 argument(s), got 1",
+    "struct_constructor_array_length.bwsl": "struct constructor argument must match the field's array length and element type",
+    "struct_constructor_array_type.bwsl": "struct constructor argument must match the field's array length and element type",
+    "struct_constructor_scalar_for_array.bwsl": "struct constructor argument must match the field's array length and element type",
+    "struct_constructor_array_for_scalar.bwsl": "struct constructor argument must match the field's array length and element type",
     "enum_payload_matrix_mismatch.bwsl": "cannot implicitly convert mat3 to mat2; matrix sizes must match",
     "enum_payload_too_large.bwsl": "an enum variant's payload can hold at most 64 scalars",
     "eval_method_recursion.bwsl": "recursion is not supported",
@@ -2120,17 +2124,25 @@ def convert_hlsl_to_spirv(hlsl_file: Path, out_spv: Path,
 
     # An explicitly selected standalone optimizer bypasses DXC's bundled
     # SPIRV-Tools optimizer. DXIL validation still uses normal optimization.
+    # DX layout uses the tail of a cbuffer array's last row. BWSL puts
+    # unused padding fields there to keep subsequent DXIL offsets correct.
+    # Vulkan reserves the entire row, so remove dead members after lowering
+    # aggregate copies. Live fields retain their original Offset decorations.
+    strip_padding = "bwsl_pad" in src
+    dxc_options = ["-O0"] if HLSL_SPIRV_OPT else (
+        ["-Oconfig=-O,--eliminate-dead-members"] if strip_padding else [])
     unoptimized = out_spv.with_suffix(".unoptimized.spv") if HLSL_SPIRV_OPT else out_spv
     result = run_command([
         DXC, "-spirv", "-T", profile, "-E", "main",
         "-fvk-use-dx-layout", "-fspv-target-env=vulkan1.1",
-        *(["-O0"] if HLSL_SPIRV_OPT else []),
+        *dxc_options,
         str(input_path), "-Fo", str(unoptimized),
     ])
     if result.returncode != 0:
         return False, result.stdout.strip() or f"DXC exited with code {result.returncode}"
     if HLSL_SPIRV_OPT:
-        result = run_command([HLSL_SPIRV_OPT, "-O", str(unoptimized), "-o", str(out_spv)])
+        options = ["-O", "--eliminate-dead-members"] if strip_padding else ["-O"]
+        result = run_command([HLSL_SPIRV_OPT, *options, str(unoptimized), "-o", str(out_spv)])
         if result.returncode != 0:
             return False, result.stdout.strip() or f"spirv-opt exited with code {result.returncode}"
     return True, ""
