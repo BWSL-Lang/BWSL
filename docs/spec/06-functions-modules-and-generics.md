@@ -49,7 +49,15 @@ local variable, dereferenced struct pointer, nested field or array element,
 `self` refers to that storage.
 For example, `rows[i++].item.add(delta)` increments `i` once and updates the
 selected item. The other ordinary parameters follow the value-copy rule.
-A `const` receiver allows only `const` methods on itself and its fields.
+The same rule applies to writable storage buffer elements. For example,
+`resources.rows[i].item.add(delta)` updates the selected item in the
+buffer. Writes to its fields preserve neighboring fields. Local pointer
+parameters cannot take the address of storage buffer data, including
+`self` and its fields in such a call.
+
+A `const` receiver or a read-only resource allows only `const` methods on
+itself and its fields. A `const` pointer can still call a mutating method
+on its mutable pointee.
 
 ## Pointer Parameters
 

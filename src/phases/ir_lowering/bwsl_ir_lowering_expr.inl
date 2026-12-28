@@ -306,12 +306,15 @@ inline bool IRLowering::IsFunctionLocalPlace(NodeRef expr) {
     }
     case ASTNodeType::IDENTIFIER: {
       const IdentifierData &ident = ast->GetIdentifier(expr);
-      if (ident.identifierKind == SpecialIdentifier::SELF) return true;
-      if (ident.identifierKind != SpecialIdentifier::NONE) return false;
+      if (ident.identifierKind != SpecialIdentifier::NONE &&
+          ident.identifierKind != SpecialIdentifier::SELF) return false;
       const auto *var = FindBinding(ident.name.nameHash);
-      if (!var) {
-        return ReceiverFieldOffset(ident.name.nameHash) != INVALID_INDEX;
+      if (ident.identifierKind == SpecialIdentifier::SELF ||
+          (!var && ReceiverFieldOffset(ident.name.nameHash) != INVALID_INDEX)) {
+        const auto *self = FindBinding(Utils::HashStr("self"));
+        return self && !self->storageReceiver;
       }
+      if (!var) return false;
       u16 reg = var->reg;
       if (!IR::IsRegister(reg) || reg >= program.registerCount ||
           GetResourceHandleType(expr, reg) != CoreType::INVALID) {
@@ -808,7 +811,7 @@ inline u16 IRLowering::LowerAddressOf(const UnaryOpData &unop,
   // or an indexed parent. A load here would take the address of a copy.
   LocalPlace place;
   if (ResolveLocalPlace(unop.operand, false, &place, true) && place.isPointer &&
-      place.arrayLength == 0) {
+      !place.inStorage && place.arrayLength == 0) {
     CaptureTargetIndices(unop.operand);
     if (ResolveLocalPlace(unop.operand, true, &place, true)) return place.reg;
     return IR::UnusedOperand;
@@ -885,8 +888,10 @@ inline u16 IRLowering::LowerIdentifier(NodeRef ref) {
 
   // A nested method receiver denotes its original storage. Reading all
   // of self as a value must load it, just as reading a field does.
-  if (ident.identifierKind == SpecialIdentifier::SELF && IsPointerValue(currentStructMethodSelfReg))
-    return TryLoadLocalPlace(ref);
+  if (ident.identifierKind == SpecialIdentifier::SELF) {
+    u16 inPlace = TryLoadLocalPlace(ref);
+    if (inPlace != IR::UnusedOperand) return inPlace;
+  }
   if (const auto *binding = FindBinding(ident.name.nameHash)) return binding->reg;
 
   if (currentStructMethodTypeHash != 0 &&
