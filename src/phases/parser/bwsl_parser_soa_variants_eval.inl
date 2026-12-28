@@ -1231,7 +1231,7 @@ NodeRef Parser::FoldSwitchConstant(NodeRef source) {
         (folded.type != LiteralValue::INT && folded.type != LiteralValue::UINT &&
          folded.type != LiteralValue::BOOL && folded.type != LiteralValue::FLOAT)) return source;
     NodeRef literal = MakeLiteralNodeFromValue(folded, ast->GetLine(source), ast->GetColumn(source));
-    ast->switchConstants.Set(arena, source.packed, literal.Index() + 1);
+    ast->foldedOperands.Set(arena, source.packed, literal.Index() + 1);
     return literal;
 }
 

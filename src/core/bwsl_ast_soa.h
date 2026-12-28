@@ -681,9 +681,9 @@ struct AST {
     // IF_STATEMENT node (a SelectionHint).
     NodeU32Map selectionHints;
 
-    // Folded switch operands are separate from the source expression so
+    // Keep folded switch operands and initializers separate so that
     // references and the IDE tree retain names used in constant expressions.
-    NodeU32Map switchConstants;
+    NodeU32Map foldedOperands;
 
     // Named constant uses folded into LITERAL nodes by the parser.
     ArenaArray<FoldedConstantData> foldedConstants;
@@ -764,7 +764,7 @@ struct AST {
         typeAliases.Init(arena, 4);
         declarationSources.Init(arena, 64);
         selectionHints.Init(arena, 16);
-        switchConstants.Init(arena, 16);
+        foldedOperands.Init(arena, 16);
         foldedConstants.Init(arena, 8);
         typeQualifiers.Init(arena, 8);
     }
@@ -960,9 +960,15 @@ struct AST {
         return (entry == 0 || entry > sourceFiles.count) ? nullptr : sourceFiles[entry - 1];
     }
 
-    NodeRef SwitchOperand(NodeRef source) const {
-        u32 index = switchConstants.Find(source.packed);
+    NodeRef FoldedOperand(NodeRef source) const {
+        u32 index = foldedOperands.Find(source.packed);
         return index ? NodeRef(ASTNodeType::LITERAL, index - 1) : source;
+    }
+
+    void CopyFoldedOperand(NodeRef source, NodeRef copy) {
+        if (source.IsNull() || copy.IsNull() || copy == source) return;
+        u32 index = foldedOperands.Find(source.packed);
+        if (index) foldedOperands.Set(arena, copy.packed, index);
     }
 
     void SetSelectionHint(NodeRef ref, SelectionHint hint) {
@@ -2156,10 +2162,7 @@ namespace ASTClone {
         const SwitchData src = ast->GetSwitch(node);
         auto copyOperand = [&](NodeRef value) {
             NodeRef copy = operand(value);
-            NodeRef folded = ast->SwitchOperand(value);
-            if (copy.IsValid() && folded != value) {
-                ast->switchConstants.Set(ast->arena, copy.packed, folded.Index() + 1);
-            }
+            ast->CopyFoldedOperand(value, copy);
             return copy;
         };
         NodeRef selector = copyOperand(src.expression);
@@ -2310,6 +2313,7 @@ namespace ASTClone {
         // Clone initializer first
         NodeRef clonedInit = src.initializer.IsValid() ? CloneNode(ctx, src.initializer) : NodeRef::Null();
 
+        if (src.isConst) ctx.ast->CopyFoldedOperand(src.initializer, clonedInit);
         NodeRef newVar = ASTFactory::MakeVariableDecl(ctx.ast, src.name, newType, clonedInit, src.isConst,
                                                       line, col, src.storageClass, src.arrayDimensions,
                                                       src.arrayLength, src.arrayElementTypeHash);

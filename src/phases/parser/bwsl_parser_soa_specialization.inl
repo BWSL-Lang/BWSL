@@ -409,6 +409,7 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
             // variable decls and reallocate the array under a reference.
             const VariableDeclData src = ast->GetVariableDecl(node);
             NodeRef initializer = CloneNodeWithParams(src.initializer, subs, subCount);
+            if (src.isConst) ast->CopyFoldedOperand(src.initializer, initializer);
             NodeRef cloned = ASTFactory::MakeVariableDecl(ast, src.name, src.type, initializer, src.isConst,
                                                           line, col, src.storageClass, src.arrayDimensions,
                                                           src.arrayLength, src.arrayElementTypeHash);
@@ -523,7 +524,7 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
             auto clone = [&](NodeRef child) { return CloneNodeWithParams(child, subs, subCount); };
             auto operand = [&](NodeRef value) {
                 NodeRef copy = clone(value);
-                if (ast->SwitchOperand(value) == value) FoldSwitchConstant(copy);
+                if (ast->FoldedOperand(value) == value) FoldSwitchConstant(copy);
                 return copy;
             };
             return ASTClone::CloneSwitch(ast, node, operand, clone);

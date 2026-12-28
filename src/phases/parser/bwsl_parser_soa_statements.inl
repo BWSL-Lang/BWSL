@@ -53,6 +53,27 @@ NodeRef Parser::ParseBlock(bool createScope) {
     return block;
 }
 
+// A successful evaluation alone is insufficient to skip lowering. Calls,
+// conversions and short-circuit operands may still need type diagnostics.
+// Only reuse closed arithmetic trees whose leaves have the declared type.
+static bool IsLiteralArithmetic(AST* ast, NodeRef expr, LiteralValue::Type type) {
+    if (expr.Type() == ASTNodeType::LITERAL)
+        return ast->GetLiteral(expr).value.type == type;
+    if (expr.Type() != ASTNodeType::BINARY_OP) return false;
+    const BinaryOpData& binary = ast->GetBinaryOp(expr);
+    switch (binary.op) {
+        case BinaryOpType::ADD: case BinaryOpType::SUBTRACT:
+        case BinaryOpType::MULTIPLY: case BinaryOpType::DIVIDE:
+        case BinaryOpType::MODULO:
+        case BinaryOpType::BITWISE_AND: case BinaryOpType::BITWISE_OR:
+        case BinaryOpType::BITWISE_XOR:
+        case BinaryOpType::LEFT_SHIFT: case BinaryOpType::RIGHT_SHIFT:
+            return IsLiteralArithmetic(ast, binary.left, type) &&
+                   IsLiteralArithmetic(ast, binary.right, type);
+        default: return false;
+    }
+}
+
 NodeRef Parser::ParseStatement() {
     PARSER_TIME_STMT();
     // `current` is the first token of the statement; `previous` is still the
@@ -332,6 +353,13 @@ NodeRef Parser::ParseStatement() {
                 varData.isEval = true;
                 varData.hasEvalValue = true;
                 varData.evalValue = constValue;
+                if (value.Type() == ASTNodeType::BINARY_OP &&
+                    (constType.coreType == CoreType::UINT || constType.coreType == CoreType::INT ||
+                     constType.coreType == CoreType::FLOAT) &&
+                    IsLiteralArithmetic(ast, value, constValue.type)) {
+                    NodeRef folded = MakeLiteralNodeFromValue(constValue, ast->GetLine(value), ast->GetColumn(value));
+                    ast->foldedOperands.Set(arena, value.packed, folded.Index() + 1);
+                }
             }
         } else {
             Error("Variable already declared in this scope");

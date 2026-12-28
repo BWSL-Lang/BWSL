@@ -47,6 +47,33 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         mods = root / "mods"
         mods.mkdir()
 
+        # A long chain of constants needs just the final value at runtime.
+        # Lowering each arithmetic tree used to run out of uint operands.
+        chain = ["const uint v0 = 7u;"]
+        expected = 7
+        for i in range(1, 1025):
+            expr = f"v{i - 1}"
+            for j in range(4):
+                expr = f"({expr} * 3u + {i + j}u)"
+                expected = (expected * 3 + i + j) & 0xFFFFFFFF
+            chain.append(f"const uint v{i} = {expr};")
+        src = _write_lf(root / "const_chain.bwsl", """pipeline ConstChain {
+    resources { output: buffer<uint> }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+""" + "\n".join(chain) + """
+            resources.output[0] = v1024;
+        }
+    }
+}
+""")
+        out = root / "const_chain"
+        res = _run([compiler, src, "-spv", "-wgsl", "-validation", "strict", "-o", out], root)
+        wgsl = out / "const_chain.comp.wgsl"
+        check("const_chain", res.returncode == 0 and wgsl.exists() and
+              f"{expected}u" in wgsl.read_text(encoding="utf-8"), res.stdout)
+
         # An unpatched exit used to branch back to the shader entry block
         # after 32 exits of either kind. Nested loops must also preserve the
         # exit sites that the outer loop emitted before entering the inner one.
