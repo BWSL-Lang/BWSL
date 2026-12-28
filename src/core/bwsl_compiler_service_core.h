@@ -35,8 +35,9 @@ enum class VertexInputMode : u8 {
     // Each attribute gets its own storage buffer binding
     SeparateBuffers,
     
-    // Single unified buffer with per-attribute offset table
-    // Used by current Metal shader approach with unifiedVertexBuffer
+    // Tightly packed streams of 32-bit components in a single buffer.
+    // The second buffer contains a 4-byte aligned uint byte offset for
+    // each stream, indexed by its declared location (including gaps).
     UnifiedWithOffsets,
 };
 

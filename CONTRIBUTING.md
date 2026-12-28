@@ -59,8 +59,12 @@ python3 tests/run_tests.py --metal
 python3 tests/run_tests.py --all-validators --equivalence
 make wasm
 node tests/wasm_smoke.mjs
-python3 tests/run_compiler_service_smoke.py
+python3 tests/run_compiler_service_smoke.py --runner build/equiv_runner
 ```
+
+The service smoke test can run without `--runner` for compilation and reflection
+checks. With the runner it also draws a triangle in both vertex pulling modes
+and checks the pixels with optimizations on and off.
 
 The [engine examples](tests/from_engine/README.md) run in the regular shader
 suite and in `tests/wgsl_render_tests.py`. Keep the expected pass names in

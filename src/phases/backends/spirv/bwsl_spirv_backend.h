@@ -569,6 +569,7 @@ struct SPIRVBuilder {
     // Vertex pulling setup
     void SetVertexPullingConfig(const VertexPullingConfig& config) { vertexPullingConfig = config; }
     void DeclareVertexPullingBuffers();
+    void EmitUnifiedAttributeLoad(u32 location, CoreType type, u32 dest);
     void DeclareVertexIdBuiltin();
     void DeclareInstanceIdBuiltin();
     void DeclareFragCoordBuiltin();
