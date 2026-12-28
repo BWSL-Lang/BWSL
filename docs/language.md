@@ -717,7 +717,9 @@ pipeline Demo {
 ```
 
 `using Alias = Type` creates a scoped type alias. Module-qualified targets may
-use either the real module name or an import alias.
+use either the real module name or an import alias. Enum aliases can qualify
+both plain variants and constructors with payloads. For example, after
+`using Shape = SDF::SDFShape`, use `Shape::Sphere(0.75)` to construct a shape.
 
 ```bwsl
 pipeline MaterialDemo {

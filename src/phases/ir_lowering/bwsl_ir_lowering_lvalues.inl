@@ -2180,6 +2180,26 @@ inline u16 IRLowering::LowerStoragePointerForAtomic(NodeRef ref) {
   return ptrReg;
 }
 
+// Type aliases and module aliases occupy different scopes. Resolve the
+// former on the written enum name and the latter on the module qualifier.
+inline const EnumData *IRLowering::ResolveEnumQualifier(NodeRef object) const {
+  if (object.Type() == ASTNodeType::IDENTIFIER) {
+    u32 name = ast->GetIdentifier(object).name.nameHash;
+    u32 type = SymbolTable::ResolveTypeAliasHashInScope(
+        symbols, name, AliasOwnerKind(), AliasOwnerModuleIndex());
+    return SymbolTable::ResolveEnumDataByHash(symbols, type, type != name);
+  }
+  if (object.Type() != ASTNodeType::MEMBER_ACCESS) return nullptr;
+  const auto &access = ast->GetMemberAccess(object);
+  if (!access.isModuleQualified || access.object.Type() != ASTNodeType::IDENTIFIER)
+    return nullptr;
+  auto *table = const_cast<SymbolTableData *>(symbols);
+  u32 module = SymbolTable::ResolveModuleNameHashInScope(
+      table, ast->GetIdentifier(access.object).name.nameHash,
+      AliasOwnerKind(), AliasOwnerModuleIndex());
+  return SymbolTable::ResolveModuleEnumData(symbols, module, access.member.nameHash);
+}
+
 inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
   const MemberAccessData &access = ast->GetMemberAccess(ref);
   static const u32 HASH_LENGTH = Utils::HashStr("length");
@@ -2200,6 +2220,38 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
   // Payload variants with arguments lower through LowerFunctionCall.
   // Any remaining module-qualified expression must resolve here; otherwise
   // unknown `Module::member` expressions fall through as struct accesses.
+  if (access.isModuleQualified) {
+    if (const EnumData *enumeration = ResolveEnumQualifier(access.object)) {
+      const EnumData &enumData = *enumeration;
+      if (enumData.flags & EnumData::IS_SUM_TYPE) {
+        for (u32 v = 0; v < enumData.variants.count; v++) {
+          const EnumData::Variant &variant = enumData.variants[v];
+          if (variant.name.nameHash == access.member.nameHash &&
+              variant.associatedTypes.count == 0) {
+            u16 dest = AllocateRegister();
+            u32 enumStructHash = LookupOrRegisterStructType(enumData.name.nameHash);
+            builder.EmitInstruction(OP_ENUM_CONSTRUCT, dest, IR::InvalidOperand,
+                                    IR::InvalidOperand, IR::InvalidOperand,
+                                    IR::InvalidOperand);
+            program.metadata[builder.currentInstruction - 1] =
+                (v << 16) | (0u << 8) | (enumData.name.nameHash & 0xFF);
+            SetRegisterType(dest, CoreType::CUSTOM);
+            if (dest < MAX_REGISTERS) {
+              program.registerStructTypes[dest] = enumStructHash;
+            }
+            return dest;
+          }
+        }
+      }
+      std::string message = "Error: Unknown enum variant: " +
+                            ReverseLookup::GetString(enumData.name.nameHash) + "::" +
+                            ReverseLookup::GetString(access.member.nameHash) +
+                            "\n";
+      ReportError(message.c_str());
+      return 0;
+    }
+  }
+
   if (access.isModuleQualified &&
       access.object.Type() == ASTNodeType::IDENTIFIER) {
     const IdentifierData &enumIdent = ast->GetIdentifier(access.object);
@@ -2216,43 +2268,7 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
           return LowerModuleArrayConstant(data, access.qualifiedNameHash);
       }
     }
-    Symbol *enumSym = SymbolTable::LookupByHash(
-        const_cast<SymbolTableData *>(symbols), qualifierHash);
-    if (enumSym && (enumSym->kind == SymbolKind::ENUM ||
-                    enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
-      const EnumData &enumData = symbols->enums[enumSym->index];
-      if (enumData.flags & EnumData::IS_SUM_TYPE) {
-        for (u32 v = 0; v < enumData.variants.count; v++) {
-          const EnumData::Variant &variant = enumData.variants[v];
-          if (variant.name.nameHash == access.member.nameHash &&
-              variant.associatedTypes.count == 0) {
-            u16 dest = AllocateRegister();
-            u32 enumStructHash = LookupOrRegisterStructType(qualifierHash);
-            builder.EmitInstruction(OP_ENUM_CONSTRUCT, dest, IR::InvalidOperand,
-                                    IR::InvalidOperand, IR::InvalidOperand,
-                                    IR::InvalidOperand);
-            program.metadata[builder.currentInstruction - 1] =
-                (v << 16) | (0u << 8) | (qualifierHash & 0xFF);
-            SetRegisterType(dest, CoreType::CUSTOM);
-            if (dest < MAX_REGISTERS) {
-              program.registerStructTypes[dest] = enumStructHash;
-            }
-            return dest;
-          }
-        }
-      }
-      std::string message = "Error: Unknown enum variant: " +
-                            ReverseLookup::GetString(qualifierHash) + "::" +
-                            ReverseLookup::GetString(access.member.nameHash) +
-                            "\n";
-      ReportError(message.c_str());
-      return 0;
-    }
-
-    u32 moduleIndex = SymbolTable::ResolveModuleIndexByHashInScope(
-        const_cast<SymbolTableData *>(symbols), qualifierHash,
-        AliasOwnerKind(), AliasOwnerModuleIndex());
-    if (moduleIndex == INVALID_INDEX) {
+    if (visibleModule == INVALID_INDEX) {
       std::string message = "Error: Unknown module or enum: " +
                             ReverseLookup::GetString(qualifierHash) + "\n";
       ReportError(message.c_str());

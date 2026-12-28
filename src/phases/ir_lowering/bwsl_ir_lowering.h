@@ -837,6 +837,7 @@ struct IRLowering {
   u16 LowerStoragePointerForAtomic(NodeRef ref);
 
   u16 LowerMemberAccess(NodeRef ref);
+  const EnumData *ResolveEnumQualifier(NodeRef object) const;
 
   u16 LowerFunctionCall(NodeRef ref);
   u16 CopyArgumentValue(u16 source);

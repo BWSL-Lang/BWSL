@@ -1,0 +1,31 @@
+pipeline EnumAliasVariants {
+    import SDF as Shapes
+    using Op = Shapes::SDFCombineOp
+    enum Mode : uint { Bright = 23u, Dark = 42u }
+    using M = Mode
+    enum Item {
+        Nothing,
+        Some(uint value),
+        eval get :: () -> uint {
+            Nothing: 0u
+            Some(value): value
+        }
+    }
+    using Option = Item
+    resources { output: buffer<uint> }
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            M mode = M::Bright;
+            Op operation = Op::Intersection;
+            Option item = Option::Nothing;
+            if (i == 1u) {
+                mode = M::Dark;
+                operation = Op::SmoothSubtract;
+                item = Option::Some(7u);
+            }
+            resources.output[i] = uint(mode) + 100u * uint(operation) + 1000u * item.get();
+        }
+    }
+}

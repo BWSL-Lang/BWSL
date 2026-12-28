@@ -176,10 +176,12 @@ NodeRef Parser::ParsePostfix() {
                 std::string memberName(stream->GetValue(previous));
                 ArenaString memberArena = ArenaString::MakeHashOnly(memberName);
 
-                // Check for local enum access: EnumType::Variant
-                Symbol* enumSym = SymbolTable::LookupByHash(&symbolTable, moduleName.nameHash);
-                if (enumSym && (enumSym->kind == SymbolKind::ENUM || enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
-                    EnumData& enumData = symbolTable.enums[enumSym->index];
+                // Plain enum constants fold at parse time, including through a
+                // scoped type alias. Sum-type variants are constructed in IR.
+                const u32 enumHash = SymbolTable::ResolveTypeAliasHash(&symbolTable, moduleName.nameHash);
+                if (const auto* enumeration = SymbolTable::ResolveEnumDataByHash(
+                        &symbolTable, enumHash, enumHash != moduleName.nameHash)) {
+                    const EnumData& enumData = *enumeration;
                     if (!(enumData.flags & EnumData::IS_SUM_TYPE)) {
                         u32 variantHash = memberArena.nameHash;
                         bool found = false;
@@ -295,19 +297,13 @@ NodeRef Parser::ParsePostfix() {
 
                 u32 resolvedModuleHash = SymbolTable::ResolveModuleNameHash(&symbolTable, moduleName.nameHash);
 
-                std::string syntheticQualifiedName;
-                syntheticQualifiedName.reserve(2 + 10 + 10);
-                syntheticQualifiedName.append("m").append(std::to_string(resolvedModuleHash));
-                syntheticQualifiedName.append("::");
-                syntheticQualifiedName.append("e").append(std::to_string(enumName.nameHash));
-                Symbol* enumSym = SymbolTable::LookupByHash(&symbolTable,
-                    Utils::HashStr(syntheticQualifiedName.c_str()));
-                if (!enumSym || (enumSym->kind != SymbolKind::ENUM &&
-                                 enumSym->kind != SymbolKind::ENUM_SYMBOL)) {
+                const auto* enumeration = SymbolTable::ResolveModuleEnumData(
+                    &symbolTable, resolvedModuleHash, enumName.nameHash);
+                if (!enumeration) {
                     Error("'" + enumName.ToString(sourceBase()) + "' is not an enum type in module");
                     return NodeRef::Null();
                 }
-                const EnumData& enumData = symbolTable.enums[enumSym->index];
+                const EnumData& enumData = *enumeration;
 
                 // Find the variant in the enum
                 u32 variantHash = Utils::HashStr(variantName.c_str());

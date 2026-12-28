@@ -543,37 +543,16 @@ namespace SymbolTable {
 
     inline u32 FindModuleByHash(SymbolTableData* table, u32 hash);
 
-    inline const EnumData* ResolveEnumDataByHash(const SymbolTableData* table, u32 enumTypeHash) {
-        if (!table || enumTypeHash == 0) return nullptr;
-
-        Symbol* enumSym = LookupByHash(const_cast<SymbolTableData*>(table), enumTypeHash);
-        if (enumSym && (enumSym->kind == SymbolKind::ENUM || enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
-            return &table->enums[enumSym->index];
-        }
-
-        std::string qualifiedName = ReverseLookup::GetString(enumTypeHash);
-        if (qualifiedName.rfind("<hash:", 0) == 0) {
-            return nullptr;
-        }
-
-        size_t lastScope = qualifiedName.rfind("::");
-        if (lastScope == std::string::npos) {
-            return nullptr;
-        }
-
-        std::string moduleName = qualifiedName.substr(0, lastScope);
-        std::string enumName = qualifiedName.substr(lastScope + 2);
-        u32 moduleHash = Utils::HashStr(moduleName.c_str());
-        u32 enumHash = Utils::HashStr(enumName.c_str());
-
+    inline const EnumData* ResolveModuleEnumData(const SymbolTableData* table, u32 moduleHash,
+                                                 u32 enumHash) {
         std::string syntheticQualifiedName;
         syntheticQualifiedName.reserve(2 + 10 + 10);
         syntheticQualifiedName.append("m").append(std::to_string(moduleHash));
         syntheticQualifiedName.append("::");
         syntheticQualifiedName.append("e").append(std::to_string(enumHash));
 
-        enumSym = LookupByHash(const_cast<SymbolTableData*>(table),
-                               Utils::HashStr(syntheticQualifiedName.c_str()));
+        Symbol* enumSym = LookupByHash(const_cast<SymbolTableData*>(table),
+                                       Utils::HashStr(syntheticQualifiedName.c_str()));
         if (enumSym && (enumSym->kind == SymbolKind::ENUM || enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
             return &table->enums[enumSym->index];
         }
@@ -595,6 +574,35 @@ namespace SymbolTable {
         }
 
         return nullptr;
+    }
+
+    inline const EnumData* ResolveEnumDataByHash(const SymbolTableData* table, u32 enumTypeHash,
+                                                  bool allowQualified = true) {
+        if (!table || enumTypeHash == 0) return nullptr;
+
+        Symbol* enumSym = LookupByHash(const_cast<SymbolTableData*>(table), enumTypeHash);
+        if (enumSym && (enumSym->kind == SymbolKind::ENUM || enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
+            return &table->enums[enumSym->index];
+        }
+
+        // Unqualified names that aren't aliases need no reverse lookup.
+        if (!allowQualified) return nullptr;
+        std::string qualifiedName = ReverseLookup::GetString(enumTypeHash);
+        if (qualifiedName.rfind("<hash:", 0) == 0) {
+            return nullptr;
+        }
+
+        size_t lastScope = qualifiedName.rfind("::");
+        if (lastScope == std::string::npos) {
+            return nullptr;
+        }
+
+        std::string moduleName = qualifiedName.substr(0, lastScope);
+        std::string enumName = qualifiedName.substr(lastScope + 2);
+        u32 moduleHash = Utils::HashStr(moduleName.c_str());
+        u32 enumHash = Utils::HashStr(enumName.c_str());
+
+        return ResolveModuleEnumData(table, moduleHash, enumHash);
     }
 
     inline u32 GetCoreTypeNameHash(CoreType type) {
@@ -899,7 +907,7 @@ namespace SymbolTable {
     inline u32 ResolveTypeAliasHashInScope(const SymbolTableData* table, u32 typeHash,
                                            NamespaceKind ownerKind, u32 ownerModuleIndex) {
         u32 resolvedHash = typeHash;
-        for (u32 depth = 0; depth < 16; depth++) {
+        for (u32 depth = 0; depth < SymbolTableData::TYPE_ALIAS_TABLE_SIZE; depth++) {
             const SymbolTableData::TypeAliasEntry* entry =
                 FindTypeAliasEntryInScope(table, resolvedHash,
                                           ownerKind, ownerModuleIndex);
@@ -1007,9 +1015,11 @@ namespace SymbolTable {
                                       (SymbolTableData::TYPE_ALIAS_TABLE_SIZE - 1)];
             if (entry.aliasHash == 0) {
                 entry.alias = alias;
-                entry.target = target;
+                // Targets must already be declared. Keep the written chain in
+                // the AST, and cache the final type here for every later use.
+                entry.target = ResolveTypeAliasTarget(table, target);
                 entry.aliasHash = alias.nameHash;
-                entry.targetHash = target.nameHash;
+                entry.targetHash = entry.target.nameHash;
                 entry.ownerKind = ownerKind;
                 entry.ownerModuleIndex = ownerModuleIndex;
                 return true;

@@ -486,61 +486,10 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
 
   u16 dest = AllocateRegister();
 
-  // Check for enum variant construction (e.g., SDFShape::Sphere(0.5))
-  // The moduleObject will reference the enum type identifier
-  auto resolveConstructorEnum =
-      [&](NodeRef enumObject, u32 *outEnumHash) -> Symbol * {
-    if (outEnumHash) {
-      *outEnumHash = 0;
-    }
-    if (enumObject.IsNull()) {
-      return nullptr;
-    }
-
-    if (enumObject.Type() == ASTNodeType::IDENTIFIER) {
-      const IdentifierData &enumIdent = ast->GetIdentifier(enumObject);
-      u32 enumHash = enumIdent.name.nameHash;
-      if (outEnumHash) {
-        *outEnumHash = enumHash;
-      }
-      return SymbolTable::LookupByHash(const_cast<SymbolTableData *>(symbols),
-                                       enumHash);
-    }
-
-    if (enumObject.Type() == ASTNodeType::MEMBER_ACCESS) {
-      const MemberAccessData &access = ast->GetMemberAccess(enumObject);
-      if (access.isModuleQualified &&
-          access.object.Type() == ASTNodeType::IDENTIFIER) {
-        const IdentifierData &moduleIdent = ast->GetIdentifier(access.object);
-        u32 moduleHash = SymbolTable::ResolveModuleNameHashInScope(
-            const_cast<SymbolTableData *>(symbols), moduleIdent.name.nameHash,
-            AliasOwnerKind(), AliasOwnerModuleIndex());
-        std::string syntheticQualifiedName;
-        syntheticQualifiedName.reserve(2 + 10 + 10);
-        syntheticQualifiedName.append("m")
-            .append(std::to_string(moduleHash));
-        syntheticQualifiedName.append("::e")
-            .append(std::to_string(access.member.nameHash));
-        if (outEnumHash) {
-          *outEnumHash = access.member.nameHash;
-        }
-        return SymbolTable::LookupByHash(
-            const_cast<SymbolTableData *>(symbols),
-            Utils::HashStr(syntheticQualifiedName.c_str()));
-      }
-    }
-
-    return nullptr;
-  };
-
-  if (!call.moduleObject.IsNull()) {
-    u32 enumHash = 0;
-    // Look up in symbol table to check if it's an enum type. ENUM is used for
-    // module enums, ENUM_SYMBOL for pipeline-local enums.
-    Symbol *enumSym = resolveConstructorEnum(call.moduleObject, &enumHash);
-    if (enumSym && (enumSym->kind == SymbolKind::ENUM ||
-                    enumSym->kind == SymbolKind::ENUM_SYMBOL)) {
-      const EnumData &enumData = symbols->enums[enumSym->index];
+  // Method calls have a receiver rather than an enum type qualifier.
+  if (!call.moduleObject.IsNull() && !(call.flags & FunctionCallFlags::IS_METHOD_CALL)) {
+    if (const EnumData *enumeration = ResolveEnumQualifier(call.moduleObject)) {
+      const EnumData &enumData = *enumeration;
 
       // Find the variant by name
       u32 variantIndex = 0xFFFFFFFF;
@@ -626,7 +575,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
                                   IR::InvalidOperand);
           program.metadata[builder.currentInstruction - 1] =
               (variantIndex << 16) |
-              ((enumHash != 0 ? enumHash : enumData.name.nameHash) & 0xFF);
+              (enumData.name.nameHash & 0xFF);
           for (u32 s = 0; s < scalars.count; s++) {
             u16 scalar = EnumPayloadToSlots(ref, scalars[s].reg, scalars[s].type,
                                             enumStructHash, s);
@@ -652,7 +601,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         // lower bits
         program.metadata[builder.currentInstruction - 1] =
             (variantIndex << 16) | (argCount << 8) |
-            ((enumHash != 0 ? enumHash : enumData.name.nameHash) & 0xFF);
+            (enumData.name.nameHash & 0xFF);
 
         // Set register type to the enum struct type
         SetRegisterType(dest, CoreType::CUSTOM);
