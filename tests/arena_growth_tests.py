@@ -15,7 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 # The compilation arena used to be a fixed 16 MiB block. Sources that need
-# more crashed the compiler; this many module helpers need about 25 MiB.
+# more crashed the compiler. Keep this source large enough to force growth.
 LARGE_MODULE_HELPERS = 4000
 # Each pipeline helper clones ~50 AST nodes during comptime; 2500 of them
 # exceed the old 100k clone budget.
