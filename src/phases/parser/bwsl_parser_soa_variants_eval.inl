@@ -25,18 +25,17 @@ bool Parser::IsOptionalAttributeFeature(NodeRef pipeline, u8 attributeIndex) con
 }
 
 bool Parser::IsOptionalResourceFeature(NodeRef pipeline, u8 resourceIndex) const {
-    if (pipeline.IsNull() || resourceIndex >= 32) return false;
-    const u32 bit = (1u << resourceIndex);
+    if (pipeline.IsNull()) return false;
 
     if (currentPass.IsValid() && currentPipeline == pipeline) {
-        if (ast->GetPass(currentPass).optionalResourcesMask & bit) {
+        if (ast->GetPass(currentPass).IsOptionalResource(resourceIndex)) {
             return true;
         }
     }
 
     const PipelineData& pipelineData = ast->GetPipeline(pipeline);
     for (u32 i = 0; i < pipelineData.passes.count; i++) {
-        if (ast->GetPass(pipelineData.passes[i]).optionalResourcesMask & bit) {
+        if (ast->GetPass(pipelineData.passes[i]).IsOptionalResource(resourceIndex)) {
             return true;
         }
     }
@@ -388,6 +387,7 @@ bool Parser::BuildVariantSelection(NodeRef pipeline, const VariantSelectionData*
     outSelection->hasAttributeMask = hasAttributeMask;
     outSelection->resourceMask = baseSelection ? baseSelection->resourceMask : 0;
     outSelection->hasResourceMask = baseSelection ? baseSelection->hasResourceMask : false;
+    outSelection->extendedResources = baseSelection ? baseSelection->extendedResources : ExtendedResourceMask{};
 
     if (!ResolvePipelineVariants(pipeline, outError)) {
         return false;
@@ -507,9 +507,7 @@ bool Parser::BuildVariantSelection(NodeRef pipeline, const VariantSelectionData*
         value.typeInfo = TYPE_INFO(CoreType::BOOL, 1, false);
         value.enumTypeHash = 0;
         value.value.type = LiteralValue::BOOL;
-        value.value.boolValue = outSelection->hasResourceMask
-            ? ((outSelection->resourceMask & (1u << resourceDecl.resourceIndex)) != 0)
-            : true;
+        value.value.boolValue = outSelection->HasResource(resourceDecl.resourceIndex);
         value.isImplicit = true;
         value.implicitKind = ImplicitVariantKind::Resource;
         value.attributeIndex = 0xFF;
@@ -566,6 +564,7 @@ bool Parser::BuildVariantReflection(NodeRef pipeline, const VariantSelectionData
     outReflection->hasAttributeMask = selection ? selection->hasAttributeMask : false;
     outReflection->resourceMask = selection ? selection->resourceMask : 0;
     outReflection->hasResourceMask = selection ? selection->hasResourceMask : false;
+    outReflection->extendedResources = selection ? selection->extendedResources : ExtendedResourceMask{};
 
     if (!ResolvePipelineVariants(pipeline, outError)) {
         return false;

@@ -45,6 +45,44 @@ static void CheckResourceBindings() {
 
 using DescriptorSlots = std::multiset<std::pair<u32, u32>>;
 
+static void CheckOptionalResourceSelection() {
+    using namespace BWSL;
+    std::string source = "pipeline Features { resources {\n";
+    for (u32 i = 0; i < 255; ++i)
+        source += "item" + std::to_string(i) + ": float\n";
+    source += R"(} pass "P" {
+        use resources { item0?, item31?, item32?, item63?, item254? }
+        compute "M" [1,1,1] { int n = variants.has_resource_item254 ? 1 : 0; }
+    } })";
+    CompilationContext context;
+    TokenStream stream;
+    stream.Init(&context.arena, source.data(), source.size());
+    Lexer lexer(source, stream);
+    lexer.Tokenize();
+    Parser parser;
+    parser.Init(&lexer, &stream, &context);
+    parser.ParseDocument();
+    assert(!parser.hadError);
+
+    VariantSelectionData request, selected;
+    request.resourceMask = 1u << 31;
+    request.IncludeResource(32);
+    request.IncludeResource(254);
+    assert(parser.BuildVariantSelection(context.root, &request, 0, false, {}, &selected));
+    assert(selected.values.size() == 5);
+    for (const auto& feature : selected.values) {
+        const auto i = feature.resourceIndex;
+        assert(feature.value.boolValue == (i == 31 || i == 32 || i == 254));
+    }
+    VariantReflectionData reflection;
+    assert(parser.BuildVariantReflection(context.root, &selected, &reflection));
+    const auto json = SerializeVariantReflectionJson(reflection);
+    assert(json.find("\"resourceMaskWords\":[2147483648,1,0,0,0,0,0,1073741824]") != std::string::npos);
+    assert(parser.BuildVariantSelection(context.root, nullptr, 0, false, {}, &selected));
+    assert(!selected.hasResourceMask && selected.extendedResources.Empty());
+    for (const auto& feature : selected.values) assert(feature.value.boolValue);
+}
+
 static DescriptorSlots ReadDescriptorSlots(const std::vector<u32>& words) {
     std::map<u32, u32> sets, bindings;
     for (size_t i = 5; i < words.size();) {
@@ -241,6 +279,7 @@ static void CheckVariantCache(const std::filesystem::path& dir) {
 
 int main(int argc, char** argv) {
     CheckResourceBindings();
+    CheckOptionalResourceSelection();
     assert(argc == 2);
     std::filesystem::path dir = argv[1];
     std::filesystem::create_directories(dir);

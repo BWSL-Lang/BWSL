@@ -96,6 +96,10 @@ Positions are one-based.
   of a `read` edge to the constant's declaration.
 - Attribute declarations use `compression: null` when no compression is declared;
   explicit compression settings remain strings.
+- A pass's `optionalResourcesMask` describes declarations 0 through 31.
+  If a higher declaration is optional, `optionalResourceMaskWords` contains
+  all eight 32-bit words. Its first word equals `optionalResourcesMask`.
+  Declaration number `i` uses bit `i % 32` of word `i / 32` (integer division).
 - Enum variants (`VARIANT_DECL`) have the `value` the compiler uses, for
   members without a written value too (the previous member's plus one), signed
   for an `: int` enum. `valueWritten` says whether it was written as

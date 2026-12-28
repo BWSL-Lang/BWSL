@@ -316,9 +316,7 @@ void Parser::RegisterParsedResource(const ResourceDeclData& declaration) {
     data.bounds = declaration.bounds;
 }
 
-// Plan pipeline-wide identities before independently lowering its stages.
-void Parser::FinalizeParsedResourceBindings(NodeRef pipeline, u32 firstMemberAccess, u32 firstFunctionCall) {
-    const auto& declarations = ast->GetPipeline(pipeline).resources;
+bool Parser::ResourceContainsBool(const ResourceData& resource) {
     // Vulkan/SPIR-V external storage has no bool representation. Reject the
     // source declaration (including nested fields) before it becomes an
     // invalid uniform/storage block; local bool values remain supported.
@@ -350,6 +348,12 @@ void Parser::FinalizeParsedResourceBindings(NodeRef pipeline, u32 firstMemberAcc
         visitingTypes.pop_back();
         return found;
     };
+    return containsBool(containsBool, static_cast<CoreType>(resource.coreType), resource.structTypeHash);
+}
+
+// Plan pipeline-wide identities before independently lowering its stages.
+void Parser::FinalizeParsedResourceBindings(NodeRef pipeline, std::initializer_list<ResourceUseRange> uses) {
+    const auto& declarations = ast->GetPipeline(pipeline).resources;
     auto declarationToken = [&](NodeRef declaration) {
         const u32 line = ast->GetLine(declaration), column = ast->GetColumn(declaration);
         for (TokenRef token = 0; token < stream->Count(); ++token) {
@@ -367,12 +371,6 @@ void Parser::FinalizeParsedResourceBindings(NodeRef pipeline, u32 firstMemberAcc
         Symbol* symbol = SymbolTable::LookupResource(&symbolTable, declaration.name);
         if (!symbol || symbol->index >= symbolTable.resources.count) continue;
         auto* resource = &symbolTable.resources[symbol->index];
-        if ((resource->type == ResourceBinding::UniformBuffer || resource->type == ResourceBinding::StorageBuffer) &&
-            containsBool(containsBool, static_cast<CoreType>(resource->coreType), resource->structTypeHash)) {
-            std::string message = "External resource '" + declaration.name.ToString(sourceBase()) +
-                "' contains bool storage, which is unsupported; use uint fields and compare them with 0u in shader code";
-            ErrorAt(declarationToken(declarations[i]), message);
-        }
         resources.push_back(resource);
         resourceDecls.push_back(declarations[i]);
         hashes.push_back(declaration.name.nameHash);
@@ -398,34 +396,36 @@ void Parser::FinalizeParsedResourceBindings(NodeRef pipeline, u32 firstMemberAcc
             if (hashes[i] == access.member.nameHash) return static_cast<int>(i);
         return -1;
     };
-    for (u32 i = firstMemberAccess; i < ast->memberAccesses.count; ++i) {
-        const auto& access = ast->memberAccesses[i];
-        if (access.object.IsNull() || access.object.Type() != ASTNodeType::IDENTIFIER ||
-            ast->GetIdentifier(access.object).identifierKind != SpecialIdentifier::RESOURCES) continue;
-        for (size_t j = 0; j < hashes.size(); ++j)
-            if (hashes[j] == access.member.nameHash) referenced[j] = true;
-    }
     std::vector<std::pair<int, int>> pairs;
     const size_t samplerCount = std::count_if(resources.begin(), resources.end(), [](const ResourceData* r) {
         return r->type == ResourceBinding::Sampler;
     });
-    for (u32 i = firstFunctionCall; i < ast->functionCalls.count; ++i) {
-        const auto& call = ast->functionCalls[i];
-        if (call.arguments.count < 1) continue;
-        if (!(call.flags & FunctionCallFlags::IS_INTRINSIC) && samplerCount > 1) {
-            for (u32 argument = 0; argument < call.arguments.count; ++argument) {
-                int index = resourceIndex(call.arguments[argument]);
-                if (index >= 0 && resources[index]->type == ResourceBinding::Texture)
-                    resources[index]->separateSampler = true;
-            }
-            continue;
+    for (const auto& range : uses) {
+        for (u32 i = range.firstMember; i < range.endMember; ++i) {
+            const auto& access = ast->memberAccesses[i];
+            if (access.object.IsNull() || access.object.Type() != ASTNodeType::IDENTIFIER ||
+                ast->GetIdentifier(access.object).identifierKind != SpecialIdentifier::RESOURCES) continue;
+            for (size_t j = 0; j < hashes.size(); ++j)
+                if (hashes[j] == access.member.nameHash) referenced[j] = true;
         }
-        int texture = resourceIndex(call.arguments[0]);
-        if (texture < 0 || resources[texture]->type != ResourceBinding::Texture) continue;
-        if (call.flags & FunctionCallFlags::IS_INTRINSIC) {
-            int sampler = call.arguments.count > 1 ? resourceIndex(call.arguments[1]) : -1;
-            if (sampler >= 0 && resources[sampler]->type == ResourceBinding::Sampler)
-                pairs.emplace_back(texture, sampler);
+        for (u32 i = range.firstCall; i < range.endCall; ++i) {
+            const auto& call = ast->functionCalls[i];
+            if (call.arguments.count < 1) continue;
+            if (!(call.flags & FunctionCallFlags::IS_INTRINSIC) && samplerCount > 1) {
+                for (u32 argument = 0; argument < call.arguments.count; ++argument) {
+                    int index = resourceIndex(call.arguments[argument]);
+                    if (index >= 0 && resources[index]->type == ResourceBinding::Texture)
+                        resources[index]->separateSampler = true;
+                }
+                continue;
+            }
+            int texture = resourceIndex(call.arguments[0]);
+            if (texture < 0 || resources[texture]->type != ResourceBinding::Texture) continue;
+            if (call.flags & FunctionCallFlags::IS_INTRINSIC) {
+                int sampler = call.arguments.count > 1 ? resourceIndex(call.arguments[1]) : -1;
+                if (sampler >= 0 && resources[sampler]->type == ResourceBinding::Sampler)
+                    pairs.emplace_back(texture, sampler);
+            }
         }
     }
     for (const auto& a : pairs) for (const auto& b : pairs) {
@@ -461,10 +461,6 @@ void Parser::FinalizeParsedResourceBindings(NodeRef pipeline, u32 firstMemberAcc
     }
 
     if (slotCount <= 32) return;
-    if (resources.size() > 255) {
-        Error("Pipeline resource declarations exceed the supported limit of 255");
-        return;
-    }
     u32 referencedSlots = 0;
     for (size_t i = 0; i < resources.size(); ++i)
         if (referenced[i]) referencedSlots += GetResourceSlotCount(*resources[i]);

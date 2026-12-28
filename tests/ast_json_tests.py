@@ -333,6 +333,21 @@ class AstJsonTests(unittest.TestCase):
         self.assertEqual(data['root']['name'], 'Second')
         self.assertEqual(self.parse('module M {}')['roots'], ['MODULE:0'])
 
+    def test_optional_resource_masks_use_declaration_indices(self):
+        declarations = '\n'.join(f'item{i}: float' for i in range(255))
+        data = self.parse(f'''
+            pipeline Features {{
+                resources {{ {declarations} }}
+                pass "Small" {{ use resources {{ item0? }} }}
+                pass "Large" {{ use resources {{ item31?, item32?, item254? }} }}
+            }}
+        ''')
+        small, large = data['root']['passes']
+        self.assertEqual(small['optionalResourcesMask'], 1)
+        self.assertNotIn('optionalResourceMaskWords', small)
+        self.assertEqual(large['optionalResourcesMask'], 1 << 31)
+        self.assertEqual(large['optionalResourceMaskWords'], [1 << 31, 1, 0, 0, 0, 0, 0, 1 << 30])
+
     def test_attribute_metadata_and_use_scopes(self):
         data = self.parse('''
             pipeline A {

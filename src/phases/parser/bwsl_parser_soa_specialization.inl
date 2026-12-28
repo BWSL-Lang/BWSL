@@ -613,10 +613,8 @@ NodeRef Parser::ClonePassWithParamsAndRemap(NodeRef passRef, const ParamSubstitu
         }
         ArenaString targetName = remap ? remap->targetName : name;
         dstPass.usedResources.Push(arena, targetName);
-        if (remap && remap->localIndex < 32 && remap->targetIndex < 32 &&
-            (srcPass.optionalResourcesMask & (1u << remap->localIndex))) {
-            dstPass.optionalResourcesMask |= (1u << remap->targetIndex);
-        }
+        if (remap && srcPass.IsOptionalResource(remap->localIndex))
+            dstPass.MarkOptionalResource(remap->targetIndex);
     }
 
     dstPass.hasFragmentOutputs = srcPass.hasFragmentOutputs;
@@ -1057,6 +1055,8 @@ void Parser::ResolvePassBlockInstances(NodeRef pipeline) {
     NodeRef savedPipeline = currentPipeline;
     currentPipeline = pipeline;
 
+    const u32 firstMember = ast->memberAccesses.count;
+    const u32 firstCall = ast->functionCalls.count;
     PipelineData& pipelineData = ast->GetPipeline(pipeline);
     for (u32 i = 0; i < pipelineData.passes.count; i++) {
         NodeRef passRef = pipelineData.passes[i];
@@ -1068,6 +1068,15 @@ void Parser::ResolvePassBlockInstances(NodeRef pipeline) {
         if (expanded.IsValid()) {
             pipelineData.passes[i] = expanded;
         }
+    }
+    auto pending = pendingPassResources.find(pipeline.packed);
+    if (pending != pendingPassResources.end()) {
+        // Include only this pipeline and its new instances. Other pipeline
+        // or module declarations can occur between these two ranges.
+        const ResourceUseRange expanded{firstMember, ast->memberAccesses.count,
+                                        firstCall, ast->functionCalls.count};
+        FinalizeParsedResourceBindings(pipeline, {pending->second, expanded});
+        pendingPassResources.erase(pending);
     }
 
     currentPipeline = savedPipeline;
@@ -1096,6 +1105,7 @@ NodeRef Parser::ClonePassWithActiveVariants(NodeRef passRef) {
     }
     dstPass.optionalAttributesMask = srcPass.optionalAttributesMask;
     dstPass.optionalResourcesMask = srcPass.optionalResourcesMask;
+    dstPass.extendedOptionalResources = srcPass.extendedOptionalResources;
 
     for (u32 i = 0; i < srcPass.consts.count; i++) {
         dstPass.consts.Push(arena, CloneNodeWithParams(srcPass.consts[i], nullptr, 0));

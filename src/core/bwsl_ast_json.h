@@ -1283,6 +1283,12 @@ inline void AppendNode(std::ostringstream& json, const AST& ast, NodeRef ref, u3
             AppendNodeField(json, first, "passBlockCall", ast, node.passBlockCall, depth);
             AppendUIntField(json, first, "optionalAttributesMask", node.optionalAttributesMask);
             AppendUIntField(json, first, "optionalResourcesMask", node.optionalResourcesMask);
+            if (!node.extendedOptionalResources.Empty()) {
+                AppendFieldName(json, first, "optionalResourceMaskWords");
+                json << '[' << node.optionalResourcesMask;
+                for (u32 word : node.extendedOptionalResources.words) json << ',' << word;
+                json << ']';
+            }
             AppendBoolField(json, first, "hasFragmentOutputs", node.hasFragmentOutputs);
             AppendBoolField(json, first, "isPassBlockInstance", node.isPassBlockInstance);
             break;

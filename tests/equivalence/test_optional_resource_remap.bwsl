@@ -1,0 +1,36 @@
+module InputPass {
+    resources { data: buffer<int> result: buffer<int> }
+
+    make :: () -> pass_block {
+        pass {
+            use resources { data?, result }
+            compute "M" [4, 1, 1] {
+                uint i = input.global_id.x;
+                if (variants.has_resource_data) {
+                    resources.result[i] = resources.data[i] + 7;
+                } else {
+                    resources.result[i] = -1;
+                }
+            }
+        }
+    }
+}
+
+pipeline OptionalResourcePass {
+    import InputPass
+
+    // Only the last two declarations are live. The feature bit refers to
+    // declaration 32 even after its storage buffer is assigned slot 0.
+    resources {
+        u00: float u01: float u02: float u03: float u04: float u05: float u06: float u07: float
+        u08: float u09: float u10: float u11: float u12: float u13: float u14: float u15: float
+        u16: float u17: float u18: float u19: float u20: float u21: float u22: float u23: float
+        u24: float u25: float u26: float u27: float u28: float u29: float u30: float u31: float
+        values: buffer<int>
+        output: buffer<int>
+    }
+
+    pass "P" = InputPass::make() {
+        use resources { data = values, result = output }
+    }
+}

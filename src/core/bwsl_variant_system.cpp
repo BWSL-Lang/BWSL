@@ -36,6 +36,11 @@ std::string SerializeVariantReflectionJson(const VariantReflectionData& reflecti
     json << "\"attributeMask\":" << reflection.attributeMask << ",";
     json << "\"hasAttributeMask\":" << (reflection.hasAttributeMask ? "true" : "false") << ",";
     json << "\"resourceMask\":" << reflection.resourceMask << ",";
+    if (!reflection.extendedResources.Empty()) {
+        json << "\"resourceMaskWords\":[" << reflection.resourceMask;
+        for (u32 word : reflection.extendedResources.words) json << ',' << word;
+        json << "],";
+    }
     json << "\"hasResourceMask\":" << (reflection.hasResourceMask ? "true" : "false") << ",";
 
     json << "\"declared\":[";

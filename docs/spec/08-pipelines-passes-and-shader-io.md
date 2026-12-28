@@ -69,10 +69,11 @@ pair becomes a combined sampler uniform; the texture's `combinedSamplerUniforms`
 entries give its uniform name and sampler descriptor. Hosts should use these
 resolved mappings rather than infer bindings from declaration order.
 
-The current compiler supports 32 referenced resources per pipeline. Larger
-declaration blocks are supported when unused declarations can be removed and
-the referenced resources compacted into available slots. Referencing more than
-32 resources is diagnosed before backend emission.
+A pipeline or module may declare up to 255 resources. A compiled pipeline
+has 32 resource slots. Each element of a texture array occupies one slot.
+If the declarations exceed the available slots, the compiler drops unused
+resources and packs referenced resources into the remaining slots. It does
+this after resolving the mappings of reusable passes.
 
 Metal shares buffer indices 0 through 30 across uniforms, storage buffers,
 and vertex-pulling streams. If a buffer falls outside that range, the compiler
@@ -223,6 +224,10 @@ use resources { viewProj, colorTex?, colorSampler? }
 
 This introduces an implicit variant fact named `has_resource_colorTex` or
 `has_resource_colorSampler`.
+
+The `resourceIndex` for each fact in `-dump-variant-space` is the zero-based
+declaration index in the pipeline. It remains stable when the compiler
+compacts bindings. Use `-bindings` for the actual slot of a live resource.
 
 Current intended rules:
 

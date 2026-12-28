@@ -8,6 +8,30 @@ namespace BWSL {
 
 using BWSL_Arena = Memory::BWEMemoryArena;
 
+// Resource features refer to declarations (0..254), before live resources
+// are packed into 32 physical slots. Keep the existing low mask fields for
+// callers that use only declarations 0..31.
+struct ExtendedResourceMask {
+    u32 words[7]{};
+
+    bool Contains(u32 lowMask, u8 index) const {
+        if (index == 0xFF) return false;
+        const u32 word = index < 32 ? lowMask : words[index / 32 - 1];
+        return (word & (1u << (index % 32))) != 0;
+    }
+
+    void Set(u32& lowMask, u8 index) {
+        if (index == 0xFF) return;
+        u32& word = index < 32 ? lowMask : words[index / 32 - 1];
+        word |= 1u << (index % 32);
+    }
+
+    bool Empty() const {
+        for (u32 word : words) if (word) return false;
+        return true;
+    }
+};
+
 // Arena-allocated dynamic array - used by both AST implementations
 template<typename T>
 struct ArenaArray {
