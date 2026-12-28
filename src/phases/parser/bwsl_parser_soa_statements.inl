@@ -277,16 +277,8 @@ NodeRef Parser::ParseStatement() {
             typeStr += "^";
         }
 
-        if (constType.coreType != CoreType::INVALID &&
-            constType.coreType != CoreType::CUSTOM && Match(TokenType::LEFT_BRACKET)) {
-            NodeRef arrayDecl = ParseArrayDeclaration(constType.coreType,
-                                                       StorageClass::Default, true);
-            if (arrayDecl.IsValid()) {
-                ast->IndexPosition(arrayDecl, line, col);
-                ast->GetVariableDecl(arrayDecl).typePosition =
-                    AST::PackPosition(typeLoc.line, typeLoc.column);
-            }
-            return arrayDecl;
+        if (Match(TokenType::LEFT_BRACKET)) {
+            return ParseLocalArray(typeStr, constType, StorageClass::Default, true, typeLoc, line, col);
         }
 
         ConsumeDeclarationName("variable", "Expected variable name");
@@ -480,6 +472,9 @@ NodeRef Parser::ParseStatement() {
             while (probe < stream->Count() && stream->GetType(probe) == TokenType::BITWISE_XOR) {
                 probe++;
             }
+            if (probe < stream->Count() && stream->GetType(probe) == TokenType::LEFT_BRACKET &&
+                ResolveType(std::string(CurrentValue())).coreType != CoreType::INVALID)
+                return ParseCustomTypeVarDecl();
             if (probe < stream->Count() &&
                 (stream->GetType(probe) == TokenType::IDENTIFIER ||
                  IsKeywordNameToken(stream->GetType(probe)))) {
@@ -525,17 +520,9 @@ NodeRef Parser::ParseStatement() {
             typeStr += "^";
         }
 
-        if (Check(TokenType::LEFT_BRACKET)) {
-            Advance();
-            NodeRef arrayDecl = ParseArrayDeclaration(TokenTypeToReturnType(varType), storageClass);
-            if (arrayDecl.IsValid() && arrayDecl.Type() == ASTNodeType::VARIABLE_DECL) {
-                // Re-anchor at the statement start; ParseArrayDeclaration only
-                // sees the tokens from '[' onwards.
-                ast->IndexPosition(arrayDecl, line, col);
-                ast->GetVariableDecl(arrayDecl).typePosition =
-                    AST::PackPosition(typeLoc.line, typeLoc.column);
-            }
-            return arrayDecl;
+        if (Match(TokenType::LEFT_BRACKET)) {
+            return ParseLocalArray(typeStr, GetTypeInfoFromToken(varType), storageClass,
+                                   false, typeLoc, line, col);
         }
 
         ConsumeDeclarationName("variable", "Expected variable name");
@@ -637,23 +624,9 @@ NodeRef Parser::ParseCustomTypeVarDecl() {
         typeName += "^";
     }
 
-    auto ParseArrayDims = [&](std::vector<u32>& dims) -> bool {
-        do {
-            u32 size = 0;
-            if (!ParseArraySizeValue(&size)) {
-                return false;
-            }
-            Consume(TokenType::RIGHT_BRACKET, "Expected ']' after array size");
-            dims.push_back(size);
-        } while (Match(TokenType::LEFT_BRACKET));
-        return true;
-    };
-
-    std::vector<u32> arrayDims;
     if (Match(TokenType::LEFT_BRACKET)) {
-        if (!ParseArrayDims(arrayDims)) {
-            return NodeRef::Null();
-        }
+        return ParseLocalArray(typeName, ResolveType(typeName), StorageClass::Default,
+                               false, loc, line, col);
     }
 
     // Now expect variable name
@@ -670,15 +643,7 @@ NodeRef Parser::ParseCustomTypeVarDecl() {
     // Optional initializer
     NodeRef initializer = NodeRef::Null();
     if (Match(TokenType::ASSIGN)) {
-        // Brace-list initializer is legal for arrays in this decl
-        // form (`int[4] arr = { 10, 20, 30, 40 }`). Route to the
-        // dedicated array-init parser when we see `{`; otherwise parse
-        // a scalar/expression initializer as before.
-        if (!arrayDims.empty() && Check(TokenType::LEFT_BRACE)) {
-            initializer = ParseArrayInitializer();
-        } else {
-            initializer = ParseExpression();
-        }
+        initializer = ParseExpression();
     }
 
     Consume(TokenType::SEMICOLON, "Expected ';' after variable declaration");
@@ -721,47 +686,9 @@ NodeRef Parser::ParseCustomTypeVarDecl() {
     }
     TypeInfo resolvedDeclType = ResolveType(typeName);
 
-    u32 arrayElementTypeHash = 0;
-    if (!arrayDims.empty()) {
-        // For module-qualified types, use unqualified hash for consistent signature matching
-        if (unqualifiedTypeHash != 0) {
-            arrayElementTypeHash = unqualifiedTypeHash;
-        } else if (typeSym) {
-            arrayElementTypeHash = typeSym->name.nameHash;
-        } else {
-            arrayElementTypeHash = typeArena.nameHash;
-        }
-    }
-
-    u32 totalSize = 0;
-    if (!arrayDims.empty()) {
-        u64 total = 1;
-        for (u32 dim : arrayDims) {
-            if (dim == 0 || total > (MAX_ARRAY_SIZE / dim)) {
-                Error("Invalid array size. Max 256k elements");
-                return NodeRef::Null();
-            }
-            total *= dim;
-        }
-        totalSize = static_cast<u32>(total);
-    }
-
-    // Create the variable declaration node
-    NodeRef varDecl = NodeRef::Null();
-    if (!arrayDims.empty()) {
-        varDecl = ASTFactory::MakeVariableDecl(ast,
-            ArenaString::MakeHashOnly(varName),
-            ArenaString::MakeHashOnly(typeName),
-            initializer, false, line, col, StorageClass::Default,
-            static_cast<u8>(arrayDims.size()), totalSize, arrayElementTypeHash);
-    } else {
-        varDecl = ASTFactory::MakeVariableDecl(ast,
-            ArenaString::MakeHashOnly(varName),
-            ArenaString::MakeHashOnly(typeName),
-            initializer, false, line, col);
-    }
+    NodeRef varDecl = ASTFactory::MakeVariableDecl(ast,
+        ArenaString::MakeHashOnly(varName), typeArena, initializer, false, line, col);
     RecordDeclarationSource(varDecl);
-    for (u32 dim : arrayDims) ast->GetVariableDecl(varDecl).arraySizes.Push(arena, dim);
     ast->GetVariableDecl(varDecl).typePosition = AST::PackPosition(line, col);
     ast->GetVariableDecl(varDecl).namePosition = AST::PackPosition(nameLoc.line, nameLoc.column);
 
@@ -798,16 +725,6 @@ NodeRef Parser::ParseCustomTypeVarDecl() {
                 } else {
                     symbolTable.variables[varSym->index].typeInfo.customTypeHash = typeSym->name.nameHash;
                 }
-            }
-        }
-        if (!arrayDims.empty()) {
-            VariableData& varData = symbolTable.variables[varSym->index];
-            varData.typeInfo.arrayDimensions = static_cast<u8>(arrayDims.size());
-            varData.typeInfo.arrayLength = totalSize;
-            if (varData.typeInfo.coreType != CoreType::CUSTOM) {
-                varData.typeInfo.arrayStride = static_cast<u32>(varData.typeInfo.componentCount) * 4u;
-            } else {
-                varData.typeInfo.arrayStride = 0;
             }
         }
     }

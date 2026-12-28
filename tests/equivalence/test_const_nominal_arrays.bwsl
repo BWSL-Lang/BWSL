@@ -1,0 +1,33 @@
+module Options {
+    struct Box {
+        int value;
+        read :: () const -> int { return value; }
+    }
+}
+
+pipeline ConstNominalArrays {
+    import Options as O
+    using Item = O::Box
+    enum Mode : uint {
+        Dim = 2u, Bright = 7u,
+        score :: () -> int { return int(self) + 1; }
+    }
+    using Choice = Mode
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            const O::Box[2] boxes = {O::Box(11), O::Box(17)};
+            const Item[2] items = {O::Box(3 + int(i)), O::Box(4 + int(i))};
+            const Mode[2] modes = {Mode::Dim, Mode::Bright};
+            const Choice[2] choices = {Mode::Bright, Mode::Dim};
+            uint base = i * 4u;
+            resources.output[base] = boxes[i].value;
+            resources.output[base + 1u] = items[i].read();
+            resources.output[base + 2u] = modes[i].score();
+            resources.output[base + 3u] = choices[i].score();
+        }
+    }
+}
