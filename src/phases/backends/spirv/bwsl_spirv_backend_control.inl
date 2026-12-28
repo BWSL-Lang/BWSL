@@ -16,8 +16,14 @@ u32 SPIRVBuilder::TranslateArrayStoreSequence(u32 first, u32 end) {
     bool constant = true;
     for (u32 i = 0; i < count; ++i) {
         u16 value = ir->GetOperand(first + i, 1);
-        constant &= IR::IsConstant(value) || (value < idCapacity && constantComposites[value]);
+        constant &= IsConstantValue(value);
     }
+    // SPIRV-Cross represents local arrays with a wrapper in MSL. For a
+    // runtime array of structs its whole-array copy helper requires a raw
+    // array instead, producing invalid MSL in both Metal and MoltenVK.
+    // Constant arrays can still be initialized with one store.
+    if (!constant && ir->localArrayStructTypes && ir->localArrayStructTypes[array])
+        return 0;
   std::vector<u32> values;
   values.reserve(count);
   for (u32 i = 0; i < count; ++i) values.push_back(GetSpirvId(ir->GetOperand(first + i, 1)));

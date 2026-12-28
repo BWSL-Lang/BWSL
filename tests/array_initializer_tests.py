@@ -308,6 +308,26 @@ def run_array_initializer_tests(compiler: Path) -> tuple[int, int]:
             self.assertNotIn("float(10)", gles)
             self.assertNotIn("10 - 1", gles)
 
+        def test_constant_struct_table_is_a_single_constant(self):
+            _, ops = self.compile('''
+                Sample[2] table = {Sample(1.0, float2(2.0, 3.0)),
+                                   Sample(4.0, float2(5.0, 6.0))};
+                output.color = float4(table[int(input.uv.x)].value);
+            ''', 'struct Sample { float value; float2 pair; };')
+            arrays, _, stores = self.array_info(ops)
+            self.assertEqual(len(stores), 1)
+            constants = {args[1]: args[0] for op, args in ops if op == 44}
+            self.assertIn(constants[stores[0]], arrays)
+
+        def test_runtime_struct_table_avoids_metal_wrapper_copy(self):
+            target, ops = self.compile('''
+                Sample[2] table = {Sample(input.uv.x), Sample(4.0)};
+                output.color = float4(table[int(input.uv.x)].value);
+            ''', 'struct Sample { float value; };')
+            _, _, stores = self.array_info(ops)
+            self.assertEqual(stores, [])
+            self.assertNotIn("spvArrayCopyFromStackToStack", (target / "table.frag.metal").read_text())
+
         def test_float_table_larger_than_operand_width(self):
             values = ",".join(f"{i}.0" for i in range(72))
             target, ops = self.compile(
