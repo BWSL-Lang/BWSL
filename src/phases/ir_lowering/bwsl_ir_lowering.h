@@ -846,6 +846,14 @@ struct IRLowering {
   u16 LowerFunctionCall(NodeRef ref);
   u16 CopyArgumentValue(u16 source);
   bool GetArrayValue(u16 reg, StructArrayValueInfo *out) const;
+  const ArenaArray<u32> *ArrayDimensions(u16 reg) const;
+  bool ArrayMatches(u16 source, const StructArrayValueInfo &array,
+                    CoreType type, u32 structHash, u32 length,
+                    const ArenaArray<u32> *dims = nullptr);
+  bool CheckArrayArguments(const FunctionCallData &call, const FunctionDeclData &fn,
+                           const u16 *args, u32 argCount);
+  void StoreArrayValue(NodeRef target, u16 dest, u16 source,
+                       const LocalPlace *field = nullptr);
   void CopyArrayElements(u16 source, const StructArrayValueInfo &array,
                          u16 copy, const LocalPlace *destinationField = nullptr);
   bool ConstructStructWithArrays(u16 dest, const IRProgram::StructTypeInfo &info,

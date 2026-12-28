@@ -561,8 +561,7 @@ inline u16 IRLowering::TryLoadLocalPlace(NodeRef expr) {
 
 inline bool IRLowering::TryStoreLocalPlace(NodeRef target, u16 valueReg) {
   LocalPlace place;
-  if (!ResolveLocalPlace(target, false, &place) || !place.isPointer ||
-      place.arrayLength != 0) {
+  if (!ResolveLocalPlace(target, false, &place) || !place.isPointer) {
     return false;
   }
   // A const variable keeps its existing diagnostics.
@@ -579,6 +578,11 @@ inline bool IRLowering::TryStoreLocalPlace(NodeRef target, u16 valueReg) {
     builder.EmitInstruction(OP_STORE_REG, place.rootReg,
                             EmitZeroStruct(program.registerStructTypes[place.rootReg]));
     initializedVariables.insert(place.rootNameHash);
+  }
+  if (place.arrayLength != 0) {
+    if (ResolveLocalPlace(target, true, &place))
+      StoreArrayValue(target, place.rootReg, valueReg, &place);
+    return true;
   }
   if (!CheckStoreShape(target, valueReg, place.type, place.structHash)) return true;
   ResolveLocalPlace(target, true, &place);
@@ -930,7 +934,15 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
       // any, so the stores form one uninterrupted run that the backend can
       // emit as a single whole-array store.
       const BlockData &initBlock = ast->GetBlock(varDecl.initializer);
-      u32 elementCount = std::min(initBlock.statements.count, arrayLength);
+      u32 elementCount = initBlock.statements.count;
+      if (elementCount > arrayLength) {
+        char message[128];
+        snprintf(message, sizeof(message),
+                 "Error: too many elements in array initializer (expected at most %u, got %u)\n",
+                 arrayLength, elementCount);
+        ReportErrorAt(initBlock.statements[arrayLength], message);
+        return;
+      }
       std::vector<u16> elementRegs(elementCount);
       for (u32 i = 0; i < elementCount; i++) {
         u16 elementReg = LowerExpression(initBlock.statements[i]);
@@ -947,6 +959,12 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
       initializedVariables.insert(nameHash);
     } else {
       u16 initReg = LowerExpression(varDecl.initializer);
+
+      if (isArray) {
+        StoreArrayValue(varDecl.initializer, varReg, initReg);
+        initializedVariables.insert(nameHash);
+        return;
+      }
 
       // If the variable has a known struct type and the initializer doesn't,
       // propagate the struct type to the initializer result. This handles
@@ -1004,8 +1022,7 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
         }
       }
 
-      if (!isArray &&
-          !CheckStoreShape(ref, initReg, coreType,
+      if (!CheckStoreShape(ref, initReg, coreType,
                            coreType == CoreType::CUSTOM ? program.registerStructTypes[varReg] : 0))
         return;
       u16 storedInitReg = ConvertRegisterToType(initReg, coreType);
@@ -1178,6 +1195,11 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
     bool declared = variableRegisters.find(ident.name.nameHash) !=
                     variableRegisters.end();
     u16 varReg = GetOrAllocateVariable(ident.name.nameHash);
+    if (declared && IR::LocalArrayIndex(&program, varReg) < program.localArrayCount) {
+      StoreArrayValue(target, varReg, valueReg);
+      initializedVariables.insert(ident.name.nameHash);
+      return;
+    }
     if (declared && !CheckStoreShape(target, valueReg, GetRegisterType(varReg),
                                      program.registerStructTypes[varReg]))
       return;
