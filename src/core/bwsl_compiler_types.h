@@ -14,11 +14,14 @@ enum class VertexAttributeType : u8 {
     BITANGENT = 5,
     BONE_INDICES = 6,
     BONE_WEIGHTS = 7,
+    // Locations 8..15 have pipeline-defined semantics.
+    CUSTOM_8, CUSTOM_9, CUSTOM_10, CUSTOM_11,
+    CUSTOM_12, CUSTOM_13, CUSTOM_14, CUSTOM_15,
     COUNT
 };
 
-constexpr u8 AttributeMask(VertexAttributeType type) {
-    return 1 << static_cast<u8>(type);
+constexpr u16 AttributeMask(VertexAttributeType type) {
+    return type < VertexAttributeType::COUNT ? static_cast<u16>(1u << static_cast<u8>(type)) : 0;
 }
 
 inline const char* GetAttributeTypeName(VertexAttributeType type) {

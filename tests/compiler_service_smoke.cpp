@@ -4,6 +4,7 @@
 #undef main
 #include "core/bwsl_compiler_service_core.h"
 #include <cassert>
+#include <map>
 #include <set>
 
 // Service clients can choose the pulling set and start index. Try layouts
@@ -38,6 +39,72 @@ static void CheckResourceBindings() {
             }
             assert(buffers.size() == count + 23);
             assert((*buffers.rbegin() >= 31) == (buffers.size() > 31));
+        }
+    }
+}
+
+using DescriptorSlots = std::multiset<std::pair<u32, u32>>;
+
+static DescriptorSlots ReadDescriptorSlots(const std::vector<u32>& words) {
+    std::map<u32, u32> sets, bindings;
+    for (size_t i = 5; i < words.size();) {
+        const auto count = words[i] >> 16;
+        assert(count && i + count <= words.size());
+        if ((words[i] & 0xffffu) == spv::OpDecorate && count >= 4) {
+            if (words[i + 2] == spv::DecorationDescriptorSet) sets[words[i + 1]] = words[i + 3];
+            if (words[i + 2] == spv::DecorationBinding) bindings[words[i + 1]] = words[i + 3];
+        }
+        i += count;
+    }
+    DescriptorSlots slots;
+    for (const auto& [id, binding] : bindings) slots.emplace(sets.at(id), binding);
+    return slots;
+}
+
+static void CheckSparseVertexInputs(const std::filesystem::path& dir) {
+    using namespace BWSL;
+    std::ofstream(dir / "Streams.bwsl") << R"(pipeline Streams {
+        resources { scale: float }
+        attributes {
+            position: float3 uv: float2 a2: float a3: float a4: float a5: float
+            a6: float a7: float a8: float a9: float a10: float a11: float
+            a12: float a13: float a14: float axis: float3
+        }
+        pass "Main" {
+            use attributes { axis, uv, position }
+            use resources { scale }
+            vertex { output.position = float4((attributes.position + attributes.axis) * resources.scale, 1.0); }
+            fragment { output.color = float4(resources.scale); }
+        }
+    })";
+    RenderConfig render;
+    render.passes.emplace_back().descriptor.pipelineName = "Streams";
+    BWSLCompilerServiceCore service;
+    service.Initialize(render, 32 * 1024 * 1024, dir.string());
+    static_assert(AttributeMask(VertexAttributeType::CUSTOM_15) == 0x8000);
+    const std::vector<VertexAttributeType> inputs{VertexAttributeType::CUSTOM_15,
+                                                  VertexAttributeType::POSITION};
+    CompilationConfig config;
+    for (auto mask : {0, 1, 0x8000, 0x8001, 0x8003, 0xffff}) {
+        for (bool shifted : {false, true}) {
+            const u32 base = config.vertexPulling.baseBufferBinding = shifted ? 5 : 0;
+            const u32 set = config.vertexPulling.descriptorSet = shifted ? 2 : 0;
+            const u32 scale = shifted ? 0u : std::popcount(static_cast<unsigned>(mask | 0x8001));
+            const auto* v = service.GetOrCompileVariant("Streams", "Main", mask, config);
+            assert(v && v->attributeMask == mask && v->attributeBindings.size() == 2);
+            if (mask == 0x8001)
+                assert(v == service.GetOrCompileVariant("Streams", "Main", inputs, config));
+            for (u32 i = 0; i < 2; ++i) {
+                const auto& attr = v->attributeBindings[i];
+                assert(attr.set == set && attr.binding == base + i);
+                assert(attr.type == inputs[1 - i] && attr.location == i * 15);
+            }
+            assert(v->resources.size() == 1 && v->resources[0].name == "scale");
+            assert(v->resources[0].set == 0 && v->resources[0].binding == scale);
+            const DescriptorSlots vertex{{set, base}, {set, base + 1}, {0, scale}};
+            const DescriptorSlots fragment{{0, scale}};
+            assert(ReadDescriptorSlots(v->vertexSpirv) == vertex);
+            assert(ReadDescriptorSlots(v->fragmentSpirv) == fragment);
         }
     }
 }
@@ -125,6 +192,7 @@ int main(int argc, char** argv) {
     std::filesystem::path dir = argv[1];
     std::filesystem::create_directories(dir);
     CheckVariantCache(dir);
+    CheckSparseVertexInputs(dir);
     std::ofstream(dir / "Good.bwsl") << "pipeline Good { pass \"Main\" { vertex { output.position=float4(1.0); } fragment { output.color=float4(2.0); } } }";
     std::ofstream(dir / "Bad.bwsl") << "pipeline Bad { pass \"Main\" { vertex { int[2] a; output.position=float4(a[1+2]); } } }";
     std::ofstream(dir / "UnknownName.bwsl") << "pipeline UnknownName { unused :: () -> float { return missingName; } pass \"Main\" { vertex { output.position=float4(1.0); } } }";

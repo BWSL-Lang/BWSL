@@ -202,6 +202,7 @@ struct CompiledVariant {
         VertexAttributeType type;
         u32 binding;
         u32 location;
+        u32 set = 0;
     };
     std::vector<AttributeBinding> attributeBindings;
     
@@ -586,6 +587,9 @@ private:
         variant.passName = passName;
         variant.attributeMask = config.vertexPulling.attributeMask;
         
+        // Specialize both stages with the requested mask. Independently reserve
+        // space in both stages for every stream the vertex program actually reads.
+        VertexPullingConfig layout = config.vertexPulling;
         IRAnalysis vertexAnalysis{};
         IRAnalysis fragmentAnalysis{};
         std::vector<ExplicitSamplerUse> reflectionSamplerUses;
@@ -600,7 +604,7 @@ private:
         // Compile vertex shader if present
         if (!targetPass.vertexShader.IsNull()) {
             if (!CompileShaderStage(shaderSet, targetPass.vertexShader, 
-                                    ShaderStage::Vertex, config, variant.vertexSpirv,
+                                    ShaderStage::Vertex, config, layout, variant.vertexSpirv,
                                     &vertexAnalysis, &reflectionSamplerUses, &passVaryings)) {
                 return nullptr;
             }
@@ -612,7 +616,7 @@ private:
             CompilationConfig fragConfig = config;
             fragConfig.stage = ShaderStage::Fragment;
             if (!CompileShaderStage(shaderSet, targetPass.fragmentShader,
-                                    ShaderStage::Fragment, fragConfig, variant.fragmentSpirv,
+                                    ShaderStage::Fragment, fragConfig, layout, variant.fragmentSpirv,
                                     &fragmentAnalysis, &reflectionSamplerUses, &passVaryings)) {
                 return nullptr;
             }
@@ -620,8 +624,8 @@ private:
         }
 
         // Populate attribute bindings for reflection
-        PopulateAttributeBindings(variant, config);
-        PopulateResourceBindings(shaderSet, pipeline, targetPass, config, variant,
+        PopulateAttributeBindings(variant, layout, vertexAnalysis);
+        PopulateResourceBindings(shaderSet, pipeline, targetPass, layout, variant,
                                  hasVertexAnalysis ? &vertexAnalysis : nullptr,
                                  hasFragmentAnalysis ? &fragmentAnalysis : nullptr,
                                  nullptr,
@@ -632,7 +636,7 @@ private:
     
     bool CompileShaderStage(PipelineShaderSet& shaderSet, NodeRef stageRef,
                            ShaderStage stage, const CompilationConfig& config,
-                           std::vector<u32>& outSpirv,
+                           VertexPullingConfig& layout, std::vector<u32>& outSpirv,
                            IRAnalysis* outAnalysis = nullptr,
                            std::vector<ExplicitSamplerUse>* outExplicitSamplerUses = nullptr,
                            IR::PassVaryingContext* passVaryings = nullptr) {
@@ -757,7 +761,9 @@ private:
         }
 
         // Configure vertex pulling mode
-        ConfigureVertexPulling(builder, config);
+        if (stage == ShaderStage::Vertex)
+            layout.attributeMask |= static_cast<u16>(builder.analysis.usedAttributeMask);
+        ConfigureVertexPulling(builder, layout);
 
         // Generate shader
         builder.EmitFunction();
@@ -785,32 +791,26 @@ private:
         return true;
     }
     
-    void ConfigureVertexPulling(SPIRVBuilder& builder, const CompilationConfig& config) {
+    void ConfigureVertexPulling(SPIRVBuilder& builder, const VertexPullingConfig& layout) {
         SPIRVBuilder::VertexPullingConfig vpConfig;
-        vpConfig.mode = (config.vertexPulling.mode == VertexInputMode::UnifiedWithOffsets)
+        vpConfig.mode = (layout.mode == VertexInputMode::UnifiedWithOffsets)
             ? SPIRVBuilder::VertexInputMode::UnifiedWithOffsets
             : SPIRVBuilder::VertexInputMode::SeparateBuffers;
-        vpConfig.attributeMask = config.vertexPulling.attributeMask;
-        vpConfig.baseBufferBinding = config.vertexPulling.baseBufferBinding;
-        vpConfig.descriptorSet = config.vertexPulling.descriptorSet;
+        vpConfig.attributeMask = layout.attributeMask;
+        vpConfig.baseBufferBinding = layout.baseBufferBinding;
+        vpConfig.descriptorSet = layout.descriptorSet;
         builder.SetVertexPullingConfig(vpConfig);
     }
-    
-    void PopulateAttributeBindings(CompiledVariant& variant, const CompilationConfig& config) {
-        u32 binding = config.vertexPulling.baseBufferBinding;
-        
-        for (u8 i = 0; i < static_cast<u8>(VertexAttributeType::COUNT); i++) {
-            if (variant.attributeMask & (1 << i)) {
-                CompiledVariant::AttributeBinding attrBinding;
-                attrBinding.type = static_cast<VertexAttributeType>(i);
-                attrBinding.binding = binding;
-                attrBinding.location = i;
-                variant.attributeBindings.push_back(attrBinding);
-                
-                if (config.vertexPulling.mode == VertexInputMode::SeparateBuffers) {
-                    binding++;  // Each attribute gets its own binding
-                }
-            }
+
+    void PopulateAttributeBindings(CompiledVariant& variant, const VertexPullingConfig& layout,
+                                   const IRAnalysis& vertex) {
+        // DeclareVertexPullingBuffers packs only live locations, in ascending order.
+        u32 binding = layout.baseBufferBinding;
+        for (u8 i = 0; i < static_cast<u8>(VertexAttributeType::COUNT); ++i) {
+            if (!(vertex.usedAttributeMask & (1u << i))) continue;
+            variant.attributeBindings.push_back({
+                static_cast<VertexAttributeType>(i), binding, i, layout.descriptorSet});
+            if (layout.mode == VertexInputMode::SeparateBuffers) ++binding;
         }
     }
 
@@ -834,22 +834,19 @@ private:
     void PopulateResourceBindings(PipelineShaderSet& shaderSet,
                                   const PipelineData& pipeline,
                                   const PassData& pass,
-                                  const CompilationConfig& config,
+                                  const VertexPullingConfig& layout,
                                   CompiledVariant& variant,
                                   const IRAnalysis* vertexAnalysis,
                                   const IRAnalysis* fragmentAnalysis,
                                   const IRAnalysis* computeAnalysis,
                                   const std::vector<ExplicitSamplerUse>* explicitSamplerUses) {
         ResourceReflectionConfig reflectionConfig;
-        reflectionConfig.vertexPullingMode = (config.vertexPulling.mode == VertexInputMode::UnifiedWithOffsets)
+        reflectionConfig.vertexPullingMode = (layout.mode == VertexInputMode::UnifiedWithOffsets)
             ? ResourceReflectionConfig::VertexPullingMode::UnifiedWithOffsets
             : ResourceReflectionConfig::VertexPullingMode::SeparateBuffers;
-        reflectionConfig.attributeMask = config.vertexPulling.attributeMask;
-        if (reflectionConfig.attributeMask == 0 && vertexAnalysis) {
-            reflectionConfig.attributeMask = static_cast<u16>(vertexAnalysis->usedAttributeMask);
-        }
-        reflectionConfig.baseBufferBinding = config.vertexPulling.baseBufferBinding;
-        reflectionConfig.descriptorSet = config.vertexPulling.descriptorSet;
+        reflectionConfig.attributeMask = layout.attributeMask;
+        reflectionConfig.baseBufferBinding = layout.baseBufferBinding;
+        reflectionConfig.descriptorSet = layout.descriptorSet;
 
         const std::vector<ReflectedResourceBinding> reflected =
             BuildResolvedResourceReflection(&shaderSet.cachedContext->ast,
