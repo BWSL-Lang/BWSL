@@ -199,7 +199,7 @@ inline void IRLowering::LowerForCStyle(NodeRef ref) {
   u32 bodyStart = 0;
   if (hasBranch) {
     u16 condReg = !forLoop.condition.IsNull()
-                      ? LowerNonArrayExpression(forLoop.condition)
+                      ? EnsureBoolCondition(LowerNonArrayExpression(forLoop.condition), forLoop.condition)
                       : builder.EmitConstantBool(true);
     if (needsReturnGuard) {
       condReg = CombineLoopCondition(condReg);
@@ -632,7 +632,7 @@ inline void IRLowering::LowerLoop(NodeRef ref) {
       ReportErrorAt(loop.untilCondition, "Error: an until condition must be a scalar\n");
       stop = builder.EmitConstantBool(true);
     }
-    stop = EnsureBoolCondition(stop);
+    stop = EnsureBoolCondition(stop, loop.untilCondition);
     backEdge = builder.currentInstruction;
     builder.EmitInstruction(OP_BRANCH, 0, stop);
   } else {
@@ -996,7 +996,8 @@ inline void IRLowering::LowerIfWithRest(NodeRef ref, const BlockData *rest,
       shortCircuitAll = bodyShortCircuitAll;
   };
 
-  u16 condReg = LowerNonArrayExpression(block.statements[0]);
+  const NodeRef condition = block.statements[0];
+  u16 condReg = EnsureBoolCondition(LowerNonArrayExpression(condition), condition);
 
   // Emit branch - targets will be patched after we know where blocks end
   u32 branchIdx = builder.currentInstruction;
@@ -1131,8 +1132,14 @@ inline void IRLowering::LowerReturnValue(NodeRef valueNode, u16 valueReg) {
   }
 }
 
-inline u16 IRLowering::EnsureBoolCondition(u16 condReg) {
+inline u16 IRLowering::EnsureBoolCondition(u16 condReg, NodeRef expr) {
+  if (condReg == IR::UnusedOperand) return builder.EmitConstantBool(false);
   CoreType condType = GetRegisterType(condReg);
+  if (!(mask(condType) & TypeMasks::SCALAR_TYPES) || IsPointerValue(condReg) ||
+      GetResourceHandleType(expr, condReg) != CoreType::INVALID) {
+    ReportErrorAt(expr, "Error: condition requires a bool, int, uint or float scalar\n");
+    return builder.EmitConstantBool(false);
+  }
   if (condType == CoreType::BOOL) {
     return condReg;
   }

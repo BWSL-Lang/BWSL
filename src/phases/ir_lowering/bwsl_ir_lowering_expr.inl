@@ -74,8 +74,10 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
   case ASTNodeType::TERNARY_EXPRESSION: {
     auto &tern = ast->GetTernaryExpression(ref);
     u16 condReg = LowerNonArrayExpression(tern.condition);
-    if (mask(GetRegisterType(condReg)) & TypeMasks::SCALAR_TYPES) {
-        condReg = EnsureBoolCondition(condReg);
+    const CoreType conditionType = GetRegisterType(condReg);
+    if (!(mask(conditionType) & TypeMasks::BOOL_VECTORS)) {
+        condReg = EnsureBoolCondition(condReg, tern.condition);
+        if (hadError) return IR::UnusedOperand;
         // Pure, cheap arms are both evaluated and picked with OpSelect (issue
         // #169), as `&&`/`||` operands are. A branch per ternary only adds
         // structured control flow that drivers don't always flatten.
@@ -93,7 +95,8 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
         // Before SPIR-V 1.4, OpSelect takes only scalars and vectors (the
         // backend widens a scalar condition). Other values, and mismatched
         // arms, merge through a branch that no longer computes anything.
-        if (type != GetRegisterType(falseReg) || !(mask(type) & selectable)) {
+        if (type != GetRegisterType(falseReg) || !(mask(type) & selectable) ||
+            IsPointerValue(trueReg) || IsPointerValue(falseReg)) {
             return LowerTernaryBranches(ref, condReg, trueReg, falseReg);
         }
         u16 dest = AllocateRegister();
@@ -108,6 +111,12 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
     if (falseMayWrite) trueReg = CaptureOperand(trueReg);
     u16 falseReg = LowerNonArrayExpression(tern.falseExpr);
     CoreType resultType = GetRegisterType(trueReg);
+    const u32 width = GetVectorDimension(conditionType);
+    if (!CheckTernaryArms(ref, trueReg, falseReg)) return IR::UnusedOperand;
+    auto invalidMask = [&]() -> u16 {
+      ReportErrorAt(tern.condition, "Error: a boolean vector condition must match the width of the selected vectors\n");
+      return IR::UnusedOperand;
+    };
 
     // Matrix-typed ternary: pre-SPIR-V 1.4 `OpSelect` requires scalar or
     // vector types, so decompose a `cond ? matA : matB` into per-column
@@ -120,6 +129,7 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
       CoreType colType = (resultType == CoreType::MAT4) ? CoreType::FLOAT4
                        : (resultType == CoreType::MAT3) ? CoreType::FLOAT3
                                                         : CoreType::FLOAT2;
+      if (width != cols) return invalidMask();
       u16 colDests[4] = {0, 0, 0, 0};
       for (u32 c = 0; c < cols; c++) {
         u16 cIdx = EmitConstantInt(static_cast<int>(c));
@@ -162,6 +172,9 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
             program.metadata[builder.currentInstruction - 1] = structHash;
             CoreType fieldType = static_cast<CoreType>(
                 program.structFieldTypes[info.fieldOffset + i]);
+            if (GetVectorDimension(fieldType) != width ||
+                (program.structFieldArraySizes && program.structFieldArraySizes[info.fieldOffset + i]))
+              return invalidMask();
             SetRegisterType(tf, fieldType);
 
             u16 ff = AllocateRegister();
@@ -185,24 +198,7 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
       }
     }
 
-    // Diagnose pointer-typed ternaries. A naive OpSelect on pointers
-    // produces `Type Id is 0` SPIR-V validation errors (Function-storage
-    // pointer select requires VariablePointers and is backend-specific).
-    // Print an actionable diagnostic; downstream SPIR-V validation will
-    // then fail the compile with a non-zero exit so the error is not
-    // silently swallowed.
-    if (trueReg < MAX_REGISTERS && falseReg < MAX_REGISTERS) {
-      u32 tInfo = program.registerStorageInfo[trueReg];
-      u32 fInfo = program.registerStorageInfo[falseReg];
-      if ((tInfo & IR::IRProgram::STORAGE_IS_PTR) ||
-          (fInfo & IR::IRProgram::STORAGE_IS_PTR)) {
-        ReportError(
-            "Error: ternary expression with pointer operands is not "
-            "supported; select the dereferenced value instead "
-            "(e.g. `(c ? pa^ : pb^)`) or branch on the pointer with "
-            "if/else.\n");
-      }
-    }
+    if (GetVectorDimension(resultType) != width) return invalidMask();
 
     u16 dest = AllocateRegister();
     // Note: OP_SELECT order is (false, true, cond)
@@ -673,6 +669,10 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
   switch (unop.op) {
   case UnaryOpType::NEGATE: {
     CoreType type = GetRegisterType(operand);
+    if (CoreTypeScalarType(type) == CoreType::BOOL) {
+      ReportErrorAt(ref, "Error: unary minus requires a numeric value\n");
+      return IR::UnusedOperand;
+    }
     if (operand != 0xFFFF && IR::IsConstant(operand)) {
       if (type == CoreType::FLOAT)
         return builder.EmitConstant(-program.floatConstants[IR::FloatConstantIndex(operand)]);
@@ -704,7 +704,7 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
                            type == CoreType::BOOL4)
                               ? type
                               : CoreType::BOOL;
-    if (resultType == CoreType::BOOL) operand = EnsureBoolCondition(operand);
+    if (resultType == CoreType::BOOL) operand = EnsureBoolCondition(operand, unop.operand);
     builder.EmitInstruction(op, dest, operand);
     SetRegisterType(dest, resultType);
     return dest;
@@ -1105,6 +1105,32 @@ inline bool IRLowering::IsNonzeroLiteral(NodeRef ref) const {
     }
 }
 
+// All ternaries must produce a single type, even if a constant condition
+// will let the optimizer discard one arm.
+inline bool IRLowering::CheckTernaryArms(NodeRef ref, u16 trueReg, u16 falseReg) {
+  if (trueReg == IR::UnusedOperand || falseReg == IR::UnusedOperand) return false;
+  if (IsPointerValue(trueReg) || IsPointerValue(falseReg)) {
+    ReportErrorAt(ref, "Error: ternary expression with pointer operands is not supported; "
+                       "select the dereferenced value instead or use if/else.\n");
+    return false;
+  }
+  const CoreType a = GetRegisterType(trueReg);
+  const CoreType b = GetRegisterType(falseReg);
+  const bool structsDiffer = a == CoreType::CUSTOM && b == CoreType::CUSTOM &&
+      trueReg < MAX_REGISTERS && falseReg < MAX_REGISTERS &&
+      program.registerStructTypes[trueReg] != program.registerStructTypes[falseReg];
+  if (a == b && !structsDiffer) return true;
+  if (a != CoreType::INVALID && b != CoreType::INVALID &&
+      a != CoreType::VOID && b != CoreType::VOID) {
+    std::string types = structsDiffer ? "struct and another struct"
+                                      : SourceTypeName(a) + " and " + SourceTypeName(b);
+    std::string message = "Error: ternary arms have different types (" + types +
+                          "); convert one arm so both match\n";
+    ReportErrorAt(ref, message.c_str());
+  }
+  return false;
+}
+
 // Lowers `cond ? a : b` as an if/else whose arms store into one register,
 // which SSA turns into a phi. An arm passed as 0xFFFF is lowered inside its
 // branch so only the taken arm runs; one already lowered is just stored.
@@ -1127,30 +1153,7 @@ inline u16 IRLowering::LowerTernaryBranches(NodeRef ref, u16 condReg, u16 trueRe
     nodeRegisters = dominatingNodes;
     u32 falseTarget = builder.currentInstruction;
     if (falseReg == 0xFFFF) falseReg = LowerNonArrayExpression(tern.falseExpr);
-    if (trueReg < MAX_REGISTERS && falseReg < MAX_REGISTERS &&
-        ((program.registerStorageInfo[trueReg] | program.registerStorageInfo[falseReg]) &
-         IRProgram::STORAGE_IS_PTR)) {
-        ReportErrorAt(ref, "Error: ternary expression with pointer operands is not supported; select the dereferenced value instead or use if/else.\n");
-    }
-    // Both arms merge into one value. This used to surface only as a SPIR-V
-    // validation failure, which constant propagation hides when the
-    // condition is constant and one arm is never taken.
-    CoreType falseType = GetRegisterType(falseReg);
-    bool typesKnown = resultType != CoreType::INVALID && resultType != CoreType::VOID &&
-                      falseType != CoreType::INVALID && falseType != CoreType::VOID;
-    bool structsDiffer = resultType == CoreType::CUSTOM && falseType == CoreType::CUSTOM &&
-                         trueReg < MAX_REGISTERS && falseReg < MAX_REGISTERS &&
-                         program.registerStructTypes[trueReg] != program.registerStructTypes[falseReg];
-    if (typesKnown && (resultType != falseType || structsDiffer)) {
-        // Source spellings are the lowercase type names (float3, mat4).
-        std::string trueName = structsDiffer ? "struct" : CoreTypeToString(resultType);
-        std::string falseName = structsDiffer ? "another struct" : CoreTypeToString(falseType);
-        for (char& c : trueName) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-        for (char& c : falseName) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-        std::string message = "Error: ternary arms have different types (" + trueName + " and " +
-                              falseName + "); convert one arm so both match\n";
-        ReportErrorAt(ref, message.c_str());
-    }
+    CheckTernaryArms(ref, trueReg, falseReg);
     builder.EmitInstruction(OP_STORE_REG, selected, falseReg);
     u32 merge = builder.currentInstruction;
     builder.EmitInstruction(OP_NOP, 0, 0);
@@ -1325,9 +1328,10 @@ inline u16 IRLowering::CaptureOperand(u16 value) {
 inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
   const BinaryOpData &binop = ast->GetBinaryOp(ref);
   u16 left = LowerNonArrayExpression(binop.left);
-  if ((binop.op == BinaryOpType::AND || binop.op == BinaryOpType::OR) &&
-      (mask(GetRegisterType(left)) & TypeMasks::SCALAR_TYPES)) {
-    left = EnsureBoolCondition(left);
+  const bool logical = binop.op == BinaryOpType::AND || binop.op == BinaryOpType::OR;
+  if (logical && !(mask(GetRegisterType(left)) & TypeMasks::BOOL_VECTORS)) {
+    left = EnsureBoolCondition(left, binop.left);
+    if (hadError) return IR::UnusedOperand;
     // A pure, cheap right operand is evaluated unconditionally and combined
     // with OpLogicalAnd/Or. Branching on it only adds structured control
     // flow that drivers don't always flatten (see issue #157).
@@ -1335,7 +1339,7 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
     if (!shortCircuitAll &&
         Optimizations::IsEnabled(optimizations, OptimizationId::SPECULATE_LOGICAL_OPS) &&
         IsSpeculatableExpression(binop.right, &budget)) {
-      u16 right = EnsureBoolCondition(LowerNonArrayExpression(binop.right));
+      u16 right = EnsureBoolCondition(LowerNonArrayExpression(binop.right), binop.right);
       u16 dest = AllocateRegister();
       SetRegisterType(dest, CoreType::BOOL);
       builder.EmitInstruction(binop.op == BinaryOpType::AND ? OP_AND : OP_OR, dest, left, right);
@@ -1348,7 +1352,7 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
     u32 branch = builder.currentInstruction;
     builder.EmitInstruction(OP_BRANCH, 0, left);
     u32 rightTarget = builder.currentInstruction;
-    u16 right = EnsureBoolCondition(LowerNonArrayExpression(binop.right));
+    u16 right = EnsureBoolCondition(LowerNonArrayExpression(binop.right), binop.right);
     builder.EmitInstruction(OP_STORE_REG, selected, right);
     u32 merge = builder.currentInstruction;
     builder.EmitInstruction(OP_NOP, 0, 0);
@@ -1367,6 +1371,20 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
   CoreType rightType = GetRegisterType(right);
   TypeMask leftMask = mask(leftType);
   TypeMask rightMask = mask(rightType);
+
+  if (hadError) return IR::UnusedOperand;
+  if (logical && leftType != rightType) {
+    ReportErrorAt(binop.right, "Error: vector logical operators require matching boolean vectors\n");
+    return IR::UnusedOperand;
+  }
+  constexpr TypeMask booleans = mask(CoreType::BOOL) | TypeMasks::BOOL_VECTORS;
+  if (((leftMask | rightMask) & booleans) && !logical) {
+    const bool equality = binop.op == BinaryOpType::EQUALS || binop.op == BinaryOpType::NOT_EQUALS;
+    if (!equality || !(leftMask & booleans) || !(rightMask & booleans)) {
+      ReportErrorAt(ref, "Error: boolean values support logical operators and equality with other booleans\n");
+      return IR::UnusedOperand;
+    }
+  }
 
   const bool bitwise = binop.op == BinaryOpType::BITWISE_AND ||
       binop.op == BinaryOpType::BITWISE_OR || binop.op == BinaryOpType::BITWISE_XOR ||

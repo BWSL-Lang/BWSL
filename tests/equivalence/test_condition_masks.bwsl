@@ -1,0 +1,25 @@
+pipeline ConditionMasks {
+    struct Pair { int2 lanes; }
+    resources { output: buffer<int> }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            uint i = input.global_id.x;
+            bool2 mask = bool2(i == 0u, i != 0u);
+            int2 v = mask ? int2(1, 2) : int2(3, 4);
+            Pair p = !mask ? Pair(int2(5, 6)) : Pair(int2(7, 8));
+            mat2 m = mask ? mat2(1.0) : mat2(5.0);
+            resources.output[0] = 10 * v.x + v.y;
+            resources.output[1] = 10 * p.lanes.x + p.lanes.y;
+            resources.output[2] = int(10.0 * m[0][0] + m[1][1]);
+
+            float zero = asfloat(i | 0x80000000u);
+            int score = 0;
+            if (zero) { score += 1; }
+            if (!zero && (float(i) - 0.25)) { score += 2; }
+            for (int n = -2; n; n++) { score += 3; }
+            while (i) { score += 4; break; }
+            resources.output[3] = score;
+        }
+    }
+}

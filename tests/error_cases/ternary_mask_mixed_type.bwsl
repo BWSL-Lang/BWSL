@@ -1,0 +1,7 @@
+pipeline InvalidOperands {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            int2 v = bool2(true, false) ? int2(1) : float2(2.0);
+        }
+    }
+}
