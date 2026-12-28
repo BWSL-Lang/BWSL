@@ -1,0 +1,22 @@
+pipeline EvalVectorIncrement {
+    resources { output: buffer<int> }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            eval uint3 counts = uint3(0u, 3u, 9u);
+            eval uint3 previous = counts--;
+            resources.output[0] = int(previous.x + previous.y * 10u + previous.z * 100u);
+            resources.output[1] = int(counts.x + counts.y * 10u + counts.z * 100u);
+
+            eval int2 pair = int2(-2, 4);
+            eval int2 now = ++pair;
+            resources.output[2] = now.x * 10 + now.y;
+            resources.output[3] = pair.x * 10 + pair.y;
+
+            eval float4 color = float4(1.0, 3.0, 5.0, 7.0);
+            float2 saved = color.zx++;
+            resources.output[4] = int(saved.x * 10.0 + saved.y);
+            resources.output[5] = int(color.x * 100.0 + color.y * 10.0 + color.z);
+        }
+    }
+}

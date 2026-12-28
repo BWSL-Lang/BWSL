@@ -628,12 +628,12 @@ static bool EvalUpdateHook(EvalStateSoA* eval, NodeRef expr, LiteralValue* resul
         !CaptureLanes(eval, unary.operand, &target)) return false;
     const auto previous = target.Read(state);
     const bool increment = unary.op == UnaryOpType::PRE_INCREMENT || unary.op == UnaryOpType::POST_INCREMENT;
-    LiteralValue updated = previous;
-    if (updated.type == LiteralValue::INT) updated.intValue = (int)((u32)updated.intValue + (increment ? 1u : ~0u));
-    else if (updated.type == LiteralValue::UINT) updated.uintValue += increment ? 1u : ~0u;
-    else if (updated.type == LiteralValue::FLOAT) updated.floatValue += increment ? 1.0f : -1.0f;
-    else return false;
-    if (!target.Store(state, updated)) return false;
+    LiteralValue one{}, updated{};
+    one.type = LiteralValue::INT;
+    one.intValue = 1;
+    const auto op = increment ? BinaryOpType::ADD : BinaryOpType::SUBTRACT;
+    if (!CompileTimeEvaluatorSoA::EvaluateBinaryValues(eval, op, previous, one, &updated) ||
+        !target.Store(state, updated)) return false;
     *result = unary.op == UnaryOpType::POST_INCREMENT || unary.op == UnaryOpType::POST_DECREMENT
         ? previous : updated;
     return true;

@@ -1,0 +1,8 @@
+pipeline InvalidIncrement {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            bool a = true;
+            a++;
+        }
+    }
+}
