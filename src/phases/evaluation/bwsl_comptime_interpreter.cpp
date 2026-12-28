@@ -35,9 +35,6 @@ struct ComptimeState {
     ArenaArray<ComptimeBinding> bindings;
     ArenaArray<ArrayBinding> arrays;
     ArenaArray<ComptimeScope> scopes;
-    ArenaArray<ComptimeFrame> frames;
-    ArenaArray<NodeRef> emittedStatements;
-    ArenaArray<ComptimeEmitList> emitLists;
     ArenaArray<ComptimeDiagnostic> diagnostics;
 
     ComptimeBudget budget;
@@ -726,29 +723,15 @@ static bool CheckEmitBudget(ComptimeState* state, NodeRef node) {
 static void AppendStatement(ComptimeState* state, BlockData& outBlock, NodeRef stmt) {
     if (stmt.IsNull()) return;
     outBlock.statements.Push(state->arena, stmt);
-    state->emittedStatements.Push(state->arena, stmt);
 }
 
 static bool ProcessBlock(ComptimeState* state, NodeRef blockRef);
 static NodeRef CloneNode(ComptimeState* state, NodeRef node, bool statement = false);
 
-static NodeRef CloneBlockLike(ComptimeState* state, NodeRef node, bool evalBlock) {
-    const BlockData& src = state->ast->GetBlock(node);
-    std::vector<NodeRef> statements;
-    statements.reserve(src.statements.count);
-    for (u32 i = 0; i < src.statements.count; i++) {
-        statements.push_back(src.statements[i]);
-    }
-    NodeRef cloned = evalBlock
-        ? ASTFactory::MakeEvalBlock(state->ast, state->ast->GetLine(node), state->ast->GetColumn(node))
-        : ASTFactory::MakeBlock(state->ast, state->ast->GetLine(node), state->ast->GetColumn(node));
-    for (NodeRef stmt : statements) {
-        NodeRef child = CloneNode(state, stmt);
-        if (child.IsValid()) {
-            state->ast->GetBlock(cloned).statements.Push(state->arena, child);
-        }
-    }
-    return cloned;
+static NodeRef CloneBlockLike(ComptimeState* state, NodeRef node) {
+    return ASTClone::CloneStatementList(state->ast, node, [&](NodeRef stmt) {
+        return CloneNode(state, stmt);
+    });
 }
 
 static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement);
@@ -892,15 +875,15 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
                                               src.interpolation, src.isCompound, src.sampling);
         }
         case ASTNodeType::BLOCK: {
-            if (!statement) return CloneBlockLike(state, node, false);
+            if (!statement) return CloneBlockLike(state, node);
             // Process a fresh block once, while its locals are in scope. A
             // second clone in the parent scope could fold shadowed names.
-            NodeRef block = ASTFactory::MakeBlock(state->ast, line, col);
+            NodeRef block = ASTFactory::MakeBlock(state->ast, line, col, 0);
             state->ast->GetBlock(block).statements = state->ast->GetBlock(node).statements;
             return ProcessBlock(state, block) ? block : NodeRef::Null();
         }
         case ASTNodeType::EVAL_BLOCK:
-            return CloneBlockLike(state, node, true);
+            return CloneBlockLike(state, node);
         case ASTNodeType::VARIABLE_DECL: {
             const VariableDeclData src = state->ast->GetVariableDecl(node);
             NodeRef initializer = src.isConst ? state->ast->FoldedOperand(src.initializer) : src.initializer;
@@ -940,33 +923,9 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
                     }
                 }
             }
-            ArenaString name = src.name;
-            u16 intrinsicIndex = src.intrinsicIndex;
-            u8 flags = src.flags;
-            u32 moduleIndex = src.moduleIndex;
-            u32 moduleQualifiedHash = src.moduleQualifiedHash;
-            NodeRef moduleObject = src.moduleObject;
-            std::vector<NodeRef> args;
-            args.reserve(src.arguments.count);
-            for (u32 i = 0; i < src.arguments.count; i++) {
-                args.push_back(src.arguments[i]);
-            }
-            NodeRef clonedModuleObject = moduleObject.IsValid()
-                ? CloneNode(state, moduleObject)
-                : NodeRef::Null();
-
-            NodeRef cloned = ASTFactory::MakeFunctionCall(state->ast, name, line, col);
-            FunctionCallData& dst = state->ast->GetFunctionCall(cloned);
-            dst.intrinsicIndex = intrinsicIndex;
-            dst.flags = flags;
-            dst.moduleIndex = moduleIndex;
-            dst.moduleQualifiedHash = moduleQualifiedHash;
-            dst.moduleObject = clonedModuleObject;
-            for (NodeRef arg : args) {
-                NodeRef clonedArg = CloneNode(state, arg);
-                state->ast->GetFunctionCall(cloned).arguments.Push(state->arena, clonedArg);
-            }
-            return cloned;
+            return ASTClone::CloneFunctionCall(state->ast, node, [&](NodeRef child) {
+                return CloneNode(state, child);
+            });
         }
         case ASTNodeType::IF_STATEMENT:
         case ASTNodeType::EVAL_IF: {
@@ -1238,7 +1197,7 @@ static bool ExecuteEvalForCollection(ComptimeState* state, NodeRef stmt, BlockDa
         if (!ExecuteStatement(state, loop.body, emitted, true)) return false;
         if (emitted.statements.count) {
             if (!CheckEmitBudget(state, stmt)) return false;
-            NodeRef block = ASTFactory::MakeBlock(&ast, line, col);
+            NodeRef block = ASTFactory::MakeBlock(&ast, line, col, 0);
             ast.GetBlock(block).statements = emitted.statements;
             AppendStatement(state, outBlock, block);
         }
@@ -1578,20 +1537,12 @@ static bool EvalFunctionHook(void* user, NodeRef call, const LiteralValue* args,
 // Keep the lifetime of a statement list separate from its lexical scope.
 // Pass constants remain visible while processing the functions and stages.
 static ArenaArray<NodeRef> ProcessStatements(ComptimeState* state, ArenaArray<NodeRef> inputStatements) {
-    u32 inputCount = inputStatements.count;
+    if (!inputStatements.count) return {};
     BlockData rewritten{};
-    rewritten.statements.Init(state->arena, inputCount > 0 ? inputCount : 1);
-
-    u32 listStart = state->emittedStatements.count;
-    for (u32 i = 0; i < inputCount && !state->hadError; i++) {
+    rewritten.statements.Init(state->arena, inputStatements.count);
+    for (u32 i = 0; i < inputStatements.count && !state->hadError; i++) {
         ExecuteStatement(state, inputStatements[i], rewritten, false);
     }
-
-    ComptimeEmitList emitList{};
-    emitList.firstStatement = listStart;
-    emitList.statementCount = state->emittedStatements.count - listStart;
-    state->emitLists.Push(state->arena, emitList);
-
     return rewritten.statements;
 }
 
@@ -1876,9 +1827,6 @@ static void InitState(ComptimeState& state, CompilationContext* context, Parser*
     state.values.Init(state.arena, 64);
     state.bindings.Init(state.arena, 64);
     state.scopes.Init(state.arena, 32);
-    state.frames.Init(state.arena, 32);
-    state.emittedStatements.Init(state.arena, 128);
-    state.emitLists.Init(state.arena, 32);
     state.diagnostics.Init(state.arena, 8);
     InitBudget(&state.budget);
 }

@@ -355,6 +355,49 @@ static void TestStorageLoadKeepsItsEvaluationPoint() {
     assert(source.find("let v2 = bwsl_buffer_0[0u]") < source.find("bwsl_buffer_0[0u] = 7u"));
 }
 
+static void TestClonedCallListsSurviveGrowth() {
+    std::vector<u8> memory(1024 * 1024);
+    BWSL_Arena arena;
+    arena.Initialize(memory.data(), memory.size());
+    AST ast;
+    ast.Init(&arena, 8);
+    const NodeRef block = ASTFactory::MakeBlock(&ast, 7, 3);
+    const NodeRef outer = ASTFactory::MakeFunctionCall(&ast, "combine", 7, 4);
+    const NodeRef module = ASTFactory::MakeIdentifier(&ast, "Example", 7, 1);
+    ast.GetFunctionCall(outer).flags = FunctionCallFlags::IS_MODULE_FUNCTION;
+    ast.GetFunctionCall(outer).moduleIndex = 13;
+    ast.GetFunctionCall(outer).moduleObject = module;
+    ast.GetBlock(block).statements.Push(&arena, outer);
+    // Both constructing and cloning this call grow the table containing it.
+    for (int i = 0; i < 80; ++i) {
+        const NodeRef inner = ASTFactory::MakeFunctionCall(&ast, "abs", 8 + i, 5);
+        ast.GetFunctionCall(inner).arguments.Push(&arena, ASTFactory::MakeLiteralInt(&ast, i));
+        ast.GetFunctionCall(outer).arguments.Push(&arena, inner);
+    }
+
+    ASTClone::CloneContext context{&ast, &arena, nullptr, 0};
+    const NodeRef copy = ASTClone::CloneNode(context, block);
+    const auto& statements = ast.GetBlock(copy).statements;
+    assert(statements.count == 1 && statements.data != ast.GetBlock(block).statements.data);
+    const auto& original = ast.GetFunctionCall(outer);
+    auto& cloned = ast.GetFunctionCall(statements[0]);
+    assert(cloned.flags == original.flags && cloned.moduleIndex == 13);
+    assert(cloned.moduleObject.IsValid() && cloned.moduleObject != module);
+    assert(ast.GetIdentifier(cloned.moduleObject).name == ast.GetIdentifier(module).name);
+    assert(cloned.arguments.count == 80 && cloned.arguments.data != original.arguments.data);
+    for (u32 i = 0; i < cloned.arguments.count; ++i) {
+        const auto& inner = ast.GetFunctionCall(cloned.arguments[i]);
+        const auto& source = ast.GetFunctionCall(original.arguments[i]);
+        assert(cloned.arguments[i] != original.arguments[i]);
+        assert(ast.GetLine(cloned.arguments[i]) == 8 + i);
+        assert(inner.intrinsicIndex == source.intrinsicIndex && inner.flags == source.flags);
+        assert(inner.arguments.count == 1 && inner.arguments.data != source.arguments.data);
+        assert(ast.GetLiteral(inner.arguments[0]).value.intValue == static_cast<int>(i));
+    }
+    cloned.arguments[0] = NodeRef::Null();
+    assert(original.arguments[0].IsValid());
+}
+
 static void TestTypedNodeMapsSurviveGrowthAndUpdates() {
     std::vector<u8> memory(1024 * 1024);
     BWSL_Arena arena;
@@ -450,6 +493,7 @@ int main() {
     TestTextureArrayElements();
     TestDistantAccumulationIsMaterialized();
     TestStorageLoadKeepsItsEvaluationPoint();
+    TestClonedCallListsSurviveGrowth();
     TestTypedNodeMapsSurviveGrowthAndUpdates();
     TestConditionalContinuingExit();
     std::puts("WGSL backend unit tests passed");

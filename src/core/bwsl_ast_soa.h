@@ -1192,46 +1192,38 @@ namespace ASTFactory {
         return ast->MakeNodeRef(ASTNodeType::RETURN, index, line, col);
     }
 
-    inline NodeRef MakeBlock(AST* ast, u32 line = 0, u32 col = 0) {
-        u32 index = ast->blocks.count;
+    inline NodeRef MakeStatementList(AST* ast, ASTNodeType type, u32 line, u32 col, u32 capacity) {
+        const u32 index = ast->blocks.count;
         BlockData data;
-        data.statements.Init(ast->arena, 16);
+        if (capacity) data.statements.Init(ast->arena, capacity);
         ast->blocks.Push(ast->arena, data);
+        return ast->MakeNodeRef(type, index, line, col);
+    }
 
-        return ast->MakeNodeRef(ASTNodeType::BLOCK, index, line, col);
+    inline NodeRef MakeBlock(AST* ast, u32 line = 0, u32 col = 0, u32 capacity = 16) {
+        return MakeStatementList(ast, ASTNodeType::BLOCK, line, col, capacity);
     }
 
     inline NodeRef MakeEvalBlock(AST* ast, u32 line = 0, u32 col = 0) {
-        u32 index = ast->blocks.count;
-        BlockData data;
-        data.statements.Init(ast->arena, 8);
-        ast->blocks.Push(ast->arena, data);
-
-        return ast->MakeNodeRef(ASTNodeType::EVAL_BLOCK, index, line, col);
+        return MakeStatementList(ast, ASTNodeType::EVAL_BLOCK, line, col, 8);
     }
 
-    // If statement - uses same BlockData storage but with IF_STATEMENT type
-    // statements[0] = condition, statements[1] = then-body, statements[2] = else-body (optional)
+    // If statements store the condition, then-body, and optional else-body.
     inline NodeRef MakeIfStatement(AST* ast, u32 line = 0, u32 col = 0) {
-        u32 index = ast->blocks.count;
-        BlockData data;
-        data.statements.Init(ast->arena, 3);
-        ast->blocks.Push(ast->arena, data);
-
-        return ast->MakeNodeRef(ASTNodeType::IF_STATEMENT, index, line, col);
+        return MakeStatementList(ast, ASTNodeType::IF_STATEMENT, line, col, 3);
     }
 
     inline NodeRef MakeEvalIfStatement(AST* ast, u32 line = 0, u32 col = 0) {
-        u32 index = ast->blocks.count;
-        BlockData data;
-        data.statements.Init(ast->arena, 3);
-        ast->blocks.Push(ast->arena, data);
+        return MakeStatementList(ast, ASTNodeType::EVAL_IF, line, col, 3);
+    }
 
-        return ast->MakeNodeRef(ASTNodeType::EVAL_IF, index, line, col);
+    inline NodeRef AppendFunctionCall(AST* ast, const FunctionCallData& data, u32 line, u32 col) {
+        const u32 index = ast->functionCalls.count;
+        ast->functionCalls.Push(ast->arena, data);
+        return ast->MakeNodeRef(ASTNodeType::FUNCTION_CALL, index, line, col);
     }
 
     inline NodeRef MakeFunctionCall(AST* ast, const ArenaString& name, u32 line = 0, u32 col = 0) {
-        u32 index = ast->functionCalls.count;
         FunctionCallData data;
         data.name = name;
         data.arguments.Init(ast->arena, 4);
@@ -1262,9 +1254,7 @@ namespace ASTFactory {
             }
         }
 
-        ast->functionCalls.Push(ast->arena, data);
-
-        return ast->MakeNodeRef(ASTNodeType::FUNCTION_CALL, index, line, col);
+        return AppendFunctionCall(ast, data, line, col);
     }
 
     inline NodeRef MakeFunctionCall(AST* ast, const std::string& name, u32 line = 0, u32 col = 0) {
@@ -1717,66 +1707,37 @@ namespace ASTClone {
     // Forward declaration
     NodeRef CloneNode(CloneContext& ctx, NodeRef node);
 
-    // Clone a block and all its statements
-    inline NodeRef CloneBlock(CloneContext& ctx, NodeRef blockRef) {
-        if (blockRef.IsNull()) return NodeRef::Null();
-
-        const BlockData& src = ctx.ast->GetBlock(blockRef);
-        u32 line = ctx.ast->GetLine(blockRef);
-        u32 col = ctx.ast->GetColumn(blockRef);
-        std::vector<NodeRef> statements;
-        statements.reserve(src.statements.count);
-        for (u32 i = 0; i < src.statements.count; i++) {
-            statements.push_back(src.statements[i]);
+    // A copy of the arena array descriptor keeps the source children
+    // valid across recursive table growth. Only the result needs storage.
+    template <typename Clone>
+    inline NodeRef CloneStatementList(AST* ast, NodeRef node, Clone clone) {
+        const auto statements = ast->GetBlock(node).statements;
+        NodeRef copy = ASTFactory::MakeStatementList(ast, node.Type(), ast->GetLine(node),
+                                                     ast->GetColumn(node), statements.count);
+        if (node.Type() == ASTNodeType::IF_STATEMENT || node.Type() == ASTNodeType::EVAL_IF)
+            ast->SetSelectionHint(copy, ast->GetSelectionHint(node));
+        for (u32 i = 0; i < statements.count; ++i) {
+            NodeRef child = clone(statements[i]);
+            if (child.IsValid()) ast->GetBlock(copy).statements.Push(ast->arena, child);
         }
-
-        NodeRef newBlock = ASTFactory::MakeBlock(ctx.ast, line, col);
-
-        for (NodeRef stmt : statements) {
-            NodeRef cloned = CloneNode(ctx, stmt);
-            if (cloned.IsValid()) {
-                ctx.ast->GetBlock(newBlock).statements.Push(ctx.arena, cloned);
-            }
-        }
-
-        return newBlock;
+        return copy;
     }
 
-    // Clone a function call
-    inline NodeRef CloneFunctionCall(CloneContext& ctx, NodeRef callRef) {
-        const FunctionCallData& src = ctx.ast->GetFunctionCall(callRef);
-        u32 line = ctx.ast->GetLine(callRef);
-        u32 col = ctx.ast->GetColumn(callRef);
-        ArenaString name = src.name;
-        u16 intrinsicIndex = src.intrinsicIndex;
-        u8 flags = src.flags;
-        u32 moduleIndex = src.moduleIndex;
-        u32 moduleQualifiedHash = src.moduleQualifiedHash;
-        NodeRef moduleObject = src.moduleObject;
-        std::vector<NodeRef> args;
-        args.reserve(src.arguments.count);
-        for (u32 i = 0; i < src.arguments.count; i++) {
-            args.push_back(src.arguments[i]);
+    template <typename Clone>
+    inline NodeRef CloneFunctionCall(AST* ast, NodeRef node, Clone clone) {
+        auto call = ast->GetFunctionCall(node);
+        const auto args = call.arguments;
+        if (call.moduleObject.IsValid()) call.moduleObject = clone(call.moduleObject);
+        // Keep the resolved intrinsic, method and module metadata. The
+        // new argument list must be independent of the original call.
+        call.arguments = {};
+        if (args.count) call.arguments.Init(ast->arena, args.count);
+        NodeRef copy = ASTFactory::AppendFunctionCall(ast, call, ast->GetLine(node), ast->GetColumn(node));
+        for (u32 i = 0; i < args.count; ++i) {
+            NodeRef arg = clone(args[i]);
+            ast->GetFunctionCall(copy).arguments.Push(ast->arena, arg);
         }
-        NodeRef clonedModuleObject = moduleObject.IsValid()
-            ? CloneNode(ctx, moduleObject)
-            : NodeRef::Null();
-
-        NodeRef newCall = ASTFactory::MakeFunctionCall(ctx.ast, name, line, col);
-        FunctionCallData& dst = ctx.ast->GetFunctionCall(newCall);
-
-        dst.intrinsicIndex = intrinsicIndex;
-        dst.flags = flags;
-        dst.moduleIndex = moduleIndex;
-        dst.moduleQualifiedHash = moduleQualifiedHash;
-        dst.moduleObject = clonedModuleObject;
-
-        for (NodeRef arg : args) {
-            NodeRef clonedArg = CloneNode(ctx, arg);
-            ctx.ast->GetFunctionCall(newCall).arguments.Push(ctx.arena, clonedArg);
-        }
-
-        return newCall;
+        return copy;
     }
 
     // Clone a variable declaration with type substitution
@@ -1861,31 +1822,6 @@ namespace ASTClone {
         NodeRef value = src.value.IsValid() ? CloneNode(ctx, src.value) : NodeRef::Null();
 
         return ASTFactory::MakeReturn(ctx.ast, value, line, col);
-    }
-
-    // Clone an if statement (if statements reuse BlockData: [condition, thenBranch, elseBranch?])
-    inline NodeRef CloneIfStatement(CloneContext& ctx, NodeRef ifRef) {
-        const BlockData& src = ctx.ast->GetBlock(ifRef);
-        u32 line = ctx.ast->GetLine(ifRef);
-        u32 col = ctx.ast->GetColumn(ifRef);
-        std::vector<NodeRef> statements;
-        statements.reserve(src.statements.count);
-        for (u32 i = 0; i < src.statements.count; i++) {
-            statements.push_back(src.statements[i]);
-        }
-
-        NodeRef newIf = ASTFactory::MakeIfStatement(ctx.ast, line, col);
-        ctx.ast->SetSelectionHint(newIf, ctx.ast->GetSelectionHint(ifRef));
-
-        // Clone all statements (condition, then branch, optional else branch)
-        for (NodeRef stmt : statements) {
-            NodeRef cloned = CloneNode(ctx, stmt);
-            if (cloned.IsValid()) {
-                ctx.ast->GetBlock(newIf).statements.Push(ctx.arena, cloned);
-            }
-        }
-
-        return newIf;
     }
 
     // Clone a member access
@@ -1988,19 +1924,17 @@ namespace ASTClone {
             }
 
             case ASTNodeType::BLOCK:
-                return CloneBlock(ctx, node);
+            case ASTNodeType::IF_STATEMENT:
+                return CloneStatementList(ctx.ast, node, [&](NodeRef child) { return CloneNode(ctx, child); });
 
             case ASTNodeType::VARIABLE_DECL:
                 return CloneVariableDecl(ctx, node);
 
             case ASTNodeType::FUNCTION_CALL:
-                return CloneFunctionCall(ctx, node);
+                return CloneFunctionCall(ctx.ast, node, [&](NodeRef child) { return CloneNode(ctx, child); });
 
             case ASTNodeType::RETURN:
                 return CloneReturn(ctx, node);
-
-            case ASTNodeType::IF_STATEMENT:
-                return CloneIfStatement(ctx, node);
 
             case ASTNodeType::TYPE_PATTERN_MATCH: {
                 // Compile-time type pattern matching for generics
