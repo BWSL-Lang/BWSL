@@ -804,13 +804,14 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
 inline u16 IRLowering::LowerAddressOf(const UnaryOpData &unop,
                                       bool *pointsAtCopy,
                                       bool *pointsAtArray) {
-  // Special case: address-of a struct-field member access (`^v.pos`).
-  // Must fire before the generic LowerExpression path; otherwise
-  // LowerMemberAccess emits OP_STRUCT_EXTRACT and we'd be pointing at a
-  // by-value copy instead of the field's memory slot.
-  if (unop.operand.Type() == ASTNodeType::MEMBER_ACCESS) {
-    u16 fieldPtr = TryLowerLocalFieldAddressOf(unop.operand);
-    if (fieldPtr != 0) return fieldPtr;
+  // Address the original field or element, including through a pointer
+  // or an indexed parent. A load here would take the address of a copy.
+  LocalPlace place;
+  if (ResolveLocalPlace(unop.operand, false, &place, true) && place.isPointer &&
+      place.arrayLength == 0) {
+    CaptureTargetIndices(unop.operand);
+    if (ResolveLocalPlace(unop.operand, true, &place, true)) return place.reg;
+    return IR::UnusedOperand;
   }
 
   if (unop.operand.Type() == ASTNodeType::ARRAY_ACCESS) {
@@ -827,18 +828,6 @@ inline u16 IRLowering::LowerAddressOf(const UnaryOpData &unop,
           IRProgram::STORAGE_IS_FIELD_PTR | (static_cast<u32>(elementType) << 8);
       builder.EmitInstruction(OP_STORAGE_INDEX, pointer, array, index);
       return pointer;
-    }
-  }
-
-  // A field or element reached through an in-place struct variable,
-  // including `self` fields and elements of array fields (`^s.values[i]`).
-  if (unop.operand.Type() == ASTNodeType::MEMBER_ACCESS ||
-      unop.operand.Type() == ASTNodeType::ARRAY_ACCESS ||
-      unop.operand.Type() == ASTNodeType::IDENTIFIER) {
-    LocalPlace place;
-    if (ResolveLocalPlace(unop.operand, false, &place) && place.isPointer &&
-        place.arrayLength == 0 && ResolveLocalPlace(unop.operand, true, &place)) {
-      return place.reg;
     }
   }
 

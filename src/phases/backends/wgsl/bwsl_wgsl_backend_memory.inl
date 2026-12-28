@@ -126,9 +126,7 @@ bool WGSLBuilder::PrepareRegisters() {
             registerFlags[destination] |= RegisterPointer;
         }
     }
-    // Pointers: into a local array, and copies of pointers. A pointer
-    // assigned more than once, or copied from such a pointer, has its
-    // target chosen at run time and is tracked.
+    // Discover local pointers, including copies through loop back edges.
     for (bool changed = true; changed;) {
         changed = false;
         for (u32 instruction = 0; instruction < ir->instructionCount; ++instruction) {
@@ -145,9 +143,6 @@ bool WGSLBuilder::PrepareRegisters() {
             }
             if (IsCopy(opcode) && (registerFlags[base] & RegisterPointer)) {
                 flags |= RegisterPointer;
-                if ((registerFlags[base] & RegisterTracked) || (flags & RegisterRedefined)) {
-                    flags |= RegisterTracked;
-                }
             }
             changed |= flags != registerFlags[destination];
             registerFlags[destination] = flags;
@@ -191,6 +186,16 @@ bool WGSLBuilder::PrepareMemoryInstruction(u32 instruction, bool& handled) {
                                      u32 structType, u32 arrayLength) {
         if (destination >= ir->registerCount || destination >= IR::RegisterLimit) {
             return Fail("WGSL pointer register is out of bounds");
+        }
+        if (registerFlags[destination] & RegisterTracked) {
+            const u32 value = registerToValue[destination];
+            if (static_cast<CoreType>(values.types[value]) != CoreType::INVALID) {
+                return Fail("WGSL pointer register is defined by more than one address computation");
+            }
+            values.types[value] = static_cast<u16>(type);
+            values.structTypes[value] = structType;
+            values.arrayLengths[value] = arrayLength;
+            return true;
         }
         if (registerToValue[destination] != InvalidId) {
             return Fail("WGSL pointer register is defined by more than one address computation");
@@ -331,7 +336,7 @@ bool WGSLBuilder::PrepareMemoryInstruction(u32 instruction, bool& handled) {
             const u32 copied = valueOf(first);
             if (destination < ir->registerCount && destination < IR::RegisterLimit &&
                 (registerFlags[destination] & RegisterTracked)) {
-                // Selects the target; targets are gathered afterwards.
+                // A copy retains the target and all its captured indices.
                 const u32 tracked = registerToValue[destination];
                 if (copied == InvalidId || values.kinds[copied] != static_cast<u8>(ValueKind::Reference)) {
                     return Fail("WGSL pointer is assigned something that is not a local pointer");
@@ -578,21 +583,7 @@ bool WGSLBuilder::WriteReference(TextWriter& writer, u32 valueId) {
         if (valueId != dispatchNode || target == InvalidId) {
             return Fail("WGSL tracked pointer is used outside its target dispatch");
         }
-        dispatchNode = InvalidId;
-        const bool snapshot = (values.variables[valueId] & VariableSnapshot) != 0 &&
-            static_cast<Accessor>(values.accessors[target]) == Accessor::Index &&
-            !IR::IsConstant(values.indexOperands[target]);
-        const bool written = snapshot ? WriteReference(writer, values.parents[target]) : WriteReference(writer, target);
-        dispatchNode = valueId;
-        if (!written) {
-            return false;
-        }
-        if (snapshot) {
-            writer.Text("[");
-            WriteValueName(writer, valueId);
-            writer.Text("_i]");
-        }
-        return true;
+        return WritePointerPath(writer, valueId, target, 0);
     }
     if (kind != ValueKind::Reference || values.parents[valueId] == InvalidId ||
         !WriteReference(writer, values.parents[valueId])) {
@@ -909,39 +900,8 @@ bool WGSLBuilder::WriteMemoryInstruction(TextWriter& writer, u32 instruction, bo
         return !IR::IsConstant(reg) && reg < ir->registerCount && reg < IR::RegisterLimit
             ? registerToValue[reg] : InvalidId;
     };
-    if (IsCopy(opcode) && destination < ir->registerCount && destination < IR::RegisterLimit &&
-        (registerFlags[destination] & RegisterTracked)) {
-        // tag = target (or the copied pointer's tag), and its index.
-        const u32 tracked = registerToValue[destination];
-        const u32 copied = valueOf(first);
-        const bool copiedTracked = static_cast<Accessor>(values.accessors[copied]) == Accessor::Tracked;
-        writer.Indent();
-        WriteValueName(writer, tracked);
-        writer.Text(" = ");
-        if (copiedTracked) {
-            WriteValueName(writer, copied);
-        } else {
-            writer.Number(copied);
-            writer.Text("u");
-        }
-        writer.Text(";\n");
-        if (values.variables[tracked] & VariableSnapshot) {
-            const bool index = !copiedTracked && static_cast<Accessor>(values.accessors[copied]) == Accessor::Index &&
-                               !IR::IsConstant(values.indexOperands[copied]);
-            if (index || (copiedTracked && (values.variables[copied] & VariableSnapshot))) {
-                writer.Indent();
-                WriteValueName(writer, tracked);
-                writer.Text("_i = ");
-                if (copiedTracked) {
-                    WriteValueName(writer, copied);
-                    writer.Text("_i");
-                } else if (!WriteConvertedOperand(writer, values.indexOperands[copied], CoreType::INT)) {
-                    return false;
-                }
-                writer.Text(";\n");
-            }
-        }
-        return true;
+    if (IsPointerAssignment(instruction)) {
+        return WritePointerAssignment(writer, instruction);
     }
     {
         // Loads and stores through a pointer whose target is a tag.
@@ -1075,111 +1035,130 @@ u32 WGSLBuilder::TrackedNode(u32 reference) const {
     return InvalidId;
 }
 
-u32 WGSLBuilder::TrackedIndex(u32 valueId) const {
-    for (u32 index = 0; index < trackedPointers.count; ++index) {
-        if (trackedPointers.values[index] == valueId) {
-            return index;
-        }
-    }
-    return InvalidId;
-}
-
-// Gathers each tracked pointer's possible targets from the assignments to
-// it, through copies of other tracked pointers.
 bool WGSLBuilder::PrepareTrackedPointers() {
-    for (u32 value = 0; value < values.count; ++value) {
-        trackedPointers.count += values.kinds[value] == static_cast<u8>(ValueKind::Reference) &&
-                                 static_cast<Accessor>(values.accessors[value]) == Accessor::Tracked;
+    const auto reachable = [&](u32 i) { return !structured || control.reachable[cfg->instToBlock[i]]; };
+    const auto isPointer = [&](u16 reg) { return (registerFlags[reg] & RegisterPointer) != 0; };
+    const auto allocate = [&](size_t count, size_t size) { return Allocate(count, size); };
+    if (!pointerPlan.Build(ir, allocate, reachable, isPointer)) return false;
+    for (u32 reg = 0; reg < pointerPlan.registers; ++reg) {
+        const auto targets = pointerPlan.Targets(reg);
+        if (targets.empty() || (targets.size() == 1 && !pointerPlan.IndexCount(reg) &&
+                                !(registerFlags[reg] & RegisterRedefined))) continue;
+        if (registerToValue[reg] != InvalidId) return Fail("WGSL tracked pointer is already defined");
+        // Use the slot of the first defining instruction, whose preparation
+        // will supply the target shape. Subsequent copies check that shape.
+        registerFlags[reg] |= RegisterTracked;
+        const u32 value = NewValue(static_cast<u16>(reg), CoreType::INVALID, 0, 0, ValueKind::Reference);
+        values.accessors[value] = static_cast<u8>(Accessor::Tracked);
     }
-    if (trackedPointers.count == 0) {
-        return true;
-    }
-    const u32 words = (values.count + 63) / 64;
-    trackedPointers.values = static_cast<u32*>(Allocate(trackedPointers.count, sizeof(u32)));
-    trackedPointers.offsets = static_cast<u32*>(Allocate(trackedPointers.count + 1, sizeof(u32)));
-    u64* sets = static_cast<u64*>(Allocate(static_cast<size_t>(trackedPointers.count) * words, sizeof(u64)));
-    if (errorMessage[0] != '\0') {
-        return false;
-    }
-    std::memset(sets, 0, static_cast<size_t>(trackedPointers.count) * words * sizeof(u64));
-    for (u32 value = 0, index = 0; value < values.count; ++value) {
-        if (values.kinds[value] == static_cast<u8>(ValueKind::Reference) &&
-            static_cast<Accessor>(values.accessors[value]) == Accessor::Tracked) {
-            trackedPointers.values[index++] = value;
-        }
-    }
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (u32 instruction = 0; instruction < ir->instructionCount; ++instruction) {
-            const u16 destination = ir->destinations[instruction];
-            const u16 copied = ir->GetOperand(instruction, 0);
-            if (!IsCopy(ir->opcodes[instruction]) || IR::IsConstant(copied) || destination >= ir->registerCount ||
-                destination >= IR::RegisterLimit || !(registerFlags[destination] & RegisterTracked) ||
-                (structured && !control.reachable[cfg->instToBlock[instruction]])) {
-                continue;
-            }
-            u64* set = sets + static_cast<size_t>(TrackedIndex(registerToValue[destination])) * words;
-            const u32 sourceValue = registerToValue[copied];
-            const u32 sourceIndex = TrackedIndex(sourceValue);
-            if (sourceIndex == InvalidId) {
-                const u64 bit = u64(1) << (sourceValue % 64);
-                changed |= (set[sourceValue / 64] & bit) == 0;
-                set[sourceValue / 64] |= bit;
-                continue;
-            }
-            const u64* other = sets + static_cast<size_t>(sourceIndex) * words;
-            for (u32 word = 0; word < words; ++word) {
-                changed |= (set[word] | other[word]) != set[word];
-                set[word] |= other[word];
-            }
-        }
-    }
-    u32 total = 0;
-    for (size_t word = 0; word < static_cast<size_t>(trackedPointers.count) * words; ++word) {
-        total += static_cast<u32>(std::popcount(sets[word]));
-    }
-    trackedPointers.targets = static_cast<u32*>(Allocate(total, sizeof(u32)));
-    if (errorMessage[0] != '\0') {
-        return false;
-    }
-    u32 cursor = 0;
-    for (u32 index = 0; index < trackedPointers.count; ++index) {
-        const u32 tracked = trackedPointers.values[index];
-        trackedPointers.offsets[index] = cursor;
-        for (u32 target = 0; target < values.count; ++target) {
-            if (!(sets[static_cast<size_t>(index) * words + target / 64] & (u64(1) << (target % 64)))) {
-                continue;
-            }
-            // A target's own path is fixed; only its last index is kept
-            // per assignment.
-            if (TrackedNode(target) != InvalidId) {
-                return Fail("WGSL pointer targets cannot themselves be reassigned pointers");
-            }
-            if (static_cast<Accessor>(values.accessors[target]) == Accessor::Index &&
-                !IR::IsConstant(values.indexOperands[target])) {
-                values.variables[tracked] |= VariableSnapshot;
-            }
-            trackedPointers.targets[cursor++] = target;
-        }
-        if (cursor == trackedPointers.offsets[index]) {
-            return Fail("WGSL pointer is used without being assigned a target");
-        }
-    }
-    trackedPointers.offsets[trackedPointers.count] = cursor;
     return true;
 }
 
-// Counts what each target's path reads where the pointer is used.
-void WGSLBuilder::CountTrackedTargets(u32 tracked) {
-    const u32 index = TrackedIndex(tracked);
-    if (index == InvalidId) {
-        return;
+bool WGSLBuilder::IsPointerAssignment(u32 instruction) const {
+    const u16 dest = ir->destinations[instruction];
+    const u16 op = ir->opcodes[instruction];
+    return dest < pointerPlan.registers && (registerFlags[dest] & RegisterTracked) &&
+           (IsCopy(op) || op == IR::OP_LOCAL_VAR_PTR || op == IR::OP_LOCAL_FIELD_PTR ||
+            IR::LocalPointerPlan::IsIndex(op));
+}
+
+void WGSLBuilder::WritePointerIndex(TextWriter& writer, u32 value, u32 slot) {
+    WriteValueName(writer, value);
+    writer.Text("_i");
+    if (slot) writer.Number(slot);
+}
+
+bool WGSLBuilder::WritePointerAssignment(TextWriter& writer, u32 instruction) {
+    const u16 op = ir->opcodes[instruction];
+    const u16 dest = ir->destinations[instruction], base = ir->GetOperand(instruction, 0);
+    const u32 tracked = registerToValue[dest], parent = registerToValue[base];
+    const bool copy = IsCopy(op);
+    const auto targets = pointerPlan.Targets(copy ? base : dest);
+    if (targets.empty()) return Fail("WGSL tracked pointer has no targets");
+    writer.Indent();
+    if (!copy && targets.size() > 1) {
+        // Project the parent's current choice to the corresponding child.
+        // A later reassignment of the parent cannot change this address.
+        writer.Text("switch (");
+        WriteValueName(writer, parent);
+        writer.Text(") {\n");
+        ++writer.indentation;
+        for (u32 target : targets) {
+            writer.Indent();
+            if (target == targets.back()) {
+                writer.Text("default");
+            } else {
+                writer.Text("case ");
+                writer.Number(pointerPlan[target].parent);
+                writer.Text("u");
+            }
+            writer.Text(": { ");
+            WriteValueName(writer, tracked);
+            writer.Text(" = ");
+            writer.Number(target);
+            writer.Text("u; }\n");
+        }
+        --writer.indentation;
+        writer.Indent();
+        writer.Text("}\n");
+    } else {
+        WriteValueName(writer, tracked);
+        writer.Text(" = ");
+        if (copy && (registerFlags[base] & RegisterTracked)) {
+            WriteValueName(writer, parent);
+        } else {
+            writer.Number(targets.front());
+            writer.Text("u");
+        }
+        writer.Text(";\n");
     }
-    for (u32 item = trackedPointers.offsets[index]; item < trackedPointers.offsets[index + 1]; ++item) {
-        const u32 target = trackedPointers.targets[item];
-        const bool snapshot = (values.variables[tracked] & VariableSnapshot) != 0 &&
-            static_cast<Accessor>(values.accessors[target]) == Accessor::Index;
-        CountUse(valueOrigins.registers[snapshot ? values.parents[target] : target]);
+    u32 out = 0;
+    if (IR::LocalPointerPlan::IsIndex(op)) {
+        writer.Indent();
+        WritePointerIndex(writer, tracked, out++);
+        writer.Text(" = ");
+        if (!WriteConvertedOperand(writer, ir->GetOperand(instruction, 1), CoreType::INT)) return false;
+        writer.Text(";\n");
+    }
+    const u32 indices = pointerPlan.IndexCount(base);
+    for (u32 slot = 0; slot < indices; ++slot) {
+        writer.Indent();
+        WritePointerIndex(writer, tracked, out++);
+        writer.Text(" = ");
+        WritePointerIndex(writer, parent, slot);
+        writer.Text(";\n");
+    }
+    return true;
+}
+
+bool WGSLBuilder::WritePointerPath(TextWriter& writer, u32 tracked, u32 path, u32 slot) {
+    const auto& step = pointerPlan[path];
+    const u16 op = ir->opcodes[step.producer];
+    const bool indexed = IR::LocalPointerPlan::IsIndex(op);
+    if (step.parent != IR::LocalPointerPlan::NoParent) {
+        if (!WritePointerPath(writer, tracked, step.parent, slot + indexed)) return false;
+    } else {
+        const u32 root = registerToValue[ir->GetOperand(step.producer, 0)];
+        if (root == InvalidId || values.kinds[root] != static_cast<u8>(ValueKind::Value))
+            return Fail("WGSL tracked pointer requires a local variable");
+        WriteValueName(writer, root);
+    }
+    if (indexed) {
+        writer.Text("[");
+        WritePointerIndex(writer, tracked, slot);
+        writer.Text("]");
+    } else if (op == IR::OP_LOCAL_FIELD_PTR) {
+        writer.Text(".");
+        WriteFieldName(writer, ir->GetOperand(step.producer, 1));
+    }
+    return true;
+}
+
+void WGSLBuilder::CountTrackedTargets(u32 tracked) {
+    for (u32 target : pointerPlan.Targets(valueOrigins.registers[tracked])) {
+        while (pointerPlan[target].parent != IR::LocalPointerPlan::NoParent)
+            target = pointerPlan[target].parent;
+        CountUse(ir->GetOperand(pointerPlan[target].producer, 0));
     }
 }
 
@@ -1187,10 +1166,10 @@ void WGSLBuilder::CountTrackedTargets(u32 tracked) {
 bool WGSLBuilder::WriteTrackedAccess(TextWriter& writer, u32 instruction, u32 reference) {
     const u16 opcode = ir->opcodes[instruction];
     const u32 tracked = TrackedNode(reference);
-    const u32 index = TrackedIndex(tracked);
+    const auto targets = pointerPlan.Targets(valueOrigins.registers[tracked]);
     const bool load = opcode == IR::OP_LOCAL_LOAD || opcode == IR::OP_STORAGE_LOAD || opcode == IR::OP_ARRAY_LOAD;
     const u32 result = load ? registerToValue[ir->destinations[instruction]] : InvalidId;
-    if (index == InvalidId) {
+    if (targets.empty()) {
         return Fail("WGSL tracked pointer has no targets");
     }
     if (load && !values.functionScope[result]) {
@@ -1208,21 +1187,19 @@ bool WGSLBuilder::WriteTrackedAccess(TextWriter& writer, u32 instruction, u32 re
     WriteValueName(writer, tracked);
     writer.Text(") {\n");
     ++writer.indentation;
-    const u32 begin = trackedPointers.offsets[index];
-    const u32 end = trackedPointers.offsets[index + 1];
-    for (u32 item = begin; item < end; ++item) {
+    for (u32 item = 0; item < targets.size(); ++item) {
         writer.Indent();
-        if (item + 1 == end) {
+        if (item + 1 == targets.size()) {
             writer.Text("default: {\n");
         } else {
             writer.Text("case ");
-            writer.Number(trackedPointers.targets[item]);
+            writer.Number(targets[item]);
             writer.Text("u: {\n");
         }
         ++writer.indentation;
         writer.Indent();
         dispatchNode = tracked;
-        dispatchTarget = trackedPointers.targets[item];
+        dispatchTarget = targets[item];
         if (load) {
             WriteValueName(writer, result);
             writer.Text(" = ");

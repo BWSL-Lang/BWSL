@@ -5,6 +5,28 @@
 
 namespace BWSL {
 
+void SPIRVBuilder::PlanLocalPointers() {
+  localPointerTagVars.assign(idCapacity, 0);
+  localPointerIndexOffsets.assign(idCapacity + 1, 0);
+  localPointerIndexVars.clear();
+  const auto allocate = [&](size_t count, size_t size) {
+    return arena->Allocate(count * size, alignof(u64));
+  };
+  const auto isPointer = [&](u16 reg) {
+    const u32 storage = ir->registerStorageInfo ? ir->registerStorageInfo[reg] : 0;
+    return (storage & IR::IRProgram::STORAGE_IS_PTR) && !(storage & IR::IRProgram::STORAGE_IS_LOCAL_ARRAY);
+  };
+  if (!pointerPlan.Build(ir, allocate, [](u32) { return true; }, isPointer))
+    throw Memory::ArenaExhausted(arena->capacity, 0, false);
+  if (!pointerPlan.registers) return;
+  for (u32 r = 0; r < idCapacity; ++r) {
+    const u32 count = pointerPlan.IndexCount(r);
+    if (pointerPlan.Targets(r).size() > 1 || count) localPointerTagVars[r] = AllocateId();
+    for (u32 j = 0; j < count; ++j) localPointerIndexVars.push_back(AllocateId());
+    localPointerIndexOffsets[r + 1] = static_cast<u32>(localPointerIndexVars.size());
+  }
+}
+
 u32 SPIRVBuilder::TranslateArrayStoreSequence(u32 first, u32 end) {
     if (!Optimizations::IsEnabled(optimizations, OptimizationId::ARRAY_FILL_STORES)) return 0;
     // Stay inside the current basic block and the SPIR-V instruction word limit.
@@ -680,7 +702,7 @@ void SPIRVBuilder::PlanPhiVariables() {
 
     // Pointers and memory-backed registers keep their own handling.
     auto isPlainRegister = [&](u16 reg) {
-        return reg < regCount && localVarIds[reg] == 0 && localPointerTargets[reg].empty() &&
+        return reg < regCount && localVarIds[reg] == 0 && pointerPlan.Targets(reg).empty() &&
                (!ir->registerStorageInfo || ir->registerStorageInfo[reg] == 0);
     };
     auto isLive = [&](u32 phi, u32 op) {
@@ -1060,48 +1082,7 @@ void SPIRVBuilder::EmitFunctionBody() {
         }
     }
 
-  localPointerTargets.assign(idCapacity, {});
-  localPointerTagVars.assign(idCapacity, 0);
-  localPointerIndexVars.assign(idCapacity, 0);
-  for (u32 i = 0; i < ir->instructionCount; ++i) {
-    u16 reg = ir->destinations[i];
-    IR::OpCode op = static_cast<IR::OpCode>(ir->opcodes[i]);
-    u16 base = ir->GetOperand(i, 0);
-    bool arrayAddress = op == IR::OP_STORAGE_INDEX && ir->registerStorageInfo &&
-        base < ir->registerCount &&
-        (ir->registerStorageInfo[base] & IR::IRProgram::STORAGE_IS_LOCAL_ARRAY);
-    if (reg < idCapacity && (op == IR::OP_LOCAL_VAR_PTR ||
-                            op == IR::OP_LOCAL_FIELD_PTR || arrayAddress))
-      localPointerTargets[reg].push_back(i);
-  }
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (u32 i = 0; i < ir->instructionCount; ++i) {
-      if (ir->opcodes[i] != IR::OP_STORE_REG && ir->opcodes[i] != IR::OP_LOAD_REG) continue;
-      u16 dst = ir->destinations[i], src = ir->GetOperand(i, 0);
-      if (dst >= idCapacity || src >= idCapacity) continue;
-      for (u32 target : localPointerTargets[src]) {
-        auto &targets = localPointerTargets[dst];
-        if (std::find(targets.begin(), targets.end(), target) == targets.end()) {
-          targets.push_back(target);
-          changed = true;
-        }
-      }
-    }
-  }
-  for (u32 r = 0; r < idCapacity; ++r) {
-    bool hasArrayTarget = false;
-    for (u32 producer : localPointerTargets[r])
-      hasArrayTarget |= ir->opcodes[producer] == IR::OP_STORAGE_INDEX;
-    if (localPointerTargets[r].size() > 1 || hasArrayTarget) {
-      localPointerTagVars[r] = AllocateId();
-      // An index is part of the pointer value. Copies must snapshot it, so
-      // rebinding the original pointer in a later loop iteration cannot
-      // retarget an earlier alias.
-      if (hasArrayTarget) localPointerIndexVars[r] = AllocateId();
-    }
-  }
+  PlanLocalPointers();
 
   // Pre-pass: collect all OP_LOCAL_VAR_PTR instructions and pre-allocate
   // OpVariable IDs. SPIR-V requires all OpVariable instructions to be at the
@@ -1118,8 +1099,7 @@ void SPIRVBuilder::EmitFunctionBody() {
     bool isFieldPtr = (ir->opcodes[i] == IR::OP_LOCAL_FIELD_PTR);
     if (isVarPtr || isFieldPtr) {
       u16 var_reg = ir->GetOperand(i, 0);
-      if (isFieldPtr && ir->registerStorageInfo && var_reg < ir->registerCount &&
-          (ir->registerStorageInfo[var_reg] & IR::IRProgram::STORAGE_IS_FIELD_PTR)) {
+      if (isFieldPtr && var_reg < idCapacity && !pointerPlan.Targets(var_reg).empty()) {
         continue; // Nested field access extends an existing pointer.
       }
 
@@ -1141,7 +1121,7 @@ void SPIRVBuilder::EmitFunctionBody() {
     }
   }
 
-  // After localVarIds and localPointerTargets: those registers stay out.
+  // After localVarIds and pointerPlan: those registers stay out.
   PlanPhiVariables();
 
   // Helper lambda to emit all local pointer OpVariables
@@ -1155,8 +1135,7 @@ void SPIRVBuilder::EmitFunctionBody() {
       bool isFieldPtr = (ir->opcodes[i] == IR::OP_LOCAL_FIELD_PTR);
       if (isVarPtr || isFieldPtr) {
         u16 var_reg = ir->GetOperand(i, 0);
-      if (isFieldPtr && ir->registerStorageInfo && var_reg < ir->registerCount &&
-          (ir->registerStorageInfo[var_reg] & IR::IRProgram::STORAGE_IS_FIELD_PTR)) {
+      if (isFieldPtr && var_reg < idCapacity && !pointerPlan.Targets(var_reg).empty()) {
         continue; // Nested field access extends an existing pointer.
       }
         if (var_reg < idCapacity && localVarIds[var_reg] != 0 &&

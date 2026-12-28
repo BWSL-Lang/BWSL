@@ -628,13 +628,6 @@ struct IRLowering {
            structArrayValueRegs.count(reg) != 0;
   }
 
-  // Resolves `^struct_var.field` to an OP_LOCAL_FIELD_PTR instruction.
-  // Returns the destination register (non-zero) on success, or 0 if the
-  // access pattern isn't a simple local-struct field (e.g. a swizzle,
-  // a chained access, or an access through a non-local / non-struct
-  // object). The caller falls back to the legacy ADDRESS_OF path on 0.
-  u16 TryLowerLocalFieldAddressOf(NodeRef memberRef);
-
   // ============= In-place struct variables =============
   // A struct local (a declared variable, a parameter copy or `self`) keeps
   // its value in memory, and field reads and writes go through an access
@@ -657,9 +650,10 @@ struct IRLowering {
   bool IsInPlaceStructVariable(u16 reg) const;
   // Resolves `expr` to a place without emitting anything when !emit, or
   // emits the pointer chain when emit. Fails for anything else (swizzles,
-  // resources, pointers, non-struct variables), which lowers as before.
+  // resources, non-struct variables). Address-taking and method calls
+  // also need the address of a struct array element or dereferenced struct.
   bool ResolveLocalPlace(NodeRef expr, bool emit, LocalPlace *out,
-                         bool includeStructArrayElements = false);
+                         bool forAddress = false);
   bool ResolveLocalField(const LocalPlace &base, u32 memberHash, bool emit,
                          LocalPlace *out);
   bool ResolveLocalFieldAt(const LocalPlace &base, const IRProgram::StructTypeInfo &info,
@@ -804,6 +798,7 @@ struct IRLowering {
   void ReportPointerArgumentProblem(NodeRef argument, u32 functionNameHash,
                                     u32 index, PointerProblem problem);
   // A store through a pointer to a copy would be lost; reported at `target`.
+  bool CheckPointerWrite(NodeRef target, u16 pointer);
   void ReportPointerStoreProblem(NodeRef target, PointerProblem problem);
   // `^` expressions with a NON_LOCAL target, by result register. A pointer
   // variable given one would read and write a copy, so storing one in a

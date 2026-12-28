@@ -303,6 +303,17 @@ inline void IRLowering::ReportPointerArgumentProblem(NodeRef argument,
   ReportErrorAt(argument, msg);
 }
 
+inline bool IRLowering::CheckPointerWrite(NodeRef target, u16 pointer) {
+  if (InPointerLoop()) {
+    // At loop exit check every target that can reach this write.
+    pointerEvents.Push(pool, {PointerEvent::STORE, false, pointer, 0, 0, target});
+  } else if (auto problem = pointerProblems.find(pointer); problem != pointerProblems.end()) {
+    ReportPointerStoreProblem(target, problem->second);
+    return false;
+  }
+  return true;
+}
+
 inline void IRLowering::ReportPointerStoreProblem(NodeRef target,
                                                   PointerProblem problem) {
   if (target.IsValid() && !reportedPointerArguments.insert(target.packed).second)
@@ -1854,6 +1865,14 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
   const FunctionDeclData &method = ast->GetFunction(methodRef);
   if (method.body.IsNull()) {
     return 0xFFFF;
+  }
+  if (!method.isConstMethod && IsPointerValue(receiverReg)) {
+    LocalPlace place;
+    if (ResolveLocalPlace(call.moduleObject, false, &place, true) &&
+        IsPointerValue(place.rootReg) && !CheckPointerWrite(call.moduleObject, place.rootReg)) {
+      SetRegisterType(dest, CoreType::INVALID);
+      return dest;
+    }
   }
   if (!CheckArrayArguments(call, method, args, argCount)) {
     SetRegisterType(dest, CoreType::INVALID);
