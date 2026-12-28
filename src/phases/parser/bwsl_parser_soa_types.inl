@@ -100,39 +100,58 @@ bool Parser::ParseArraySizeValue(u32* outSize) {
 
 NodeRef Parser::ParseArrayDeclaration(CoreType elementType, StorageClass storageClass,
                                       bool isConst, bool registerSymbol) {
+    TypeInfo info{};
+    info.coreType = elementType;
+    info.componentCount = CoreTypeComponentCount(elementType);
+    const auto typeName = ArenaString::MakeHashOnly(
+        ReverseLookup::GetString(SymbolTable::GetCoreTypeNameHash(elementType)));
+    return ParseArrayDeclaration(info, typeName, storageClass, isConst, registerSymbol);
+}
+
+// Keep the written type name. A plain enum may lower to an integer, but a
+// subscript must still identify its enum for method calls and overloads.
+NodeRef Parser::ParseLocalArray(const std::string& typeName, TypeInfo element,
+                                StorageClass storageClass, bool isConst,
+                                SourceLocation typeLoc, u32 line, u32 col) {
+    if (typeName.ends_with('^')) {
+        ErrorAtPrevious("Arrays of pointers are not supported");
+        Synchronize();
+        return NodeRef::Null();
+    }
+    NodeRef array = ParseArrayDeclaration(element, ArenaString::MakeHashOnly(typeName),
+                                          storageClass, isConst, true);
+    if (array.IsValid()) {
+        ast->IndexPosition(array, line, col);
+        ast->GetVariableDecl(array).typePosition = AST::PackPosition(typeLoc.line, typeLoc.column);
+    }
+    return array;
+}
+
+NodeRef Parser::ParseArrayDeclaration(TypeInfo arrayInfo, ArenaString typeName,
+                                      StorageClass storageClass, bool isConst, bool registerSymbol) {
     SourceLocation loc = getLocation(stream->GetOffset(previous));
     u32 line = loc.line;
     u32 col = loc.column;
 
-    // Already consumed '[', now get size
+    // The opening bracket has already been consumed.
     std::vector<u32> arrayDims;
-    u32 size = 0;
-    if (!ParseArraySizeValue(&size)) {
-        return NodeRef::Null();
-    }
-
-    Consume(TokenType::RIGHT_BRACKET, "Expected ']' after array size");
-    arrayDims.push_back(size);
-
-    while (Match(TokenType::LEFT_BRACKET)) {
-        u32 dimSize = 0;
-        if (!ParseArraySizeValue(&dimSize)) {
+    do {
+        if (arrayDims.size() == UINT8_MAX) {
+            ErrorAtPrevious("Array declarations support at most 255 dimensions");
+            Synchronize();
             return NodeRef::Null();
         }
+        u32 size = 0;
+        if (!ParseArraySizeValue(&size)) return NodeRef::Null();
         Consume(TokenType::RIGHT_BRACKET, "Expected ']' after array size");
-        arrayDims.push_back(dimSize);
-    }
+        arrayDims.push_back(size);
+    } while (Match(TokenType::LEFT_BRACKET));
     ConsumeDeclarationName("variable", "Expected array variable name");
 
     SourceLocation nameLoc = getLocation(stream->GetOffset(previous));
     std::string varName(stream->GetValue(previous));
 
     // Compute array type info for symbol table
-    auto CalculateTypeSizeLocal = [](CoreType t, u8 comp) -> u32 {
-        (void)t;
-        return static_cast<u32>(comp) * 4u;
-    };
-
     u64 totalSize = 1;
     for (u32 dim : arrayDims) {
         if (dim == 0 || totalSize > (MAX_ARRAY_SIZE / dim)) {
@@ -142,13 +161,10 @@ NodeRef Parser::ParseArrayDeclaration(CoreType elementType, StorageClass storage
         totalSize *= dim;
     }
 
-    TypeInfo arrayInfo{};
-    arrayInfo.coreType = elementType;
-    arrayInfo.componentCount = CoreTypeComponentCount(elementType);
     arrayInfo.arrayDimensions = static_cast<u8>(arrayDims.size());
-    arrayInfo.customTypeHash = 0;
     arrayInfo.arrayLength = static_cast<u32>(totalSize);
-    arrayInfo.arrayStride = CalculateTypeSizeLocal(elementType, arrayInfo.componentCount);
+    arrayInfo.arrayStride = arrayInfo.coreType == CoreType::CUSTOM
+        ? 0 : static_cast<u32>(arrayInfo.componentCount) * 4u;
 
     // Check for initializer
     NodeRef initializer = NodeRef::Null();
@@ -183,9 +199,8 @@ NodeRef Parser::ParseArrayDeclaration(CoreType elementType, StorageClass storage
 
     NodeRef varDecl = ASTFactory::MakeVariableDecl(ast,
         ArenaString::MakeHashOnly(varName),
-        ArenaString::MakeHashOnly(ReverseLookup::GetString(SymbolTable::GetCoreTypeNameHash(elementType))),
-        initializer, isConst, line, col, storageClass, static_cast<u8>(arrayDims.size()),
-        static_cast<u32>(totalSize), SymbolTable::GetCoreTypeNameHash(elementType));
+        typeName, initializer, isConst, line, col, storageClass, arrayInfo.arrayDimensions,
+        arrayInfo.arrayLength, typeName.nameHash);
     RecordDeclarationSource(varDecl);
     ast->GetVariableDecl(varDecl).namePosition = AST::PackPosition(nameLoc.line, nameLoc.column);
     for (u32 dim : arrayDims) ast->GetVariableDecl(varDecl).arraySizes.Push(arena, dim);

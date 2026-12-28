@@ -1530,6 +1530,27 @@ private:
         }
 
         ExprInfo objectInfo = VisitExpr(member.object, "read");
+        const Symbol* objectSymbol = objectInfo.target.empty() ? nullptr : FindSymbol(objectInfo.target);
+        if (objectSymbol && !objectSymbol->arraySizes.empty()) {
+            // Array subscripts retain the declaration target. Only remaining
+            // dimensions have a built-in length. An element can have its own
+            // struct field named length.
+            u32 consumed = 0;
+            NodeRef object = member.object;
+            while (object.Type() == ASTNodeType::ARRAY_ACCESS) {
+                ++consumed;
+                object = ast_.GetArrayAccess(object).array;
+            }
+            // Arithmetic may infer its result type from an array element
+            // without denoting the array itself (e.g. (mats[i] * v).xyz).
+            const bool named = object.Type() == ASTNodeType::IDENTIFIER ||
+                               object.Type() == ASTNodeType::MEMBER_ACCESS;
+            if (named && consumed < objectSymbol->arraySizes.size()) {
+                if (memberName == "length") return {"int", {}};
+                Error(ref, "Index the array before accessing member '" + memberName + "'", memberName);
+                return {};
+            }
+        }
         Binding type = EnsureType(objectInfo.type);
         auto field = fields_.find(ScopedKey(type.id, memberName));
         if (field != fields_.end()) {
@@ -1821,16 +1842,16 @@ private:
             }
             case ASTNodeType::FOR_COLLECTION: {
                 const ForCollectionData& loop = ast_.GetForCollection(ref);
-                VisitExpr(loop.collection, "read");
+                const ExprInfo collection = VisitExpr(loop.collection, "read");
                 PushScope();
                 if (loop.iteratorVar.Type() == ASTNodeType::VARIABLE_DECL) {
                     VisitVariableDecl(loop.iteratorVar);
                 } else if (loop.iteratorVar.Type() == ASTNodeType::IDENTIFIER) {
                     const std::string id = NodeId(ref) + "/iterator:0";
                     const std::string name = ResolveName(ast_.GetIdentifier(loop.iteratorVar).name);
-                    AddSymbol({id, "loop-iterator", name, id, NodeId(ref), {}, {}});
+                    AddSymbol({id, "loop-iterator", name, id, NodeId(ref), TypeSpelling(collection.type), {}});
                     CheckShadowing(loop.iteratorVar, id, name, ast_.FindPosition(loop.iteratorVar), "Loop variable");
-                    Bind(name, {id, {}});
+                    Bind(name, {id, collection.type});
                 }
                 VisitNode(loop.body);
                 PopScope();

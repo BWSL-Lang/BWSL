@@ -23,6 +23,16 @@ are excluded from `roots`. Resolve these IDs against `modules` and `pipelines`.
 The legacy `root` object is deprecated. It remains present for compatibility
 and represents the compiler's selected pipeline, not the entire document.
 
+## Conditional nodes
+
+Read the full child nodes of `IF_STATEMENT` and `EVAL_IF` from `condition`,
+`thenBranch`, and the optional `elseBranch`. In these two node kinds the
+positional `statements` array now contains references such as
+`{"ref":"BLOCK:3"}` to those same children, in that order. Older exports
+repeated the full children here, doubling the size of the JSON for every
+level of nested conditionals. Consumers of either form can use the named
+fields. Blocks continue to contain full nodes in their `statements` arrays.
+
 ## Source files
 
 Every module and pipeline entry has a `sourceFile`: the scanned document, the

@@ -1,0 +1,9 @@
+pipeline UniformField {
+    struct Cell { int value; bump :: () -> void { value++; } }
+    struct Row { Cell item; }
+    resources { row: cbuffer<Row> }
+    pass "P" {
+        use resources { row }
+        compute "C" [1, 1, 1] { resources.row.item.bump(); }
+    }
+}

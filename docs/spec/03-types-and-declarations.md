@@ -109,6 +109,16 @@ Current array-size rules:
 - already-evaluated compile-time constants are accepted where supported by the
   parser
 - the implementation currently rejects sizes above 256k elements
+- local array declarations can have up to 255 dimensions
+
+A local `const` array requires a brace initializer with one value per
+element. Its element type can be a struct, an enum, or a type alias.
+Arrays of pointers are unsupported.
+
+For a fixed-size array, `.length` gives the size of the next dimension.
+For example, `Cell[2][3] grid` has `grid.length == 2` and
+`grid[i].length == 3`. Once all dimensions have been indexed,
+`grid[i][j].length` refers to a field named `length` on `Cell` if one exists.
 
 Constant indices, including folded integer arithmetic and selected ternary
 arms, are checked against the array bounds for reads, writes and address-taking.

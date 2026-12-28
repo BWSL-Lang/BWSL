@@ -1,0 +1,29 @@
+pipeline BufferMethodReceiver {
+    struct Counter {
+        int value;
+        int other;
+        int2 padding;
+
+        add :: (int n) -> int { value += n; return self.value; }
+        reset :: (int n) -> void { self = Counter(n, 1, int2(0)); }
+        read :: () const -> Counter { return self; }
+    }
+
+    resources { counters: buffer<Counter> output: buffer<int> }
+
+    pass "P" {
+        use resources { counters, output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint base = i * 4u;
+            // The outer call must observe the inner call's write.
+            resources.output[base] = resources.counters[i].add(resources.counters[i].add(1));
+            Counter copy = resources.counters[i].read();
+            resources.output[base + 1u] = copy.value * 10 + copy.other;
+
+            resources.counters[i].reset(9);
+            resources.output[base + 2u] = resources.counters[i].value;
+            resources.output[base + 3u] = resources.counters[i].other;
+        }
+    }
+}

@@ -544,30 +544,55 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
 
 // Select the receiver before evaluating the arguments. A struct place
 // remains a reference, so changes through an alias are visible in the body.
-inline u16 IRLowering::PrepareMethodReceiver(NodeRef object, bool &isConst) {
+inline IRLowering::MethodReceiver IRLowering::PrepareMethodReceiver(NodeRef object) {
+  bool isConst = false;
   LocalPlace place;
   if (ResolveLocalPlace(object, false, &place, true) && !place.arrayLength &&
       place.type == CoreType::CUSTOM && LookupStructDataByHash(place.structHash)) {
     if (place.isPointer) {
       // Text backends may spell the access path more than once.
       CaptureTargetIndices(object);
-      if (!ResolveLocalPlace(object, true, &place, true)) return IR::UnusedOperand;
+      if (!ResolveLocalPlace(object, true, &place, true)) return {};
     }
-    if (const auto *root = FindBinding(place.rootNameHash)) isConst = root->isConst;
-    return place.reg;
+    if (const auto *root = FindBinding(place.rootNameHash)) {
+      // Const on a pointer prevents rebinding it. Const on self or a
+      // value protects the receiver and its fields from mutation.
+      isConst = root->isConst &&
+                (root->reg == currentStructMethodSelfReg || !IsPointerValue(root->reg));
+    }
+    return {place.reg, isConst, place.inStorage};
   }
 
-  if (object.Type() == ASTNodeType::IDENTIFIER) {
-    const auto &ident = ast->GetIdentifier(object);
-    if (const auto *binding = FindBinding(ident.name.nameHash)) isConst = binding->isConst;
+  // Keep the address of a storage buffer element across argument evaluation.
+  // Loading a value here would lose writes through self and break aliasing.
+  StoragePlace storage;
+  if (ResolveStoragePlace(object, false, &storage) && !storage.arrayLength &&
+      storage.type == CoreType::CUSTOM && LookupStructDataByHash(storage.structHash)) {
+    CaptureTargetIndices(object);
+    if (!ResolveStoragePlace(object, true, &storage)) return {};
+    return {storage.reg, false, true};
+  }
+
+  // A field or element reached through a read-only resource stays
+  // read-only when loaded as a value for a method call.
+  NodeRef root = object;
+  while (root.Type() == ASTNodeType::ARRAY_ACCESS || root.Type() == ASTNodeType::MEMBER_ACCESS) {
+    if (root.Type() == ASTNodeType::ARRAY_ACCESS) root = ast->GetArrayAccess(root).array;
+    else if (!ast->GetMemberAccess(root).isModuleQualified) root = ast->GetMemberAccess(root).object;
+    else break;
+  }
+  if (root.Type() == ASTNodeType::IDENTIFIER) {
+    const auto &ident = ast->GetIdentifier(root);
+    if (ident.identifierKind == SpecialIdentifier::RESOURCES) isConst = true;
+    else if (const auto *binding = FindBinding(ident.name.nameHash)) isConst = binding->isConst;
     else if (ReceiverFieldOffset(ident.name.nameHash) != INVALID_INDEX) isConst = currentStructMethodIsConst;
   }
   u16 value = LowerExpression(object);
   if (IsPointerArgument(object, value)) {
     ReportErrorAt(object, "Error: dereference a pointer before calling a method on its value\n");
-    return IR::UnusedOperand;
+    return {};
   }
-  return value;
+  return {value, isConst};
 }
 
 inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
@@ -603,9 +628,8 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
 
   const bool methodCall = (call.flags & FunctionCallFlags::IS_METHOD_CALL) &&
                           !call.moduleObject.IsNull();
-  bool receiverIsConst = false;
-  const u16 receiverReg = methodCall ? PrepareMethodReceiver(call.moduleObject, receiverIsConst)
-                                     : IR::UnusedOperand;
+  const auto receiver = methodCall ? PrepareMethodReceiver(call.moduleObject) : MethodReceiver{};
+  const u16 receiverReg = receiver.reg;
   if (methodCall && receiverReg == IR::UnusedOperand) {
     u16 placeholder = AllocateRegister();
     SetRegisterType(placeholder, CoreType::INVALID);
@@ -803,7 +827,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
     if (receiverStructHash != 0) {
       if (LookupStructDataByHash(receiverStructHash)) {
         u16 methodResult = TryLowerStructMethodCall(
-            ref, call, receiverReg, args, argCount, dest, receiverIsConst);
+            ref, call, receiver, args, argCount, dest);
         if (methodResult != IR::UnusedOperand) return methodResult;
       }
       owner = SymbolTable::ResolveEnumDataByHash(symbols, receiverStructHash);
@@ -1793,9 +1817,9 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
 
 inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
                                                 const FunctionCallData &call,
-                                                u16 receiverReg, u16 *args,
-                                                u32 argCount, u16 dest,
-                                                bool receiverIsConst) {
+                                                MethodReceiver receiver, u16 *args,
+                                                u32 argCount, u16 dest) {
+  const u16 receiverReg = receiver.reg;
   if (!IR::IsRegister(receiverReg)) {
     return 0xFFFF;
   }
@@ -1821,12 +1845,12 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
   bool foundNonConstOnly = false;
   u32 methodIndex = SymbolTable::LookupStructMethodIndex(
       symbols, structData, call.name, argMasks.data(), argCount,
-      receiverIsConst, &foundName, &foundNonConstOnly);
+      receiver.isConst, &foundName, &foundNonConstOnly);
 
   if (methodIndex == INVALID_INDEX || methodIndex >= symbols->functions.count) {
-    if (foundNonConstOnly && receiverIsConst) {
-      ReportError(
-          "Error: cannot call non-const struct method on const receiver\n");
+    if (foundNonConstOnly && receiver.isConst) {
+      ReportErrorAt(call.moduleObject,
+                    "Error: cannot call non-const struct method on const receiver\n");
     } else if (foundName && ReportStructMethodPointerMismatch(
                    structData, call, argMasks.data(), argCount)) {
       // Reported at the offending argument.
@@ -1942,6 +1966,7 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
     program.registerStructTypes[receiverReg] = receiverStructHash;
   }
   self.isConst = method.isConstMethod;
+  self.storageReceiver = receiver.inStorage;
 
   u32 paramCount =
       method.parameters.count < argCount ? method.parameters.count : argCount;

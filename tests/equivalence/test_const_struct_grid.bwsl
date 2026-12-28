@@ -1,0 +1,29 @@
+pipeline ConstStructGrid {
+    struct Cell {
+        int length;
+        read :: () const -> int { return length; }
+    }
+
+    resources { output: buffer<int> }
+
+    inspect :: (Cell[2][2] cells, uint i) -> int {
+        return int(cells.length) * 10 + int(cells[i].length);
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            const Cell[2][2] grid = {Cell(2), Cell(3), Cell(7), Cell(8)};
+            Cell[2][2] copy = grid;
+            copy[i][1u-i].length += 10;
+            int total = 0;
+            for (cell in grid) { total += cell.length; }
+            uint base = i * 4u;
+            resources.output[base] = inspect(grid, i);
+            resources.output[base + 1u] = grid[i][1u-i].read();
+            resources.output[base + 2u] = copy[i][1u-i].length;
+            resources.output[base + 3u] = total;
+        }
+    }
+}

@@ -1,0 +1,9 @@
+{
+    "input_binding": 0,
+    "input_type": "int",
+    "input_values": [2, 5, 0, 0, 7, 8, 0, 0],
+    "output_binding": 1,
+    "output_type": "int",
+    "output_size": 32,
+    "expected_values": [6, 65, 9, 1, 16, 168, 9, 1]
+}

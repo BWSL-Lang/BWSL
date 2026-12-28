@@ -497,6 +497,10 @@ private:
     NodeRef ParseInlineArrayConstruction();
     NodeRef ParseArrayDeclaration(CoreType elementType, StorageClass storageClass = StorageClass::Default,
                                   bool isConst = false, bool registerSymbol = true);
+    NodeRef ParseArrayDeclaration(TypeInfo element, ArenaString typeName, StorageClass storageClass,
+                                  bool isConst, bool registerSymbol);
+    NodeRef ParseLocalArray(const std::string& typeName, TypeInfo element, StorageClass storageClass,
+                            bool isConst, SourceLocation typeLoc, u32 line, u32 col);
     // Parse one array-size token: an integer literal or a compile-time
     // integer constant name (optionally module-qualified). Validates the
     // value against MAX_ARRAY_SIZE, reports an error and returns false on
