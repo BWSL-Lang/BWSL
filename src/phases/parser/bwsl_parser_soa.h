@@ -545,7 +545,6 @@ private:
     void ResolvePassBlockInstances(NodeRef pipeline);
     void ResolveShaderStageExpressions(NodeRef pipeline);
     NodeRef ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, ASTNodeType expectedType);
-    NodeRef LookupShaderFunction(u32 nameHash, const PassData& pass, CoreType expectedReturnType, u32 arity);
     bool ResolvePipelineVariants(NodeRef pipeline, std::string* outError = nullptr);
     bool IsOptionalAttributeFeature(NodeRef pipeline, u8 attributeIndex) const;
     bool IsOptionalResourceFeature(NodeRef pipeline, u8 resourceIndex) const;
@@ -570,13 +569,14 @@ private:
     std::string FormatVariantExpression(NodeRef expr) const;
     NodeRef ClonePassWithActiveVariants(NodeRef passRef);
     NodeRef ExpandPassBlockInstance(NodeRef passRef, NodeRef pipeline);
-    NodeRef LookupPassBlockFunction(const FunctionCallData& call, NodeRef pipeline);
 
     // Parameter substitution for shader functions
     struct ParamSubstitution {
         u32 nameHash;
         LiteralValue value;
     };
+    NodeRef BindSpecializationCall(NodeRef expr, NodeRef pipeline, const PassData* pass,
+                                   CoreType resultType, std::vector<ParamSubstitution>& subs);
     struct EvalBinding {
         u32 nameHash;
         bool isShadow;

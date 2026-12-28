@@ -1,0 +1,11 @@
+pipeline StageCall {
+    attributes { }
+    paint :: (uint n) -> fragment_function { fragment { output.color = float4(1.0); } }
+    paint :: (float n) -> fragment_function {
+        fragment { output.color = float4(1.0); }
+    }
+    pass "Main" {
+        vertex { output.position = float4(0.0, 0.0, 0.0, 1.0); }
+        fragment = paint(3)
+    }
+}

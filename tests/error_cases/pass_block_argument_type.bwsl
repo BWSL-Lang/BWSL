@@ -1,0 +1,9 @@
+pipeline PassBlockType {
+    paint :: (int count) -> pass_block {
+        pass {
+            vertex { output.position = float4(0.0, 0.0, 0.0, 1.0); }
+            fragment { output.color = float4(1.0); }
+        }
+    }
+    pass "Main" = paint(true);
+}

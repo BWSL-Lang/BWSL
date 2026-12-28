@@ -142,7 +142,12 @@ makeVertex :: () -> vertex_function {
 }
 ```
 
-These helpers can be assigned into pass stages.
+These helpers can be assigned into pass stages. Stage and `pass_block`
+arguments must resolve to compile-time values. Overloads match the number
+and types of the arguments. An exact match takes precedence over one that
+requires numeric conversion. A tie between equally good matches is an error.
+Conversions take effect before the body is evaluated, so a `float` parameter
+with argument `3` yields `1.5` when divided by `2`.
 
 ## Pass-Block-Returning Functions
 

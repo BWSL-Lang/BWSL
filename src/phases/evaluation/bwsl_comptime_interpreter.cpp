@@ -1123,12 +1123,20 @@ static bool ProcessFunction(ComptimeState* state, NodeRef functionRef) {
     return true;
 }
 
+static NodeRef FindEvalCall(ComptimeState* state, NodeRef expr);
+
 static bool ProcessPass(ComptimeState* state, NodeRef passRef) {
     PassData& pass = state->ast->GetPass(passRef);
 
     auto processStage = [&](NodeRef stageRef) -> bool {
         if (stageRef.IsNull()) return true;
         ShaderStageData& stage = state->ast->GetShaderStage(stageRef);
+        // Deferred stage calls live outside the stage block. Fold their eval
+        // arguments while the interpreter still has the function bindings.
+        if (stage.isDeferred && FindEvalCall(state, stage.deferredExpr).IsValid()) {
+            stage.deferredExpr = CloneNode(state, stage.deferredExpr);
+            return !state->hadError;
+        }
         return stage.body.IsNull() || ProcessBlock(state, stage.body);
     };
 
