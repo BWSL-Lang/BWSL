@@ -1,0 +1,26 @@
+pipeline EvalBlockGrowth {
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            eval int n = 0;
+            // Each nested if creates two more block nodes. The parser must
+            // keep appending statements after its block table grows.
+            eval {
+                if (true) { n += 1; }
+                if (true) { n += 2; }
+                if (true) { n += 3; }
+                if (true) { n += 4; }
+                if (true) { n += 5; }
+                if (true) { n += 6; }
+                if (true) { n += 7; }
+                if (true) { n += 8; }
+                if (true) { n += 9; }
+                if (true) { n += 10; }
+                n += 100;
+            }
+            resources.output[0] = n;
+        }
+    }
+}
