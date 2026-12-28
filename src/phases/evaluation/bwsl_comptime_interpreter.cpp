@@ -750,35 +750,50 @@ static bool ExecuteEvalIf(ComptimeState* state, NodeRef stmt, BlockData& outBloc
 }
 
 static bool ExecuteEvalForRange(ComptimeState* state, NodeRef stmt, BlockData& outBlock) {
-    const ForRangeData& loop = state->ast->GetForRange(stmt);
-    if (loop.iteratorVar.Type() != ASTNodeType::IDENTIFIER) {
+    const auto loop = state->ast->GetForRange(stmt);
+    if (loop.iteratorVar.Type() != ASTNodeType::IDENTIFIER &&
+        loop.iteratorVar.Type() != ASTNodeType::VARIABLE_DECL) {
         Report(state, stmt, "Eval for iterator must be an identifier");
         return false;
     }
 
-    LiteralValue startValue, endValue, stepValue;
+    LiteralValue startValue, endValue;
     if (!EvalExpression(state, loop.rangeStart, &startValue) ||
         !EvalExpression(state, loop.rangeEnd, &endValue)) {
         Report(state, stmt, "Eval for range bounds must be compile-time values");
         return false;
     }
-    s32 start = 0, end = 0, step = 1;
-    if (!LiteralToInt(startValue, &start) || !LiteralToInt(endValue, &end)) {
+    auto integer = [](const LiteralValue& v) {
+        return v.type == LiteralValue::INT || v.type == LiteralValue::UINT;
+    };
+    if (!integer(startValue) || !integer(endValue)) {
         Report(state, stmt, "Eval for range bounds must resolve to integers");
         return false;
     }
+    const CoreType type = loop.IteratorType(*state->ast,
+        endValue.type == LiteralValue::UINT ? CoreType::UINT : CoreType::INT);
+    // Convert the bounds like runtime lowering, then advance in a wider
+    // type so the last inclusive iteration never wraps into another trip.
+    auto bound = [&](const LiteralValue& v) {
+        const u32 bits = v.type == LiteralValue::UINT ? v.uintValue : u32(v.intValue);
+        return type == CoreType::UINT ? s64(bits) : s64(s32(bits));
+    };
+    const s64 start = bound(startValue), end = bound(endValue);
+    s64 step = 1;
     if (!loop.step.IsNull()) {
-        if (!EvalExpression(state, loop.step, &stepValue) || !LiteralToInt(stepValue, &step)) {
-            Report(state, stmt, "Eval for step must resolve to an integer");
+        LiteralValue stepValue;
+        if (!EvalExpression(state, loop.step, &stepValue) || !integer(stepValue)) {
+            Report(state, loop.step, "Eval for step must resolve to an integer");
             return false;
         }
+        step = stepValue.type == LiteralValue::UINT ? s64(stepValue.uintValue) : s64(stepValue.intValue);
     }
-    if (step == 0) {
-        Report(state, stmt, "Eval for step must not be zero");
+    if (!step) {
+        Report(state, loop.step, "Eval for step must not be zero");
         return false;
     }
 
-    const IdentifierData& iterator = state->ast->GetIdentifier(loop.iteratorVar);
+    const auto name = loop.IteratorName(*state->ast);
     auto shouldContinue = [&](s64 value) {
         if (step > 0) return loop.inclusive ? value <= end : value < end;
         return loop.inclusive ? value >= end : value > end;
@@ -790,10 +805,15 @@ static bool ExecuteEvalForRange(ComptimeState* state, NodeRef stmt, BlockData& o
             return false;
         }
         LiteralValue value{};
-        value.type = LiteralValue::INT;
-        value.intValue = static_cast<int>(i);
+        if (type == CoreType::UINT) {
+            value.type = LiteralValue::UINT;
+            value.uintValue = static_cast<u32>(i);
+        } else {
+            value.type = LiteralValue::INT;
+            value.intValue = static_cast<s32>(i);
+        }
         PushScope(state);
-        AddBinding(state, iterator.name.nameHash, TYPE_INFO(CoreType::INT, 1, false), value);
+        AddBinding(state, name.nameHash, TYPE_INFO(type, 1, false), value);
         ExecuteStatement(state, loop.body, outBlock, true);
         PopScope(state);
         if (state->hadError) return false;

@@ -1664,12 +1664,6 @@ inline CoreType IRLowering::InferExpressionType(NodeRef ref) {
   }
 }
 
-inline bool IRLowering::IsExpressionUnsigned(NodeRef ref) {
-  CoreType type = InferExpressionType(ref);
-  return (type == CoreType::UINT || type == CoreType::UINT2 ||
-          type == CoreType::UINT3 || type == CoreType::UINT4);
-}
-
 inline u32 IRLowering::GetVectorDimension(CoreType type) {
   return CoreTypeScalarComponentCount(type);
 }

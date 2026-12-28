@@ -291,9 +291,9 @@ inline void IRLowering::UnrollForRange(NodeRef ref, const UnrollCheckpoint &chec
     u16 iterReg = AllocateRegister();
     SetRegisterType(iterReg, iterType);
     if (!forLoop.iteratorVar.IsNull()) {
-        const IdentifierData &iter = ast->GetIdentifier(forLoop.iteratorVar);
-        BindVariable(iter.name.nameHash, iterReg).initialized = true;
-        program.registerNameHashes[iterReg] = iter.name.nameHash;
+        const u32 name = forLoop.IteratorName(*ast).nameHash;
+        BindVariable(name, iterReg).initialized = true;
+        program.registerNameHashes[iterReg] = name;
     }
     for (u32 value : values) {
         u16 constant = iterType == CoreType::UINT ? EmitConstantUint(value) : EmitConstantInt(value);

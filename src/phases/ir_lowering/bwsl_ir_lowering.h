@@ -1127,7 +1127,6 @@ struct IRLowering {
   CoreType InferExpressionType(NodeRef ref);
 
   // Check if an expression would yield an unsigned integer type
-  bool IsExpressionUnsigned(NodeRef ref);
 
   // Get the number of components for a vector type (1 for scalars, 2-4 for
   // vectors)

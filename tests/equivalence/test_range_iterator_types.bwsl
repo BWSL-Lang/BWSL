@@ -1,0 +1,28 @@
+pipeline RangeIteratorTypes {
+    resources { output: buffer<int> }
+
+    tag :: (int i) -> int { return 1; }
+    tag :: (uint i) -> int { return 10; }
+    eval folded :: (int i) -> int { return 100; }
+    eval folded :: (uint i) -> int { return 1000; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            int sum = 0;
+            for (int i in 0..3u) { sum += tag(i); }
+            eval for (int i in 0..2u) { sum += folded(i); }
+            resources.output[0] = sum;
+
+            sum = 0;
+            for (uint j in 0..3) { sum += tag(j); }
+            eval for (uint j in 0..2) { sum += folded(j); }
+            resources.output[1] = sum;
+
+            sum = 0;
+            for (i in 2147483647u..=(true ? 2147483648u : 2147483649u)) { sum += tag(i); }
+            eval for (i in 1u..=3u) { sum += folded(i); }
+            resources.output[2] = sum;
+        }
+    }
+}
