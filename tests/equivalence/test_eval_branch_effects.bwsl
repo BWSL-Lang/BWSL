@@ -1,0 +1,42 @@
+pipeline EvalBranchEffects {
+    resources { output: buffer<int> }
+
+    eval twice :: (int v) -> int { return v * 2; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            eval int n = 0;
+            if (false) { n += 10; } else { n += 3; }
+            resources.output[4u * i] = n;
+            if (n++ == 3) { n = twice(n); }
+            else if (false) { n = 11; }
+            else { n += 2; n++; }
+            resources.output[4u * i + 1u] = n;
+
+            eval int2 v = int2(1, 2);
+            if (n < 3) { v.x++; v.y += 5; }
+            else if (n == 8) { v.yx = v.xy; }
+            resources.output[4u * i + 2u] = 10 * v.x + v.y;
+
+            // Both branches may expand their own locals at compile time.
+            int sum = 0;
+            if (i == 0u) {
+                eval int k = n;
+                k++;
+                sum = k;
+            } else {
+                eval int k = n;
+                k += 2;
+                sum = k;
+            }
+            for (j in 0..3) {
+                eval int k = 1;
+                ++k;
+                sum += k;
+            }
+            resources.output[4u * i + 3u] = sum;
+        }
+    }
+}

@@ -279,6 +279,15 @@ old scalar or vector value, respectively. If a conditional expression or
 short-circuit operator controls an update to an eval variable, its condition
 must be known at compile time. Only the selected operand executes.
 
+An ordinary `if` may update an enclosing eval variable when its condition is
+known at compile time. The compiler checks both branches, but only the selected
+branch changes the enclosing value. Use `eval if` to omit the other branch
+entirely. A runtime condition cannot choose an update to an enclosing eval
+variable. Likewise, a runtime loop cannot update an enclosing eval variable
+in its repeated condition, body or increment. Use an eval loop for a
+compile-time accumulation. A runtime branch or loop may declare and update
+its own eval locals during expansion.
+
 Vector comparisons are not evaluated at compile time.
 
 ```bwsl
