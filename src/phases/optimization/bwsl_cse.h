@@ -20,7 +20,10 @@ namespace Optimization {
 //
 // Only operations whose result depends on nothing but their operands
 // count: not loads, texture sampling or derivatives.
-void EliminateCommonSubexpressions(IR::IRBuilder* builder, CFG* cfg);
+//
+// Self-comparisons on floats need value numbers even when elimination is
+// disabled, so all backends preserve their NaN semantics.
+void NumberExpressions(IR::IRBuilder* builder, CFG* cfg, bool eliminate);
 
 }  // namespace Optimization
 }  // namespace BWSL

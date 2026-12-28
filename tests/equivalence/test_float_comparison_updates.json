@@ -1,0 +1,6 @@
+{
+    "output_binding": 0,
+    "output_size": 16,
+    "output_type": "uint",
+    "expected_values": [41, 58, 77, 89]
+}

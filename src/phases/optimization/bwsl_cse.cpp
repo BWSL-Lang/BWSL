@@ -1,4 +1,5 @@
 #include "bwsl_cse.h"
+#include "bwsl_ir_edit.h"
 #include "core/bwsl_arena.h"
 #include <algorithm>
 #include <cstring>
@@ -37,6 +38,8 @@ struct CseData {
     CFG* cfg;
     u32 regCount;
     bool straightLine;
+    bool eliminate;
+    std::vector<u32> selfComparisons;
 
     u32* values;           // [regCount] a register's current value number, NO_VALUE before it has one
     u32* versions;         // [regCount] straight-line: assignments so far
@@ -145,6 +148,38 @@ static bool SameKey(const CseEntry& a, const CseEntry& b) {
            memcmp(a.operands, b.operands, sizeof(a.operands)) == 0;
 }
 
+// Strict < and > are already false on every self-comparison.
+static bool MayTestNaN(const IRProgram* ir, u32 inst) {
+    const u16 op = ir->opcodes[inst];
+    return (op == IR::OP_FNE || op == IR::OP_FEQ || op == IR::OP_FLE || op == IR::OP_FGE) &&
+           IR::IsRegister(ir->GetOperand(inst, 0)) && IR::IsRegister(ir->GetOperand(inst, 1));
+}
+
+// Fast-math targets can fold x == x to true even for NaN. Use the same
+// classifier as isnan(x), lane by lane. Wait until after the dominator
+// walk so insertions are queued in instruction order.
+static void LowerSelfComparisons(IR::IRBuilder* builder, CseData& data) {
+    if (data.selfComparisons.empty()) return;
+    auto* ir = data.ir;
+    if (!data.straightLine) std::sort(data.selfComparisons.begin(), data.selfComparisons.end());
+    InstructionInsertions insertions{};
+    for (u32 inst : data.selfComparisons) {
+        if (ir->opcodes[inst] == IR::OP_LOAD_REG) continue;  // Commoned with an earlier test.
+        if (ir->opcodes[inst] == IR::OP_FNE) {
+            ir->opcodes[inst] = IR::OP_ISNAN;
+        } else {
+            const auto type = static_cast<CoreType>(ir->registerTypes[ir->destinations[inst]]);
+            const u16 unordered = AllocateRegister(builder, &insertions, type);
+            if (unordered == IR::UnusedOperand) continue;
+            QueueInstruction(builder, &insertions, inst, IR::OP_ISNAN, unordered, ir->GetOperand(inst, 0));
+            ir->opcodes[inst] = IR::OP_NOT;
+            ir->SetOperand(inst, 0, unordered);
+        }
+        ir->SetOperand(inst, 1, IR::UnusedOperand);
+    }
+    ApplyInsertions(builder, data.cfg, &insertions);
+}
+
 // Copies get their source's value; a value instruction whose key is
 // already available becomes a copy of the register that has it; every
 // other assignment gets a new value.
@@ -155,6 +190,14 @@ static void VisitInstruction(CseData* data, u32 inst) {
     u16 dest = ir->destinations[inst];
     if (dest >= data->regCount) return;
     bool memory = IsMemoryBacked(ir, dest);
+
+    if (MayTestNaN(ir, inst)) {
+        const u16 a = ir->GetOperand(inst, 0), b = ir->GetOperand(inst, 1);
+        const u32 value = GetOperandValue(data, op, 0, a);
+        if (a == b || (value != NO_VALUE && value == GetOperandValue(data, op, 1, b))) {
+            data->selfComparisons.push_back(inst);
+        }
+    }
 
     if (op == IR::OP_LOAD_REG || op == IR::OP_STORE_REG) {
         u32 value = memory ? NO_VALUE : GetOperandValue(data, op, 0, ir->GetOperand(inst, 0));
@@ -187,10 +230,12 @@ static void VisitInstruction(CseData* data, u32 inst) {
     bool available = entry.used && (!data->straightLine || data->versions[entry.reg] == entry.version);
     bool sameStruct = !ir->registerStructTypes || ir->registerStructTypes[dest] == ir->registerStructTypes[entry.reg];
     if (available && entry.reg != dest && sameStruct) {
-        ir->opcodes[inst] = IR::OP_LOAD_REG;
-        ir->metadata[inst] = 0;
-        ir->SetOperand(inst, 0, entry.reg);
-        for (u32 s = 1; s < 4; s++) ir->SetOperand(inst, s, 0xFFFF);
+        if (data->eliminate) {
+            ir->opcodes[inst] = IR::OP_LOAD_REG;
+            ir->metadata[inst] = 0;
+            ir->SetOperand(inst, 0, entry.reg);
+            for (u32 s = 1; s < 4; s++) ir->SetOperand(inst, s, 0xFFFF);
+        }
         AssignValue(data, dest, entry.value);
         return;
     }
@@ -216,10 +261,15 @@ static void VisitBlock(CseData* data, u32 block) {
 
 }  // namespace Cse
 
-void EliminateCommonSubexpressions(IR::IRBuilder* builder, CFG* cfg) {
+void NumberExpressions(IR::IRBuilder* builder, CFG* cfg, bool eliminate) {
     using namespace Cse;
     IR::IRProgram* ir = builder->program;
     if (ir->instructionCount == 0 || !ir->registerTypes) return;
+    if (!eliminate) {
+        u32 i = 0;
+        while (i < ir->instructionCount && !MayTestNaN(ir, i)) ++i;
+        if (i == ir->instructionCount) return;
+    }
     if (cfg && cfg->blockCount == 0) cfg = nullptr;
     bool straightLine = !cfg || cfg->blockCount == 1;
     if (!straightLine && !cfg->domChildrenComputed) return;
@@ -244,6 +294,7 @@ void EliminateCommonSubexpressions(IR::IRBuilder* builder, CFG* cfg) {
     data.cfg = cfg;
     data.regCount = regCount;
     data.straightLine = straightLine;
+    data.eliminate = eliminate;
     data.values = (u32*)allocate(regCount * sizeof(u32));
     data.versions = (u32*)allocate(regCount * sizeof(u32));
     data.definitionCounts = (u8*)allocate(regCount);
@@ -272,6 +323,7 @@ void EliminateCommonSubexpressions(IR::IRBuilder* builder, CFG* cfg) {
 
     if (straightLine) {
         for (u32 i = 0; i < ir->instructionCount; i++) VisitInstruction(&data, i);
+        LowerSelfComparisons(builder, data);
         return;
     }
 
@@ -296,6 +348,7 @@ void EliminateCommonSubexpressions(IR::IRBuilder* builder, CFG* cfg) {
         while (data.undoCount > undoMarks[block]) data.table[data.undo[--data.undoCount]].used = false;
         top--;
     }
+    LowerSelfComparisons(builder, data);
 }
 
 }  // namespace Optimization

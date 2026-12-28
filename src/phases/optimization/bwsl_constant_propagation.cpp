@@ -3560,10 +3560,9 @@ void PropagateConstants(IR::IRBuilder* builder, CFG* cfg, OptimizationSet optimi
     IRProgram* ir = builder->program;
     if (ir->instructionCount == 0 || !ir->registerTypes) return;
     if (cfg && cfg->blockCount == 0) cfg = nullptr;
+    const bool eliminate = Optimizations::IsEnabled(optimizations, OptimizationId::COMMON_SUBEXPRESSIONS);
     if (!Optimizations::IsEnabled(optimizations, OptimizationId::CONSTANT_PROPAGATION)) {
-        if (Optimizations::IsEnabled(optimizations, OptimizationId::COMMON_SUBEXPRESSIONS)) {
-            EliminateCommonSubexpressions(builder, cfg);
-        }
+        NumberExpressions(builder, cfg, eliminate);
         return;
     }
     bool straightLine = !cfg || cfg->blockCount == 1;
@@ -3685,7 +3684,7 @@ void PropagateConstants(IR::IRBuilder* builder, CFG* cfg, OptimizationSet optimi
         RemoveUnreadAssignments(&data, &arena);
     }
     ApplyInsertions(builder, cfg, &data.insertions);
-    if (IsEnabled(&data, OptimizationId::COMMON_SUBEXPRESSIONS)) EliminateCommonSubexpressions(builder, cfg);
+    NumberExpressions(builder, cfg, eliminate);
 }
 
 }  // namespace Optimization

@@ -1,0 +1,23 @@
+// Copies stop comparing the same value after a write. Exercise a local,
+// an indirect write, two different vector lanes and two distinct updates.
+pipeline FloatComparisonUpdates {
+    resources { output: buffer<uint> }
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            float x = float(i);
+            float a = x;
+            float b = x;
+            float2 v = float2(x, 2.0);
+            float^ p = ^b;
+            if (i < 2u) { a = 0.0; }
+            p^ = 1.0;
+            uint flags = select(0u, 1u, x == a);
+            flags |= select(0u, 2u, x == b);
+            flags |= select(0u, 4u, v.x == v.y);
+            flags |= select(0u, 8u, x++ != x++);
+            resources.output[i] = flags + uint(x) * 16u;
+        }
+    }
+}

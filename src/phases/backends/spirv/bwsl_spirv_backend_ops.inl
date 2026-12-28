@@ -1194,7 +1194,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       cmp_op = spv::OpFOrdEqual;
       break;
     case IR::OP_FNE:
-      cmp_op = spv::OpFOrdNotEqual;
+      cmp_op = spv::OpFUnordNotEqual;
       break;
     case IR::OP_FLT:
       cmp_op = spv::OpFOrdLessThan;
@@ -1479,7 +1479,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
 
       u32 bool_result = AllocateId();
       if (condScalarType == CoreType::FLOAT) {
-        Emit(spv::OpFOrdNotEqual, bool_type, bool_result, condition, zero);
+        Emit(spv::OpFUnordNotEqual, bool_type, bool_result, condition, zero);
       } else {
         Emit(spv::OpINotEqual, bool_type, bool_result, condition, zero);
       }
@@ -4650,7 +4650,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
         // Determine comparison op and zero constant based on type
         if (mask(condType) & TypeMasks::FLOAT_TYPES) {
           u32 zero = GetFloatConstantId(0.0f);
-          Emit(spv::OpFOrdNotEqual, bool_type, bool_result, condition, zero);
+          Emit(spv::OpFUnordNotEqual, bool_type, bool_result, condition, zero);
         } else if (mask(condType) & TypeMasks::UINT_TYPES) {
           u32 zero = GetIntConstantId(0, true); // unsigned zero
           Emit(spv::OpINotEqual, bool_type, bool_result, condition, zero);
