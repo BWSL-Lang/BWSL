@@ -49,6 +49,7 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, ExpressionUse use) {
   if (cached != 0xFFFF) return cached;
 
   u16 result = 0;
+  bool integerCast = false;
 
   switch (ref.Type()) {
   case ASTNodeType::LITERAL:
@@ -195,7 +196,7 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, ExpressionUse use) {
     return dest;
   }
   case ASTNodeType::FUNCTION_CALL:
-    result = LowerFunctionCall(ref);
+    result = LowerFunctionCall(ref, integerCast);
     if (use != ExpressionUse::Statement && GetRegisterType(result) == CoreType::VOID) {
       ReportErrorAt(ref, "Error: a void call cannot be used as a value\n");
       SetRegisterType(result, CoreType::INVALID);
@@ -263,7 +264,7 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, ExpressionUse use) {
     result = InvalidValue();
   }
   if (result != 0xFFFF) {
-    nodeRegisters.Set(ref.packed, result);
+    nodeRegisters.Set(ref.packed, result, integerCast);
   }
   return result;
 }

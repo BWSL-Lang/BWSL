@@ -211,6 +211,9 @@ struct Parser {
 
     NodeRef currentPass;
     NodeRef currentPipeline;
+    // Last declaration of each type-named function in the document scan.
+    // An early constant must not assume a later overload is a built-in cast.
+    U32Map constructorDeclarations;
     std::unordered_map<std::string, u16> variableRegisters;
     struct ResourceTypeSite {
         TokenRef token;
@@ -268,6 +271,7 @@ struct Parser {
         submoduleSearchRootsInitialized = false;
         loopDepth = 0;
         functionDepth = 0;
+        constructorDeclarations = {};
         errors.Init(arena, 16);
         hasLookahead = false;
         has3TokenLookahead = false;

@@ -353,18 +353,9 @@ inline void IRLowering::ReportNonLocalPointerVariable(u16 source) {
 
 inline OverloadTypeMask IRLowering::ParameterMask(
     const FunctionDeclData &fn, u32 index, const OverloadTypeMask *arguments) {
-  OverloadTypeMask types = 0;
-  if (fn.genericIndex != UINT32_MAX) {
-    const auto &param = ast->genericSignatures[fn.genericIndex].parameters[index];
-    types = param.allowedTypes;
-    // A repeated constraint denotes one concrete type. Value and pointer
-    // occurrences share the type, but each keeps its own pointer qualifier.
-    if (types && param.first != index)
-      types = arguments[param.first] & ~OVERLOAD_POINTER_MASK;
-  }
-  if (!types)
-    types = MakeOverloadMaskFromResolvedTypeHash(fn.parameters[index].second.nameHash);
-  return IsPointerParameter(fn, index) ? types | OVERLOAD_POINTER_MASK : types;
+  return FunctionParameterMask(ast, fn, index, arguments, [&](u32 hash) {
+    return MakeOverloadMaskFromResolvedTypeHash(hash);
+  });
 }
 
 // An argument mask describes a single type, possibly the pointee of a
@@ -631,7 +622,7 @@ inline bool HasBuiltinConstructor(CoreType type) {
   return type >= CoreType::BOOL && type <= CoreType::MAT4;
 }
 
-inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
+inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
   const FunctionCallData &call = ast->GetFunctionCall(ref);
   // Implicit-LOD sampling and derivatives need fragment quads. The parser
   // checks stage bodies; this also covers helper functions, whose stage is
@@ -1268,6 +1259,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
           SetRegisterType(dest, CoreType::INVALID);
           return dest;
         }
+        integerCast = constructedType == CoreType::INT || constructedType == CoreType::UINT;
         if (sourceType != CoreType::BOOL && constructedType != CoreType::BOOL)
           return ConvertRegisterToType(value, constructedType, dest);
 
@@ -1977,12 +1969,6 @@ inline void IRLowering::RecordEnumReceiver(u16 reg, u32 typeNameHash) {
 inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &call,
                                          u16 *args, u32 argCount,
                                          const EnumData *methodOwner, u16 receiverReg) {
-  // Look up the function in the AST
-  // Check if this is a module-qualified call (e.g.,
-  // Globals::decompressPosition)
-  NodeRef funcRef;
-  u32 foundModuleIndex =
-      0xFFFFFFFF; // Track which module we found the function in
   // Texture and sampler handles aren't real registers, so their type comes
   // from the argument expression; a texture handle would otherwise read as
   // a uint constant and match no texture2D parameter.
@@ -2064,64 +2050,12 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
         AliasOwnerKind(), AliasOwnerModuleIndex());
   }
 
-  // Search only declarations visible at this call. Prefer an exact
-  // non-generic overload, then instantiate the first matching template.
-  NodeRef generic;
-  u32 genericModule = UINT32_MAX;
-  auto search = [&](const ArenaArray<NodeRef> &functions, u32 nameHash, u32 owner) {
-    if (funcRef.IsValid()) return;
-    for (u32 i = 0; i < functions.count; ++i) {
-      NodeRef candidate = functions[i];
-      if (candidate.Type() != ASTNodeType::FUNCTION) continue;
-      const auto &fn = ast->GetFunction(candidate);
-      if (fn.name.nameHash != nameHash || !matchesSignature(fn, candidate)) continue;
-      if (fn.genericIndex != UINT32_MAX) {
-        if (generic.IsNull()) {
-          generic = candidate;
-          genericModule = owner;
-        }
-        continue;
-      }
-      funcRef = candidate;
-      foundModuleIndex = owner;
-      return;
-    }
-  };
-
-  if (targetModuleIndex < ast->modules.count) {
-    search(ast->modules[targetModuleIndex].functions, call.name.nameHash, targetModuleIndex);
-  }
-  if (funcRef.IsNull() && call.moduleQualifiedHash) {
-    for (u32 m = 0; m < ast->modules.count && funcRef.IsNull(); ++m)
-      search(ast->modules[m].functions, call.moduleQualifiedHash, m);
-  }
-
-  if (call.moduleObject.IsNull() && targetModuleIndex == UINT32_MAX) {
-    auto searchUsingList = [&](const ArenaArray<ArenaString> &imports) {
-      for (u32 i = 0; i < imports.count && funcRef.IsNull(); ++i) {
-        u32 index = SymbolTable::FindModuleByHash(
-            const_cast<SymbolTableData *>(symbols), imports[i].nameHash);
-        if (index < ast->modules.count)
-          search(ast->modules[index].functions, call.name.nameHash, index);
-      }
-    };
-    if (inlineModuleIndex < ast->modules.count) {
-      const auto &module = ast->modules[inlineModuleIndex];
-      search(module.functions, call.name.nameHash, inlineModuleIndex);
-      searchUsingList(module.usingImports);
-    } else if (currentPipeline.IsValid()) {
-      searchUsingList(ast->GetPipeline(currentPipeline).usingImports);
-    }
-    if (currentPass.IsValid())
-      search(ast->GetPass(currentPass).functions, call.name.nameHash, UINT32_MAX);
-    if (currentPipeline.IsValid())
-      search(ast->GetPipeline(currentPipeline).functions, call.name.nameHash, UINT32_MAX);
-  }
-
-  if (funcRef.IsNull() && generic.IsValid()) {
-    funcRef = SpecializeFunction(generic, argMasks);
-    foundModuleIndex = genericModule;
-  }
+  const auto selected = SymbolTable::FindVisibleFunction(*ast, symbols, call, targetModuleIndex,
+      inlineModuleIndex, currentPipeline, currentPass, matchesSignature);
+  NodeRef funcRef = selected.function;
+  const u32 foundModuleIndex = selected.moduleIndex;
+  if (funcRef.IsValid() && ast->GetFunction(funcRef).genericIndex != UINT32_MAX)
+    funcRef = SpecializeFunction(funcRef, argMasks);
 
   if (funcRef.IsNull() && (rejectedCandidate.IsValid() || firstArity != UINT32_MAX)) {
     // A real constructor can still accept this argument list, even if a

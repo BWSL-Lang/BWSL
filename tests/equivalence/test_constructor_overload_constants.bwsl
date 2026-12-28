@@ -1,0 +1,30 @@
+pipeline ConstructorOverloadConstants {
+    resources { output: buffer<float> }
+
+    int :: (uint x) -> int { return x == 3u ? 1 : 0; }
+    float :: (uint x) -> float { return 12.5; }
+    eval int2 :: (int x) -> int { return x + 7; }
+    eval twice :: (int x) -> int { return x * 2; }
+    const int folded = int2(2);
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            float2 values = float2(20.0, 40.0);
+            const int index = int(3u);
+            eval int n = twice(int2(4));
+            resources.output[0] = values[index];
+            resources.output[1] = values[int(3u)];
+            resources.output[2] = float(int(3u));
+            resources.output[3] = float(3u);
+            resources.output[4] = float(folded);
+            resources.output[5] = float(n);
+            // None of these argument lists matches a user function.
+            int2 pair = int2(3, 5);
+            resources.output[6] = float(int(4.5) + pair.y);
+            eval uint cursor = 3u;
+            resources.output[7] = float(int(cursor++));
+            resources.output[8] = cursor;
+        }
+    }
+}

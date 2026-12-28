@@ -236,12 +236,15 @@ struct IRLowering {
   // An expression's register is only valid for this particular invocation
   // of its AST. A callee gets a fresh cache, then puts the caller's back.
   struct ExpressionCache {
+    struct Entry {
+      u16 reg = IR::UnusedOperand;
+      bool integerCast = false;
+    };
     struct Change {
       u32 node;
-      u16 previous;
-      bool inserted;
+      Entry previous;
     };
-    std::unordered_map<u32, u16> entries;
+    std::unordered_map<u32, Entry> entries;
     std::vector<Change> changes;
     u32 depth = 0;
 
@@ -249,16 +252,18 @@ struct IRLowering {
     ExpressionCache(ExpressionCache&&) = default;
     ExpressionCache& operator=(ExpressionCache&&) = default;
 
-    u16 Get(u32 node) const {
+    Entry Lookup(u32 node) const {
       auto it = entries.find(node);
-      return it == entries.end() ? 0xFFFF : it->second;
+      return it == entries.end() ? Entry{} : it->second;
     }
 
-    void Set(u32 node, u16 reg) {
-      auto [it, inserted] = entries.try_emplace(node, reg);
-      if (!inserted && it->second == reg) return;
-      if (depth) changes.push_back({node, it->second, inserted});
-      it->second = reg;
+    u16 Get(u32 node) const { return Lookup(node).reg; }
+
+    void Set(u32 node, u16 reg, bool integerCast = false) {
+      Entry &entry = entries[node];
+      if (entry.reg == reg) return;
+      if (depth) changes.push_back({node, entry});
+      entry = {reg, integerCast};
     }
   } nodeRegisters;
 
@@ -289,7 +294,7 @@ struct IRLowering {
     void Restore() const {
       while (cache.changes.size() > start) {
         const auto& change = cache.changes.back();
-        if (change.inserted) cache.entries.erase(change.node);
+        if (change.previous.reg == IR::UnusedOperand) cache.entries.erase(change.node);
         else cache.entries[change.node] = change.previous;
         cache.changes.pop_back();
       }
@@ -1002,7 +1007,7 @@ struct IRLowering {
   u16 LowerMemberAccess(NodeRef ref, ExpressionUse use);
   const EnumData *ResolveEnumQualifier(NodeRef object) const;
 
-  u16 LowerFunctionCall(NodeRef ref);
+  u16 LowerFunctionCall(NodeRef ref, bool &integerCast);
   bool MayWriteLocals(NodeRef expr, u32 depth = 0) const;
   u32 LastEffectfulOperand(const ArenaArray<NodeRef> &operands) const;
   u16 CaptureOperand(u16 value);
@@ -1122,6 +1127,7 @@ struct IRLowering {
   bool CheckConstIndexInBounds(u16 indexReg, NodeRef indexExpr, u32 length);
   void CheckStorageIndex(u16 indexReg, NodeRef indexExpr);
   bool TryGetConstIndex(u16 indexReg, NodeRef indexExpr, s64* value);
+  bool TryFoldArrayIndex(NodeRef ref, s64* value, bool* isUnsigned, u32 depth = 0);
 
   u16 EmitConstantUint(u32 value);
 

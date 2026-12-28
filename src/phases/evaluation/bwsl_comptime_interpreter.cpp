@@ -45,6 +45,7 @@ struct ComptimeState {
     ComptimeBudget budget;
     bool hadError;
     NodeRef currentPipeline;
+    NodeRef owner;
     u32 functionDepth;
     u32 firstFunctionBinding;
     RuntimeScope* runtimeScope;
@@ -399,6 +400,8 @@ static bool EvalArrayHook(EvalStateSoA* eval, NodeRef expr, LiteralValue* result
 
 static void InitEval(ComptimeState* state, EvalStateSoA& evalState, bool includeStageInputs = true) {
     CompileTimeEvaluatorSoA::Init(&evalState, state->parser, state->ast);
+    evalState.pipeline = state->currentPipeline;
+    evalState.owner = state->owner;
     evalState.comptimeUser = state;
     evalState.lookupComptimeBinding = includeStageInputs ? EvalLookupHook<true> : EvalLookupHook<false>;
     evalState.evaluateComptimeUpdate = EvalUpdateHook;
@@ -1031,25 +1034,6 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
                 LiteralValue value;
                 if (EvalExpression(state, node, &value)) {
                     return MakeLiteralNode(state->ast, value, line, col);
-                }
-            }
-            if (src.name.nameHash == TypeHashes::FLOAT && src.arguments.count == 1) {
-                LiteralValue argValue;
-                if (EvalExpression(state, src.arguments[0], &argValue, false)) {
-                    LiteralValue castValue{};
-                    castValue.type = LiteralValue::FLOAT;
-                    if (argValue.type == LiteralValue::FLOAT) {
-                        castValue.floatValue = argValue.floatValue;
-                        return ASTFactory::MakeLiteralFloat(state->ast, castValue.floatValue, line, col);
-                    }
-                    if (argValue.type == LiteralValue::INT) {
-                        castValue.floatValue = static_cast<float>(argValue.intValue);
-                        return ASTFactory::MakeLiteralFloat(state->ast, castValue.floatValue, line, col);
-                    }
-                    if (argValue.type == LiteralValue::UINT) {
-                        castValue.floatValue = static_cast<float>(argValue.uintValue);
-                        return ASTFactory::MakeLiteralFloat(state->ast, castValue.floatValue, line, col);
-                    }
                 }
             }
             return ASTClone::CloneFunctionCall(state->ast, node, [&](NodeRef child) {
@@ -1929,12 +1913,15 @@ static bool ProcessPipeline(ComptimeState* state, NodeRef pipelineRef) {
         if (!ProcessStruct(state, structRef)) return false;
     }
     for (u32 i = 0; i < pipeline.passes.count; i++) {
+        state->owner = pipeline.passes[i];
         if (!ProcessPass(state, pipeline.passes[i])) return false;
     }
+    state->owner = NodeRef::Null();
     return true;
 }
 
 static bool ProcessModule(ComptimeState* state, NodeRef moduleRef) {
+    state->owner = moduleRef;
     ModuleNodeData& module = state->ast->GetModule(moduleRef);
     for (u32 i = 0; i < module.functions.count; i++) {
         if (!ProcessFunction(state, module.functions[i])) return false;
