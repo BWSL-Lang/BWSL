@@ -42,11 +42,89 @@ static void CheckResourceBindings() {
     }
 }
 
+static void CheckVariantCache(const std::filesystem::path& dir) {
+    using namespace BWSL;
+    const std::string prefix(128, 'p');
+    const auto path = dir / "Variants.bwsl";
+    std::ofstream(path)
+        << R"(pipeline Variants {
+            attributes { position: float3 }
+            pass "Main" { use attributes { position }
+                vertex { output.position = float4(attributes.position, 1.0); }
+            }
+            pass ")" << prefix << R"(A" { vertex { output.position = float4(1.0); } }
+            pass ")" << prefix << R"(B" { vertex { output.position = float4(2.0); } }
+        })";
+    RenderConfig render;
+    auto& pass = render.passes.emplace_back();
+    pass.name = "Main";
+    pass.descriptor.pipelineName = "Variants";
+    BWSLCompilerServiceCore service;
+    service.Initialize(render, 32 * 1024 * 1024, dir.string());
+    auto get = [&](const CompilationConfig& config, u16 mask = 1) {
+        auto* v = service.GetOrCompileVariant("Variants", "Main", mask, config);
+        assert(v && !v->vertexSpirv.empty() && v->attributeMask == mask);
+        return v;
+    };
+
+    CompilationConfig config;
+    auto* original = get(config);
+    assert(original->variantKey == "Variants.Main.0x01");
+    config.vertexPulling.attributeMask = 7; // the explicit mask takes precedence
+    assert(get(config) == original);
+    assert(get(config, 7) != original);
+    config.vertexPulling.baseBufferBinding = 5;
+    auto* shifted = get(config);
+    assert(shifted != original && shifted->vertexSpirv != original->vertexSpirv);
+    config.vertexPulling.descriptorSet = 2;
+    auto* moved = get(config);
+    assert(moved != shifted && moved->vertexSpirv != shifted->vertexSpirv);
+    config.optimizations.enabled = 0;
+    auto* unoptimized = get(config);
+    assert(unoptimized != moved);
+    config.targetBackend = TargetBackend::Metal;
+    auto* metal = get(config);
+    assert(metal != unoptimized);
+    config.validateSpirv = false;
+    auto* unchecked = get(config);
+    assert(unchecked != metal && get(config) == unchecked);
+    const auto expected = unchecked->vertexSpirv;
+    const auto key = unchecked->variantKey;
+
+    auto* a = service.GetOrCompileVariant("Variants", prefix + "A", 0);
+    auto* b = service.GetOrCompileVariant("Variants", prefix + "B", 0);
+    assert(a && b && a != b && a->vertexSpirv != b->vertexSpirv);
+    CompilationConfig unified;
+    unified.vertexPulling.mode = VertexInputMode::UnifiedWithOffsets;
+    auto* differentMode = service.GetOrCompileVariant("Variants", prefix + "A", 0, unified);
+    assert(differentMode && differentMode != a);
+
+    auto* common = get({}, 7);
+    const auto count = common->attributeBindings.size();
+    service.PrecompileCommonVariants();
+    service.PrecompileCommonVariants();
+    assert(get({}, 7) == common && common->attributeBindings.size() == count);
+    service.HandleFileChange(path.string());
+    auto* reloaded = get(config);
+    assert(reloaded->variantKey == key && reloaded->vertexSpirv == expected);
+    assert(get({}) != reloaded);
+
+    // A once-used variant must also reload immediately, before the next request.
+    service.Initialize(render, 32 * 1024 * 1024, dir.string());
+    assert(get(config)->vertexSpirv == expected);
+    service.HandleFileChange(path.string());
+    std::ofstream(path) << "pipeline Replaced {}";
+    assert(get(config)->vertexSpirv == expected);
+    service.Initialize(render, 32 * 1024 * 1024, (dir / "missing").string());
+    assert(!service.HasPipeline("Variants"));
+}
+
 int main(int argc, char** argv) {
     CheckResourceBindings();
     assert(argc == 2);
     std::filesystem::path dir = argv[1];
     std::filesystem::create_directories(dir);
+    CheckVariantCache(dir);
     std::ofstream(dir / "Good.bwsl") << "pipeline Good { pass \"Main\" { vertex { output.position=float4(1.0); } fragment { output.color=float4(2.0); } } }";
     std::ofstream(dir / "Bad.bwsl") << "pipeline Bad { pass \"Main\" { vertex { int[2] a; output.position=float4(a[1+2]); } } }";
     std::ofstream(dir / "UnknownName.bwsl") << "pipeline UnknownName { unused :: () -> float { return missingName; } pass \"Main\" { vertex { output.position=float4(1.0); } } }";

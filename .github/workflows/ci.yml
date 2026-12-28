@@ -49,7 +49,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            glslang-tools libvulkan-dev mesa-vulkan-drivers
+            glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers
           dxc_archive="$RUNNER_TEMP/dxc.tar.gz"
           dxc_root="$RUNNER_TEMP/dxc"
           curl -fsSL \
@@ -72,6 +72,9 @@ jobs:
 
       - name: Run regression tests
         run: make test
+
+      - name: Exercise the compiler service and its runtime cache
+        run: python3 tests/run_compiler_service_smoke.py
 
       - name: Build equivalence runner
         run: make equiv_runner
