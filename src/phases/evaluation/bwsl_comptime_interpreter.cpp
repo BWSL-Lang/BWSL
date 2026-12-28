@@ -669,10 +669,12 @@ static bool CaptureLanes(EvalStateSoA* eval, NodeRef expr, EvalTarget* target) {
         } else {
             const auto member = ast.GetMemberAccess(part).member;
             u8 indices[4]{};
-            bool valid = width > 1 && Utils::DecodeSwizzleByHash(member.nameHash, member.nameLength,
-                                                                 indices, &target->length);
+            u32 length = 0;
+            bool valid = Utils::DecodeSwizzleByHash(member.nameHash, member.nameLength, indices, &length);
+            // A scalar identity leaves the original binding or lane intact.
+            if (valid && width == 1 && length == 1 && indices[0] == 0) return true;
             u32 used = 0;
-            for (u32 i = 0; valid && i < target->length; ++i) {
+            for (u32 i = 0; valid && i < length; ++i) {
                 const u8 lane = indices[i];
                 valid = lane < width && !(used & (1u << lane));
                 if (valid) {
@@ -684,7 +686,8 @@ static bool CaptureLanes(EvalStateSoA* eval, NodeRef expr, EvalTarget* target) {
                 Report(state, part, "Invalid compile-time swizzle assignment: expected distinct components in range");
                 return false;
             }
-            memcpy(target->lanes, indices, target->length);
+            target->length = length;
+            memcpy(target->lanes, indices, length);
         }
         width = target->length;
         return true;

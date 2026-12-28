@@ -784,13 +784,20 @@ bool CompileTimeEvaluatorSoA::EvaluateSwizzle(EvalStateSoA* state, NodeRef node,
     LiteralValue object;
     if (!EvaluateNode(state, access.object, &object)) return false;
 
-    const LaneKind kind = GetLaneKind(object.type);
     u8 indices[4] = {};
     u32 length = 0;
-    if (kind == LaneKind::NONE ||
+    if (object.type == LiteralValue::STRING ||
         !Utils::DecodeSwizzleByHash(access.member.nameHash, access.member.nameLength, indices, &length)) {
         SetError(state, "Non-module member access cannot be evaluated at compile time");
         return false;
+    }
+    if (!object.IsVector()) {
+        if (length != 1 || indices[0] != 0) {
+            SetError(state, "A scalar only has the single component .x or .r");
+            return false;
+        }
+        *outValue = object;
+        return true;
     }
     for (u32 i = 0; i < length; i++) {
         if (indices[i] >= object.VectorSize()) {

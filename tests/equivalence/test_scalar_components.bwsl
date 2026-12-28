@@ -1,0 +1,42 @@
+pipeline ScalarComponents {
+    struct Item { int count; }
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int local = int(i) + 7;
+            int^ ptr = ^local;
+            ptr^.r += 3;
+            local.x++;
+            resources.output[i] = local.r;
+
+            int[2] values = {31, 41};
+            uint j = i;
+            values[j++].r += 4;
+            resources.output[i + 2u] = values[i].x + 100 * int(j);
+
+            Item item = Item(local);
+            item.count.x = 2 * local;
+            int2 v = int2(1, 2);
+            v[i].r += item.count.r;
+            resources.output[i + 4u] = v[i].x;
+
+            resources.output[i + 6u] = 50;
+            resources.output[i + 6u].x += resources.output[i].r;
+
+            eval int n = 5;
+            n.x++;
+            eval int2 pair = int2(2, 3);
+            pair.y.r += n.r;
+            eval int total = pair.y.x + n.x;
+            eval bool flag = false;
+            flag.r = true;
+            eval bool enabled = flag.x;
+            bool first = i == 0u;
+            first.r = !first.x;
+            resources.output[i + 8u] = total + int(first) + int(enabled);
+        }
+    }
+}

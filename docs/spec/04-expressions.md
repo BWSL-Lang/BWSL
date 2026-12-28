@@ -190,15 +190,16 @@ literal during front-end processing.
 
 ## Swizzles
 
-Member-access syntax is also used for vector swizzles. The current implementation
-supports:
+Vectors support one to four components from either `xyzw` or `rgba`.
+All components must exist in the source vector. A swizzle may repeat a
+component when reading, such as `uv.xx`, but each destination component
+must be distinct when writing. Mixing naming sets, as in `uv.xg`, is invalid.
 
-- single-component swizzles such as `.x`, `.y`, `.z`, `.w`, `.r`, `.g`, `.b`,
-  `.a`
-- multi-component swizzles of length 2 to 4
-
-Mixed `xyzw` and `rgba` naming within the same swizzle should be treated as
-invalid.
+A numeric or boolean scalar has a single component, spelled `.x` or `.r`.
+Both refer to the scalar itself. For example, `values[i].x += 2` updates
+the same scalar element as `values[i] += 2`. This also applies during
+compile-time evaluation. Dereference a pointer before accessing a
+component, as in `p^.x`.
 
 ## Current Known Restriction
 
