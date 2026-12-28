@@ -957,7 +957,7 @@ inline u16 IRLowering::AllocateRegister() {
     if (builder.nextRegister >= MAX_REGISTERS) {
         NodeRef node;
         node.packed = builder.currentSourceNode;
-        if (!hadError) ReportErrorAt(node, "Shader register limit exceeded (32764 registers). Split or simplify the shader.\n");
+        StopLoweringAt(node, "Shader register limit exceeded (32764 registers). Split or simplify the shader.\n");
         return 0;
     }
     u16 reg = builder.nextRegister++;
@@ -975,7 +975,7 @@ inline u16 IRLowering::EmitConstantInt(u32 value) {
     if (constant != 0xFFFF) return constant;
     NodeRef node;
     node.packed = builder.currentSourceNode;
-    if (!hadError) ReportErrorAt(node, "Signed integer constant limit exceeded (8192 values). Split or simplify the shader.\n");
+    StopLoweringAt(node, "Signed integer constant limit exceeded (8192 values). Split or simplify the shader.\n");
     return IR::MakeIntConstant(0);
 }
 
@@ -1254,7 +1254,7 @@ inline u16 IRLowering::EmitConstantUint(u32 value) {
     if (constant != 0xFFFF) return constant;
     NodeRef node;
     node.packed = builder.currentSourceNode;
-    if (!hadError) ReportErrorAt(node, "Unsigned integer constant limit exceeded (8192 values). Split or simplify the shader.\n");
+    StopLoweringAt(node, "Unsigned integer constant limit exceeded (8192 values). Split or simplify the shader.\n");
     return IR::MakeUintConstant(0);
 }
 
