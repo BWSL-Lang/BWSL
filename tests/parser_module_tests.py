@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import runpy
 import signal
 import subprocess
 import tempfile
@@ -37,14 +38,44 @@ def run_parser_module_tests(compiler: Path) -> tuple[int, int]:
             self.addCleanup(self.temp.cleanup)
             self.base = Path(self.temp.name)
 
-        def compile(self, inputs, output, *options):
+        def compile(self, inputs, output, *options, validation="off"):
             result = subprocess.run(
-                [str(compiler), *map(str, inputs), "-spv", "-validation", "off",
+                [str(compiler), *map(str, inputs), "-spv", "-validation", validation,
                  "-o", str(output), *map(str, options)],
                 cwd=self.base, text=True, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout)
             return {p.name: p.read_bytes() for p in output.rglob("*.spv")}
+
+        def test_every_embedded_module_imports_without_a_search_path(self):
+            generator = Path(__file__).resolve().parents[1] / "scripts/gen_embedded_modules.py"
+            for name, _ in runpy.run_path(str(generator))["MODULES"]:
+                with self.subTest(module=name):
+                    source = self.base / f"import_{name}.bwsl"
+                    source.write_text(f'''pipeline Embedded {{
+    import {name}
+    pass "P" {{ compute "C" [1, 1, 1] {{ uint i = input.global_id.x; }} }}
+}}
+''')
+                    self.assertTrue(self.compile([source], self.base / name, validation="strict"))
+
+        def test_noise_overloads_preserve_optional_argument_calls(self):
+            for name in ("fbm_2d", "fbm_3d", "ridged_fbm_2d", "ridged_fbm_3d",
+                         "domain_warp_2d", "domain_warp_3d", "domain_warp_fbm_2d"):
+                with self.subTest(function=name):
+                    point = "float3(0.25)" if name.endswith("_3d") else "float2(0.25)"
+                    if name.startswith("domain_warp_fbm"):
+                        options = ("", ", 2", ", 2, 0.25")
+                    elif name.startswith("domain_warp"):
+                        options = ("", ", 0.25")
+                    else:
+                        options = (", 2", ", 2, 3.0", ", 2, 3.0, 0.25")
+                    suffix = ".x" if name in ("domain_warp_2d", "domain_warp_3d") else ""
+                    calls = [f"Noise::{name}({point}{args}){suffix}" for args in options]
+                    source = self.base / f"noise_{name}.bwsl"
+                    source.write_text(SHADER.replace("import IndexParent", "import Noise")
+                                      .replace("IndexParent::value()", " + ".join(calls)))
+                    self.assertTrue(self.compile([source], self.base / name, validation="strict"))
 
         def test_batch_preserves_search_scope_and_alias_deduplication(self):
             inputs = []

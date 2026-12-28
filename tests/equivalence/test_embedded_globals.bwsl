@@ -1,0 +1,17 @@
+pipeline EmbeddedGlobals {
+    import Globals
+    resources { packed: buffer<uint> output: buffer<float> }
+    pass "P" {
+        use resources { packed, output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            float4 color = Globals::decompressColor8888(resources.packed[i]);
+            uint base = i * 5u;
+            resources.output[base] = color.x;
+            resources.output[base + 1u] = color.y;
+            resources.output[base + 2u] = color.z;
+            resources.output[base + 3u] = color.w;
+            resources.output[base + 4u] = float(Globals::LightType::Directional);
+        }
+    }
+}

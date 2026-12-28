@@ -1,0 +1,9 @@
+{
+    "output_size": 48,
+    "output_type": "float",
+    "tolerance": 0.00001,
+    "expected_values": [
+        0, 0, 0.875, 0.9375, 0.65625, 0,
+        0, 0, 0.875, 0.9375, 0.65625, 1
+    ]
+}
