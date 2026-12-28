@@ -3533,8 +3533,15 @@ int main(int argc, char* argv[]) {
             config.outputDir = argv[++i];
         } else if (arg == "-pass" && i + 1 < argc) {
             config.passFilter = argv[++i];
-        } else if (arg == "-stage" && i + 1 < argc) {
-            config.stageFilter = argv[++i];
+        } else if (arg == "-stage") {
+            config.stageFilter = i + 1 < argc ? argv[++i] : "";
+            if (config.stageFilter != "vertex" && config.stageFilter != "fragment" &&
+                config.stageFilter != "compute") {
+                diagnostics.AddRaw(DiagnosticSeverity::Error, DiagnosticPhase::CLI,
+                                   "Expected vertex, fragment or compute after -stage",
+                                   DiagnosticSpan{}, config.inputFile);
+                return emitFailure(nullptr, nullptr, true);
+            }
         } else if (arg == "-spv") {
             config.outputSpirv = true;
         } else if (arg == "-wgsl") {
@@ -4303,6 +4310,16 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
             continue;
         }
 
+        // A stage filter applies to the whole pass, including reflection.
+        // Mixed graphics/compute pipelines can have no matching stage here.
+        const bool vertex = !pass.vertexShader.IsNull() &&
+                            (config.stageFilter.empty() || config.stageFilter == "vertex");
+        const bool fragment = !pass.fragmentShader.IsNull() &&
+                              (config.stageFilter.empty() || config.stageFilter == "fragment");
+        const bool compute = !pass.computeShader.IsNull() &&
+                             (config.stageFilter.empty() || config.stageFilter == "compute");
+        if (!vertex && !fragment && !compute && !config.stageFilter.empty()) continue;
+
         if (!config.errorsJson) {
             printf("%s pass '%s'...\n", config.checkOnly ? "Checking" : "Compiling", passName.c_str());
         }
@@ -4324,11 +4341,10 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
         bool haveFragmentReflectionAnalysis = false;
         bool haveComputeReflectionAnalysis = false;
 
-        // A fragment-only WGSL request still needs the vertex lowering's slot,
-        // type and interpolation plan. Prepare that interface without emitting
-        // an unrequested vertex artifact or invoking either backend.
-        if (config.outputWgsl && config.stageFilter == "fragment" &&
-            !pass.vertexShader.IsNull()) {
+        // All fragment backends need the same vertex slot, type, interpolation
+        // and bounds as a paired build. Lower the interface without emitting
+        // any vertex artifact or invoking a backend for it.
+        if (fragment && !vertex && !pass.vertexShader.IsNull()) {
             CompileResult interfaceResult = CompileShaderStage(
                 context, parser, pass, ShaderStage::Vertex, config.verbose,
                 false, false, true, false, specializedPipelineRef,
@@ -4344,8 +4360,7 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
         }
 
         // Compile vertex shader
-        if ((config.stageFilter.empty() || config.stageFilter == "vertex") &&
-            !pass.vertexShader.IsNull()) {
+        if (vertex) {
 
             if (!config.errorsJson) {
                 printf("  Vertex shader:\n");
@@ -4393,8 +4408,7 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
         }
 
         // Compile fragment shader
-        if ((config.stageFilter.empty() || config.stageFilter == "fragment") &&
-            !pass.fragmentShader.IsNull()) {
+        if (fragment) {
 
             if (!config.errorsJson) {
                 printf("  Fragment shader:\n");
@@ -4440,8 +4454,7 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
         }
 
         // Compile compute shader
-        if ((config.stageFilter.empty() || config.stageFilter == "compute") &&
-            !pass.computeShader.IsNull()) {
+        if (compute) {
 
             if (!config.errorsJson) {
                 printf("  Compute shader:\n");

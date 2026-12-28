@@ -47,6 +47,45 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         mods = root / "mods"
         mods.mkdir()
 
+        # Standalone fragment compilation still needs the vertex stage's
+        # sparse locations, types and interpolation, even with no WGSL output.
+        source = _write_lf(root / "select.bwsl", """pipeline Selected {
+    pass "Draw" {
+        vertex {
+            output.position = float4(1.0);
+            output.padding = float(input.vertex_id);
+            @noperspective output.uv = float2(output.padding, 0.25);
+            @flat output.id = input.vertex_id;
+        }
+        fragment {
+            float2 uv = input.uv;
+            output.color = float4(uv, float(input.id), 1.0);
+        }
+    }
+    pass "Other" {
+        compute "C" [1,1,1] { int x = int(input.global_id.x); }
+    }
+}
+""")
+        for flag in ("-spv", "-all", "-gles-direct", "-wgsl"):
+            paired = root / f"both{flag}"
+            selected = root / f"selected{flag}"
+            args = [compiler, source, flag, "-bindings", "-o"]
+            both = _run([*args, paired], root)
+            single = _run([*args, selected, "-stage", "fragment"], root)
+            expected = {p.name: p.read_bytes() for p in paired.glob("*.frag*")}
+            actual = {p.name: p.read_bytes() for p in selected.glob("*.frag*")}
+            extras = [p.name for p in selected.glob("*") if
+                      ".frag" not in p.name and p.name != "select_Draw.bindings.json"]
+            check(f"fragment_filter{flag}", both.returncode == single.returncode == 0 and
+                  bool(expected) and expected == actual and not extras,
+                  f"{both.stdout}{single.stdout} unexpected files {extras}")
+
+        for label, args in (("missing", []), ("unknown", ["geometry"])):
+            result = _run([compiler, source, "-errors-json", "-stage", *args], root)
+            check(f"stage_filter_{label}", result.returncode != 0 and
+                  "Expected vertex, fragment or compute after -stage" in result.stdout, result.stdout)
+
         def check_lowering_error(name, shader, body, expected):
             body_line = shader.splitlines().index("        BODY") + 1
             source = _write_lf(root / f"{name}.bwsl", shader.replace("BODY", body))

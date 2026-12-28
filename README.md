@@ -250,7 +250,8 @@ On Windows, the repo now also includes `build.bat` and `make.bat`. `build.bat` b
 # Add module search paths
 ./build/bwslc shader.bwsl -modules ./modules -modules ./lib
 
-# Compile specific pass or stage
+# Select a pass or stage. Fragment-only builds lower the vertex interface
+# to preserve types and locations, and emit only the requested shader.
 ./build/bwslc shader.bwsl -pass MainPass -stage fragment
 
 # Compile a compute stage only
