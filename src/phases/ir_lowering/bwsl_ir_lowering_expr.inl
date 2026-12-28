@@ -715,26 +715,23 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
   case UnaryOpType::ADDRESS_OF:
     break; // Lowered by LowerAddressOf.
   case UnaryOpType::DEREFERENCE: {
-    // x^: Dereference pointer.
-    if (!IR::IsRegister(operand)) {
-      builder.EmitInstruction(OP_LOCAL_LOAD, dest, operand);
-      return dest;
-    }
-    u32 storageInfo = builder.program->registerStorageInfo[operand];
-    if ((storageInfo & IR::IRProgram::STORAGE_IS_PTR) == 0) {
+    // Constants have no register metadata, and the storage backing an
+    // array or a buffer isn't a dereferenceable source-language pointer.
+    if (!IsPointerArgument(unop.operand, operand)) {
       // Operand isn't a pointer. This is a common parser-ambiguity
       // symptom: `a ^ -1` parses as `(a^) - 1` where `a` is a scalar
       // int, and the silent codegen used to emit OpLoad on a non-
       // pointer (rejected by SPIR-V validation, confusing error).
       // Explicit compile error: user should parenthesize the intended
       // operator — `a ^ (-1)` for XOR, `(ptr^) - n` for deref.
-      ReportError("Error: dereference (`^` postfix) applied to a "
+      ReportErrorAt(ref, "Error: dereference (`^` postfix) applied to a "
                   "non-pointer value. If you meant binary XOR with a "
                   "negative / unary-prefixed operand (e.g. `a ^ -1`), "
                   "wrap the right side in parentheses: `a ^ (-1)`.\n");
       SetRegisterType(dest, CoreType::INT);
       return dest;
     }
+    u32 storageInfo = program.registerStorageInfo[operand];
     CoreType pointeeType = static_cast<CoreType>((storageInfo >> 8) & 0xFF);
     builder.EmitInstruction(OP_LOCAL_LOAD, dest, operand);
     SetRegisterType(dest, pointeeType);

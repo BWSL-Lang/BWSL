@@ -1936,11 +1936,26 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
     if (unaryOp.op == UnaryOpType::DEREFERENCE) {
       // Get the pointer value
       u16 ptrReg = LowerExpression(unaryOp.operand);
+      if (!IsPointerArgument(unaryOp.operand, ptrReg)) {
+        ReportErrorAt(target, "Error: cannot store through a non-pointer value\n");
+        return;
+      }
       if (InPointerLoop()) {
         // Checked when the loop ends, against every target it can hold.
         pointerEvents.Push(pool, {PointerEvent::STORE, false, ptrReg, 0, 0, target});
       } else if (auto problem = pointerProblems.find(ptrReg); problem != pointerProblems.end()) {
         ReportPointerStoreProblem(target, problem->second);
+        return;
+      }
+      if (IsPointerValue(valueReg)) {
+        ReportErrorAt(target, "Error: cannot store a pointer through another pointer\n");
+        return;
+      }
+      CoreType pointee = static_cast<CoreType>((program.registerStorageInfo[ptrReg] >> 8) & 0xFF);
+      if (!CheckStoreShape(target, valueReg, pointee, program.registerStructTypes[ptrReg])) return;
+      valueReg = ConvertRegisterToType(valueReg, pointee);
+      if (GetRegisterType(valueReg) != pointee) {
+        ReportErrorAt(target, "Error: stored value does not match the pointer's target type\n");
         return;
       }
       // Store through the pointer
