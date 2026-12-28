@@ -1102,7 +1102,7 @@ static void RecordVaryingRange(ConstantPropagationData* data, u32 inst, u32 bloc
     if (!ir->varyingBoundsOut || ir->opcodes[inst] != IR::OP_STORE_OUTPUT) return;
     u32 varying = ir->GetOperand(inst, 0) - OutputSlot::VARYING0;
     u16 value = ir->destinations[inst];
-    if (varying >= 16 || !IsRegisterOperand(data, value)) return;
+    if (varying >= OutputSlot::VARYING_COUNT || !IsRegisterOperand(data, value)) return;
     u32 count = GetComponentCount(GetRegisterType(ir, value));
     if (count == 0 || count > 4 || GetMatrixSize(GetRegisterType(ir, value)) != 0) return;
     ValueRange* stored = data->varyingRanges + varying * 4;
@@ -1124,7 +1124,7 @@ static void RecordVaryingRanges(ConstantPropagationData* data) {
 static void ExportVaryingRanges(ConstantPropagationData* data) {
     const IRProgram* ir = data->ir;
     if (!ir->varyingBoundsOut) return;
-    for (u32 v = 0; v < 16; v++) {
+    for (u32 v = 0; v < OutputSlot::VARYING_COUNT; v++) {
         DeclaredBounds& bounds = ir->varyingBoundsOut[v];
         bounds = {};
         u32 count = data->varyingCounts[v];

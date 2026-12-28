@@ -121,9 +121,8 @@ void AnalyzeIR(IRAnalysis *analysis, const IR::IRProgram *ir) {
         analysis->usedBuiltinInputMask |= IRAnalysis::LOCAL_INDEX;
       } else if (inputSlot == BuiltinInputSlot::FRAG_COORD) {
         analysis->usedBuiltinInputMask |= IRAnalysis::BUILTIN_FRAG_COORD;
-      } else if (inputSlot < 16) {
-        // Fragment varyings (slots 0-15)
-        analysis->usedInputMask |= (1 << inputSlot);
+      } else if (OutputSlot::IsVarying(inputSlot)) {
+        analysis->usedInputMask |= (1u << inputSlot);
         analysis->inputInterpolations[inputSlot] = ir->inputInterpolations[inputSlot];
         analysis->inputSamplings[inputSlot] = ir->inputSamplings[inputSlot];
         // Capture type from destination register

@@ -88,6 +88,22 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             check(f"stage_filter_{label}", result.returncode != 0 and
                   "Expected vertex, fragment or compute after -stage" in result.stdout, result.stdout)
 
+        # Locations 0 through 15 are legal. A later name must not alias
+        # location 0, even when the fragment only reads the first name.
+        names = [f"output.v{i} = {i}.0;" for i in range(18)]
+        names.insert(16, "output.v0 = 5.0;")
+        lines = ['pipeline Limit {', 'pass "P" {', 'vertex {', 'output.position = float4(1.0);',
+                 *names, '}', 'fragment { output.color = float4(input.v0); }', '}', '}']
+        source = _write_lf(root / "locations.bwsl", "\n".join(lines))
+        overflow_line = lines.index("output.v16 = 16.0;") + 1
+        for flag in ("-spv", "-wgsl", "-gles-direct"):
+            result = _run([compiler, source, flag, "-check", "-errors-json"], root)
+            diagnostics = json.loads(result.stdout)["diagnostics"]
+            check(f"varying_limit{flag}", result.returncode != 0 and len(diagnostics) == 1 and
+                  diagnostics[0]["severity"] == "error" and diagnostics[0]["code"] == "BWSL1301" and
+                  diagnostics[0]["stage"] == "vertex" and diagnostics[0]["line"] == overflow_line,
+                  result.stdout)
+
         def check_lowering_error(name, shader, body, expected):
             body_line = shader.splitlines().index("        BODY") + 1
             source = _write_lf(root / f"{name}.bwsl", shader.replace("BODY", body))

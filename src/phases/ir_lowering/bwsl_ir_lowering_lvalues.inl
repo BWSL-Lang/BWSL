@@ -1411,8 +1411,9 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
             nameBuf[len] = '\0';
             nameStr = nameBuf;
           }
-          u16 slot = (u16)ResolveOutputSlotForStore(
+          u32 slot = ResolveOutputSlotForStore(
               outputNameHash, outputType, nameStr, interpolation, sampling, target);
+          if (slot == INVALID_INDEX) return;
 
           u16 outputReg = AllocateRegister();
           SetRegisterType(outputReg, outputType);
@@ -1556,8 +1557,9 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
           nameBuf[len] = '\0';
           nameStr = nameBuf;
         }
-        u16 slot = (u16)ResolveOutputSlotForStore(nameHash, valueType, nameStr,
+        u32 slot = ResolveOutputSlotForStore(nameHash, valueType, nameStr,
                                              interpolation, sampling, target);
+        if (slot == INVALID_INDEX) return;
 
         // Emit OP_STORE_OUTPUT with slot in operand
         builder.EmitInstruction(OP_STORE_OUTPUT, valueReg, slot);
@@ -3376,6 +3378,14 @@ inline u32 IRLowering::ResolveOutputSlotForStore(
     u32 varyingIndex = currentPassVaryings->AddOrGetSlot(
         nameHash, valueType, nameStr, interpolation, sampling, &conflict, &typeConflict,
         &existingType);
+    if (varyingIndex == INVALID_INDEX) {
+      if (!currentPassVaryings->varyingLimitDiagnosed) {
+        ReportErrorAt(diagnosticNode, "Error: Maximum 16 user varyings exceeded\n",
+                      DiagnosticMessageId::MaxUserVaryingsExceeded);
+        currentPassVaryings->varyingLimitDiagnosed = true;
+      }
+      return INVALID_INDEX;
+    }
     if (currentPassVaryings->count > varyingCount) {
       CheckVaryingGLName(varyingIndex, diagnosticNode);
     }

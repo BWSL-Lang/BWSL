@@ -125,7 +125,7 @@ bool Grow(u32& target, u32 bits) {
 }
 
 bool IsFlatInput(const DivergenceState& state, u32 slot, u16 destination) {
-    if (slot < OutputSlot::VARYING0 || slot >= OutputSlot::VARYING0 + 16) {
+    if (!OutputSlot::IsVarying(slot)) {
         return false;
     }
     if (state.ir->inputInterpolations[slot] == static_cast<u8>(InterpolationMode::Flat)) {

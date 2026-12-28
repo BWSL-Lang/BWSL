@@ -311,7 +311,7 @@ struct SPIRVBuilder {
     // slot. Both stages of a pass must receive the same names, so the driver
     // fills them from the shared PassVaryingContext. Unset slots fall back
     // to "varying<N>".
-    const char* varyingNames[16] = {};
+    const char* varyingNames[OutputSlot::VARYING_COUNT] = {};
     // Source names of vertex attributes, indexed by attribute location.
     // Bit i of attributeNameMask says whether attributeNames[i] is set.
     ArenaString attributeNames[16] = {};
@@ -553,7 +553,7 @@ struct SPIRVBuilder {
     // GL hosts without layout(binding) look blocks and samplers up by name,
     // and ES 3.00 links varyings by name.
     void SetVaryingName(u32 slot, const char* name) {
-        if (slot < 16) varyingNames[slot] = name;
+        if (slot < OutputSlot::VARYING_COUNT) varyingNames[slot] = name;
     }
     void SetAttributeName(u32 attributeIndex, ArenaString name) {
         if (attributeIndex >= 16) return;
@@ -563,7 +563,7 @@ struct SPIRVBuilder {
     bool FindResourceName(ResourceBinding::Type type, u32 bindingIndex,
                           ArenaString* name) const;
     void EmitGLName(u32 id, GLNameKind kind, ArenaString source);
-    void EmitVaryingName(u32 varId, u32 varyingSlot, u32 fallbackIndex);
+    void EmitVaryingName(u32 varId, u32 location);
 
     // Layout options
     void SetUseStd430Padding(bool use) { useStd430Padding = use; }

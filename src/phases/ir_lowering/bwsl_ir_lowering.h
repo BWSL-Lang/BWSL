@@ -93,18 +93,15 @@ struct VaryingInfo {
 };
 
 struct PassVaryingContext {
-  VaryingInfo varyings[16]; // Max 16 user varyings
+  VaryingInfo varyings[OutputSlot::VARYING_COUNT];
   u32 count = 0;
   // What each varying holds, as the vertex stage's optimizer found it
   // (count 0 for nothing known), for the fragment stage's.
-  DeclaredBounds bounds[16] = {};
-  DiagnosticStream *diagnosticStream = nullptr;
-  std::string diagnosticPassName;
-  const char *diagnosticStageName = "vertex";
+  DeclaredBounds bounds[OutputSlot::VARYING_COUNT] = {};
   bool varyingLimitDiagnosed = false;
   // Set by the driver once the vertex stage lowered cleanly, so the varying
   // table is complete and a fragment read of a missing name is a user error.
-  // Stays false when the vertex stage was skipped (-stage fragment) or failed.
+  // Stays false when there is no vertex stage or its lowering failed.
   bool vertexStageLowered = false;
   // Pipeline-level GL names a new varying's v_<name> must not repeat.
   const std::vector<GLReservedName> *reservedGLNames = nullptr;
@@ -150,20 +147,7 @@ struct PassVaryingContext {
       }
     }
     // Add new varying
-    if (count >= 16) {
-      if (diagnosticStream && !varyingLimitDiagnosed) {
-        diagnosticStream->AddMessage(DiagnosticSeverity::Warning,
-                                     DiagnosticPhase::Lowering,
-                                     DiagnosticMessageId::MaxUserVaryingsExceeded,
-                                     {},
-                                     DiagnosticSpan{},
-                                     "",
-                                     diagnosticPassName,
-                                     diagnosticStageName ? diagnosticStageName : "vertex");
-        varyingLimitDiagnosed = true;
-      }
-      return 0;
-    }
+    if (count >= OutputSlot::VARYING_COUNT) return INVALID_INDEX;
     u32 slot = count;
     varyings[count].nameHash = nameHash;
     varyings[count].slot = slot;
@@ -548,7 +532,8 @@ struct IRLowering {
   const char *sourceBase = nullptr;
 
   void ReportError(const char *message);
-  void ReportErrorAt(NodeRef node, const char *message);
+  void ReportErrorAt(NodeRef node, const char *message,
+                     DiagnosticMessageId messageId = DiagnosticMessageId::LoweringError);
   // A warning at the source of `node`, in `file` (the compiled file when
   // null); compilation goes on.
   void ReportWarningAt(NodeRef node, const std::string &message, DiagnosticMessageId messageId,

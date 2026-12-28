@@ -44,7 +44,8 @@ inline std::string IRLowering::DiagnosticPassName() const {
     return {};
 }
 
-inline void IRLowering::ReportErrorAt(NodeRef node, const char *message) {
+inline void IRLowering::ReportErrorAt(NodeRef node, const char *message,
+                                      DiagnosticMessageId messageId) {
     if (message) {
         const DiagnosticSpan span = SourceSpan(node);
         std::string locatedMessage = message;
@@ -56,7 +57,7 @@ inline void IRLowering::ReportErrorAt(NodeRef node, const char *message) {
         if (diagnosticStream) {
             diagnosticStream->AddRaw(DiagnosticSeverity::Error, DiagnosticPhase::Lowering, message,
                                      span, "", DiagnosticPassName(), DiagnosticStageName(),
-                                     DiagnosticMessageId::LoweringError);
+                                     messageId);
         }
         if (!suppressErrorOutput) {
             fprintf(stderr, "%s", locatedMessage.c_str());
