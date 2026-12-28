@@ -889,6 +889,7 @@ struct IRLowering {
   u16 LowerBinaryOp(NodeRef ref);
 
   u16 LowerArrayAccess(NodeRef ref);
+  u16 EmitIndexedLoad(u16 baseReg, u16 indexReg, NodeRef indexExpr);
 
   u16 LowerStoragePointerForAtomic(NodeRef ref);
 

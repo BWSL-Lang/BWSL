@@ -2071,6 +2071,12 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
   // Register 0 may itself be an array. A neutral scalar prevents a bad
   // coordinate from producing a second whole-array diagnostic at the use.
   if (!LowerSubscript(access, baseReg, indexReg)) return EmitConstantInt(0);
+  return EmitIndexedLoad(baseReg, indexReg, access.index);
+}
+
+// Explicit subscripts and collection loops must load exactly the same
+// element type, including nominal struct and enum information.
+inline u16 IRLowering::EmitIndexedLoad(u16 baseReg, u16 indexReg, NodeRef indexExpr) {
   u16 dest = AllocateRegister();
 
   auto structArrayIt = structArrayValueRegs.find(baseReg);
@@ -2172,7 +2178,7 @@ inline u16 IRLowering::LowerArrayAccess(NodeRef ref) {
       }
 
       if (!isLocalArray) {
-        CheckConstComponentIndex(indexReg, access.index, baseType);
+        CheckConstComponentIndex(indexReg, indexExpr, baseType);
         // Matrix subscript returns a column vector
         if (baseType == CoreType::MAT2)
           elemType = CoreType::FLOAT2;
