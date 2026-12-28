@@ -1111,6 +1111,31 @@ value :: () -> float {
         self.assertEqual(types, {'pos': 'float4', 'unit': 'float2', 'd': 'float',
                                  's': 'float3', 'm': 'float2', 'f': 'float'})
 
+    def test_control_exits_have_distinct_source_ranges(self):
+        data = self.parse("""
+            pipeline ExitLocations {
+                pass "P" {
+                    fragment {
+                        loop (2) {
+                            skip if (true);
+                            break if (false);
+                            skip;
+                            break;
+                        }
+                        discard;
+                    }
+                }
+            }
+        """)
+        for kind, lines in [('SKIP_STATEMENT', [5, 7]), ('BREAK_STATEMENT', [6, 8]),
+                            ('DISCARD_STATEMENT', [10])]:
+            # The conditional body is also exposed through its named branch.
+            exits = {node['id']: node for node in self.nodes(data, kind)}
+            self.assertEqual(sorted(node['line'] for node in exits.values()), lines)
+            for node in exits.values():
+                self.assertEqual(node['endLine'], node['line'])
+                self.assertGreater(node['endColumn'], node['column'])
+
     def test_switch_constant_expressions_keep_their_source_operands(self):
         data = self.parse("""
             pipeline SwitchSources {

@@ -1,0 +1,9 @@
+pipeline InvalidExit {
+    leave :: () -> void { break; }
+
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            loop (2) { leave(); }
+        }
+    }
+}
