@@ -1,0 +1,10 @@
+pipeline InvalidGrid {
+    readRow :: (int[2][3] g, uint i) -> int { return g[i][3]; }
+    pass "P" {
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int[2][3] grid;
+            int n = readRow(grid, i);
+        }
+    }
+}

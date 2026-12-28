@@ -43,7 +43,7 @@ inline void IRLowering::RecordParameterArrayDimensions(
   }
   u32 storage = program.registerStorageInfo[paramReg];
   if (storage & IRProgram::STORAGE_IS_LOCAL_ARRAY) {
-    localArrayDimensions[storage >> IRProgram::STORAGE_BINDING_SHIFT] =
+    localArrayDimensions[paramReg] =
         fn.parameterArraySizes[paramIndex];
   }
 }
@@ -65,7 +65,7 @@ inline bool IRLowering::GetArrayValue(u16 reg, StructArrayValueInfo *out) const 
 }
 
 inline const ArenaArray<u32> *IRLowering::ArrayDimensions(u16 reg) const {
-  const auto it = localArrayDimensions.find(IR::LocalArrayIndex(&program, reg));
+  const auto it = localArrayDimensions.find(reg);
   return it == localArrayDimensions.end() ? nullptr : &it->second;
 }
 

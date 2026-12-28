@@ -1,0 +1,33 @@
+pipeline GridComponents {
+    resources { output: buffer<int> }
+
+    inspect :: (int2[2][3] grid, uint i) -> int {
+        return grid[1][2][i] + int(grid[1].length);
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int2[2][3] grid;
+            for (row in 0..2) {
+                for (col in 0..3) {
+                    int n = 10 * row + col;
+                    grid[row][col] = int2(n, n + 100);
+                }
+            }
+
+            mat2[2][3] matrices;
+            matrices[1][2] = mat2(float2(2.0, 3.0), float2(5.0, 7.0));
+
+            uint base = i * 6u;
+            resources.output[base] = inspect(grid, i);
+            resources.output[base + 1u] = grid[i][1][i];
+            grid[0][1][i] = 77;
+            resources.output[base + 2u] = grid[0][1].x;
+            resources.output[base + 3u] = grid[0][1].y;
+            resources.output[base + 4u] = int(matrices[1][2][i][0]);
+            resources.output[base + 5u] = int(matrices[1][2][1][i]);
+        }
+    }
+}
