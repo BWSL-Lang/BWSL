@@ -178,14 +178,14 @@ struct FunctionCallData {
     NodeRef moduleObject;       // Reference to module identifier for module-qualified calls
 };
 
-// 28 bytes
 struct AttributeDeclData {
     ArenaString name;
     ArenaString dataType;
     ArenaString compression;
     u8 attributeIndex;
     bool isInstance;
-    u8 _pad[2];
+    CoreType coreType = CoreType::INVALID;
+    u8 _pad;
     const DeclaredBounds* bounds = nullptr;  // From @bounds(...); arena-owned
 };
 

@@ -697,18 +697,25 @@ void Parser::ParseUsingModuleList(NodeRef owner, bool ownerIsPipeline) {
 
 void Parser::ParseAttributes(NodeRef owner, bool ownerIsPipeline) {
     Consume(TokenType::LEFT_BRACE, "Expected '{' after 'attributes'");
-    u8 attrIndex = 0;  // Assign indices by declaration order
+    // Locations belong to the owner, not to an individual attributes block.
+    auto& declarations = ownerIsPipeline ? ast->GetPipeline(owner).attributes
+                                         : ast->GetModule(owner).attributes;
 
     while (!Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
         ProgressGuard _pg_(this);
+        TokenRef start = current;
         NodeRef attr = ParseAttributeDecl();
         if (attr.IsValid()) {
-            ast->GetAttributeDecl(attr).attributeIndex = attrIndex++;
-            if (ownerIsPipeline) {
-                ast->GetPipeline(owner).attributes.Push(arena, attr);
-            } else {
-                ast->GetModule(owner).attributes.Push(arena, attr);
+            if (ownerIsPipeline && declarations.count >= 16) {
+                ErrorAt(start, "Vertex attribute declaration exceeds the supported limit of 16 attributes");
+                continue;
             }
+            if (declarations.count >= 0xFF) {
+                ErrorAt(start, "Too many module attributes");
+                continue;
+            }
+            ast->GetAttributeDecl(attr).attributeIndex = static_cast<u8>(declarations.count);
+            declarations.Push(arena, attr);
         } else {
             if (panicMode) {
                 Synchronize();
@@ -920,17 +927,32 @@ NodeRef Parser::ParseAttributeDecl() {
         return NodeRef::Null();
     }
 
-    if (!MatchMask(TokenMasks::ALL)) {
-        Error("Expected type after ':'");
-        if (stream->GetType(current) != TokenType::RIGHT_BRACE && stream->GetType(current) != TokenType::EOF_TOKEN) {
-            Advance();
-        }
+    if (Check(TokenType::RIGHT_BRACE) || Check(TokenType::EOF_TOKEN)) {
+        ErrorAt(current, "Expected type after ':'");
         return NodeRef::Null();
     }
-
+    Advance();
     SourceLocation loc = getLocation(stream->GetOffset(previous));
+    std::string typeName(stream->GetValue(previous));
     TypeInfo attributeType = GetTypeInfoFromToken(PreviousTokenType());
-    NodeRef attr = ASTFactory::MakeAttributeDecl(ast, name, std::string(stream->GetValue(previous)), loc.line, loc.column);
+    if (PreviousTokenType() == TokenType::IDENTIFIER) {
+        const auto written = ArenaString::MakeHashOnly(typeName);
+        const auto canonical = SymbolTable::ResolveTypeAliasTarget(&symbolTable, written);
+        if (canonical.nameHash != written.nameHash) {
+            typeName = canonical.ToString();
+            for (const auto& entry : TypeHashes::HASH_TABLE) {
+                if (entry.hash == canonical.nameHash) {
+                    attributeType = entry.info;
+                    break;
+                }
+            }
+        }
+    }
+    if (!IsStageLocationType(attributeType.coreType)) {
+        Error("Vertex attributes must use float/int/uint scalar or vector types");
+    }
+    NodeRef attr = ASTFactory::MakeAttributeDecl(ast, name, typeName, loc.line, loc.column);
+    ast->GetAttributeDecl(attr).coreType = attributeType.coreType;
     AttachDocComment(attr, declToken);
     {
         SourceLocation nameLoc = getLocation(stream->GetOffset(nameToken));

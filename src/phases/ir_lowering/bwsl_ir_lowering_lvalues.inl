@@ -2679,30 +2679,8 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
   const IdentifierData &obj = ast->GetIdentifier(access.object);
 
   switch (obj.identifierKind) {
-  case SpecialIdentifier::ATTRIBUTES: {
-    u16 dest = AllocateRegister();
-    u32 attrIndex = GetAttributeIndex(access.member.nameHash);
-    if (attrIndex >= 16) {
-        ReportErrorAt(ref, "Error: vertex attribute index exceeds the supported limit of 16 attributes\n");
-        return 0;
-    }
-    builder.EmitInstruction(OP_LOAD_ATTR, dest, (u16)attrIndex);
-
-    // Check if attribute is compressed - if so, return raw uint type
-    CompressionFormat compression = GetAttributeCompression(attrIndex);
-    CoreType attrType = CoreType::FLOAT3; // Default for position/normal
-
-    if (compression != CompressionFormat::NONE) {
-      // Compressed attributes load raw uint data
-      attrType = GetRawTypeForCompression(compression);
-    } else {
-      // Look up semantic type from AST pipeline attributes
-      attrType = GetInputTypeFromAttribute(access.member.nameHash);
-      program.attributeBounds[attrIndex] = GetAttributeBounds(access.member.nameHash);
-    }
-    SetRegisterType(dest, attrType);
-    return dest;
-  }
+  case SpecialIdentifier::ATTRIBUTES:
+    return LowerAttribute(ref, access.member.nameHash);
 
   case SpecialIdentifier::OUTPUT: {
     if (currentStage == ShaderStage::Compute) {
@@ -3044,7 +3022,8 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
       u32 varyingIndex = inputSlot - OutputSlot::VARYING0;
       inputType = currentPassVaryings->GetType(varyingIndex);
     } else {
-      inputType = GetInputTypeFromAttribute(memberHash);
+      const auto *attribute = FindAttribute(memberHash);
+      inputType = attribute ? attribute->coreType : CoreType::FLOAT3;
     }
     SetRegisterType(dest, inputType);
     return dest;
@@ -3336,38 +3315,39 @@ inline CoreType IRLowering::PartialOutputType(u32 nameHash) {
   return CoreType::FLOAT4;
 }
 
-// The @bounds of an attribute of the current pipeline, or null.
-inline const DeclaredBounds *IRLowering::GetAttributeBounds(u32 nameHash) {
-  if (currentPipeline.IsNull())
-    return nullptr;
-  const PipelineData &pipeline = ast->GetPipeline(currentPipeline);
-  for (u32 i = 0; i < pipeline.attributes.count; i++) {
-    NodeRef attrRef = pipeline.attributes[i];
-    if (attrRef.Type() == ASTNodeType::ATTRIBUTE_DECL &&
-        ast->GetAttributeDecl(attrRef).name.nameHash == nameHash) {
-      return ast->GetAttributeDecl(attrRef).bounds;
-    }
+inline const AttributeDeclData *IRLowering::FindAttribute(u32 nameHash) const {
+  if (currentPipeline.IsNull()) return nullptr;
+  const auto &attributes = ast->GetPipeline(currentPipeline).attributes;
+  for (u32 i = 0; i < attributes.count; ++i) {
+    const auto &attribute = ast->GetAttributeDecl(attributes[i]);
+    if (attribute.name.nameHash == nameHash) return &attribute;
   }
   return nullptr;
 }
 
-inline u32 IRLowering::GetAttributeIndex(u32 nameHash) {
-  // Look up attribute by name in current pipeline's attribute list
-  // Returns the declaration-order index (position is always 0)
-  if (currentPipeline.IsNull())
-    return 0;
-
-  const PipelineData &pipeline = ast->GetPipeline(currentPipeline);
-  for (u32 i = 0; i < pipeline.attributes.count; i++) {
-    NodeRef attrRef = pipeline.attributes[i];
-    if (attrRef.Type() == ASTNodeType::ATTRIBUTE_DECL) {
-      const AttributeDeclData &attr = ast->GetAttributeDecl(attrRef);
-      if (attr.name.nameHash == nameHash) {
-        return attr.attributeIndex;
-      }
-    }
+// Qualified and bare reads share the same declaration. Compression changes
+// the input to packed words, for which semantic bounds no longer apply.
+inline u16 IRLowering::LowerAttribute(NodeRef ref, u32 nameHash) {
+  const auto *attribute = FindAttribute(nameHash);
+  if (!attribute) {
+    ReportErrorAt(ref, "Error: unknown vertex attribute\n");
+    return InvalidValue();
   }
-  return 0; // Fallback to position
+  const u16 location = attribute->attributeIndex;
+  if (location >= 16) {
+    ReportErrorAt(ref, "Error: vertex attribute index exceeds the supported limit of 16 attributes\n");
+    return InvalidValue();
+  }
+  const auto compression = ParseCompressionFormat(attribute->compression.nameHash);
+  CoreType type = attribute->coreType;
+  if (compression == CompressionFormat::NONE)
+    program.attributeBounds[location] = attribute->bounds;
+  else
+    type = GetRawTypeForCompression(compression);
+  u16 reg = AllocateRegister();
+  builder.EmitInstruction(OP_LOAD_ATTR, reg, location);
+  SetRegisterType(reg, type);
+  return reg;
 }
 
 inline u32 IRLowering::GetInputSlotIndex(u32 nameHash) {
@@ -3410,80 +3390,5 @@ inline u32 IRLowering::GetInputSlotIndex(u32 nameHash) {
     return OutputSlot::VARYING0 + 4;
   return OutputSlot::VARYING0;
 }
-
-inline CoreType IRLowering::GetInputTypeFromAttribute(u32 nameHash) {
-  if (currentPipeline.IsNull())
-    return CoreType::FLOAT3;
-
-  // Type name hashes for common types
-  static const u32 FLOAT_HASH = Utils::HashStr("float");
-  static const u32 FLOAT2_HASH = Utils::HashStr("float2");
-  static const u32 FLOAT3_HASH = Utils::HashStr("float3");
-  static const u32 FLOAT4_HASH = Utils::HashStr("float4");
-  static const u32 INT_HASH = Utils::HashStr("int");
-  static const u32 INT2_HASH = Utils::HashStr("int2");
-  static const u32 INT3_HASH = Utils::HashStr("int3");
-  static const u32 INT4_HASH = Utils::HashStr("int4");
-  static const u32 UINT_HASH = Utils::HashStr("uint");
-  static const u32 UINT2_HASH = Utils::HashStr("uint2");
-  static const u32 UINT3_HASH = Utils::HashStr("uint3");
-  static const u32 UINT4_HASH = Utils::HashStr("uint4");
-
-  const PipelineData &pipeline = ast->GetPipeline(currentPipeline);
-  for (u32 i = 0; i < pipeline.attributes.count; i++) {
-    NodeRef attrRef = pipeline.attributes[i];
-    if (attrRef.Type() == ASTNodeType::ATTRIBUTE_DECL) {
-      const AttributeDeclData &attrDecl = ast->GetAttributeDecl(attrRef);
-      if (attrDecl.name.nameHash == nameHash) {
-        // Found the attribute, parse its type
-        u32 typeHash = attrDecl.dataType.nameHash;
-        if (typeHash == FLOAT_HASH)
-          return CoreType::FLOAT;
-        if (typeHash == FLOAT2_HASH)
-          return CoreType::FLOAT2;
-        if (typeHash == FLOAT3_HASH)
-          return CoreType::FLOAT3;
-        if (typeHash == FLOAT4_HASH)
-          return CoreType::FLOAT4;
-        if (typeHash == INT_HASH)
-          return CoreType::INT;
-        if (typeHash == INT2_HASH)
-          return CoreType::INT2;
-        if (typeHash == INT3_HASH)
-          return CoreType::INT3;
-        if (typeHash == INT4_HASH)
-          return CoreType::INT4;
-        if (typeHash == UINT_HASH)
-          return CoreType::UINT;
-        if (typeHash == UINT2_HASH)
-          return CoreType::UINT2;
-        if (typeHash == UINT3_HASH)
-          return CoreType::UINT3;
-        if (typeHash == UINT4_HASH)
-          return CoreType::UINT4;
-      }
-    }
-  }
-  return CoreType::FLOAT3; // Default fallback
-}
-
-inline CompressionFormat IRLowering::GetAttributeCompression(u32 attrIndex) {
-  if (currentPipeline.IsNull())
-    return CompressionFormat::NONE;
-
-  const PipelineData &pipeline = ast->GetPipeline(currentPipeline);
-  for (u32 i = 0; i < pipeline.attributes.count; i++) {
-    NodeRef attrRef = pipeline.attributes[i];
-    if (attrRef.Type() == ASTNodeType::ATTRIBUTE_DECL) {
-      const AttributeDeclData &attrDecl = ast->GetAttributeDecl(attrRef);
-      if (attrDecl.attributeIndex == attrIndex) {
-        // Parse compression format from the ArenaString hash
-        return ParseCompressionFormat(attrDecl.compression.nameHash);
-      }
-    }
-  }
-  return CompressionFormat::NONE;
-}
-
 
 } // namespace BWSL::IR

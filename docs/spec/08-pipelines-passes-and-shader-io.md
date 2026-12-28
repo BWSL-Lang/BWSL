@@ -109,7 +109,11 @@ attributes {
 }
 ```
 
-Current rule: the first declared attribute must be `position`.
+The first declared attribute must be `position`. Attributes use `float`,
+`int`, `uint`, or a two-, three-, or four-component vector of one of
+these types. A type alias resolves to its underlying numeric type.
+Pipeline attributes occupy locations 0 through 15 in declaration order.
+Additional `attributes` blocks continue numbering from the previous block.
 
 Current documented decorators:
 

@@ -112,7 +112,11 @@ static void CheckSparseVertexInputs(const std::filesystem::path& dir) {
 static void CompileVertexDraws(const std::filesystem::path& dir) {
     using namespace BWSL;
     std::ofstream(dir / "Packed.bwsl") << R"(pipeline Packed {
-        attributes { position: float3 unused: float2 delta: int2 flags: uint4 weight: float }
+        using Words = uint4
+        using Flags = Words
+        attributes { position: float3 unused: float2 }
+        attributes { delta: int2 flags: Flags }
+        attributes { weight: float }
         pass "Main" {
             use attributes { weight, flags, position, delta }
             vertex {
