@@ -1139,7 +1139,7 @@ inline void IRLowering::CaptureTargetIndices(NodeRef target) {
     if (IR::IsRegister(reg) && program.registerNameHashes[reg] != 0)
       reg = CopyArgumentValue(reg);
     // Also cache branch-based expressions such as a ternary with i++.
-    nodeRegisters[it->packed] = reg;
+    nodeRegisters.Set(it->packed, reg);
   }
 }
 
@@ -1150,7 +1150,7 @@ inline void IRLowering::LowerAssignment(NodeRef ref) {
     // give the desugared binary operand a different node from the target.
     CaptureTargetIndices(assign.target);
     u16 oldValue = LowerExpression(assign.target);
-    nodeRegisters[ast->GetBinaryOp(assign.value).left.packed] = oldValue;
+    nodeRegisters.Set(ast->GetBinaryOp(assign.value).left.packed, oldValue);
   }
   u16 valueReg = LowerExpression(assign.value);
   StoreLValue(assign.target, valueReg, assign.interpolation, assign.sampling);

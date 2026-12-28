@@ -1,0 +1,6 @@
+{
+    "bwslc_args": ["--optimizations", "loop-unrolling"],
+    "output_type": "uint",
+    "output_size": 40,
+    "expected_values": [3, 2, 12, 28, 62, 3, 2, 30, 28, 62]
+}

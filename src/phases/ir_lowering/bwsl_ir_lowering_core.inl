@@ -277,7 +277,7 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   program.undefRegCapacity = undefCapacity;
 
   // Clear maps
-  nodeRegisters.clear();
+  nodeRegisters.entries.clear();
   stageConstants.clear();
   localBindings.clear();
   bindingChanges.clear();

@@ -251,7 +251,73 @@ struct IRLowering {
 
   // An expression's register is only valid for this particular invocation
   // of its AST. A callee gets a fresh cache, then puts the caller's back.
-  std::unordered_map<u32, u16> nodeRegisters;
+  struct ExpressionCache {
+    struct Change {
+      u32 node;
+      u16 previous;
+      bool inserted;
+    };
+    std::unordered_map<u32, u16> entries;
+    std::vector<Change> changes;
+    u32 depth = 0;
+
+    ExpressionCache() = default;
+    ExpressionCache(ExpressionCache&&) = default;
+    ExpressionCache& operator=(ExpressionCache&&) = default;
+
+    u16 Get(u32 node) const {
+      auto it = entries.find(node);
+      return it == entries.end() ? 0xFFFF : it->second;
+    }
+
+    void Set(u32 node, u16 reg) {
+      auto [it, inserted] = entries.try_emplace(node, reg);
+      if (!inserted && it->second == reg) return;
+      if (depth) changes.push_back({node, it->second, inserted});
+      it->second = reg;
+    }
+  } nodeRegisters;
+
+  // A call can occur inside an active branch. Preserve the caller's
+  // pending changes as well as its entries, even on a diagnostic exit.
+  struct CallExpressionScope {
+    ExpressionCache& cache;
+    ExpressionCache caller;
+    explicit CallExpressionScope(ExpressionCache& cache)
+        : cache(cache), caller(std::exchange(cache, {})) {}
+    ~CallExpressionScope() { cache = std::move(caller); }
+  };
+
+  // A branch or unrolled iteration can use every dominating expression.
+  // Undo just its own writes, including overrides of cached lvalue indices.
+  struct ExpressionScope {
+    ExpressionCache& cache;
+    size_t start;
+    bool active;
+
+    ExpressionScope(ExpressionCache& cache, bool active = true)
+        : cache(cache), start(cache.changes.size()), active(active) {
+      if (active) ++cache.depth;
+    }
+    ExpressionScope(const ExpressionScope&) = delete;
+    ExpressionScope& operator=(const ExpressionScope&) = delete;
+
+    void Restore() const {
+      while (cache.changes.size() > start) {
+        const auto& change = cache.changes.back();
+        if (change.inserted) cache.entries.erase(change.node);
+        else cache.entries[change.node] = change.previous;
+        cache.changes.pop_back();
+      }
+    }
+
+    ~ExpressionScope() {
+      if (active) {
+        Restore();
+        --cache.depth;
+      }
+    }
+  };
 
   // Every property of a name belongs to the same lexical binding. A
   // scalar shadowing a struct must hide its field layout just as it hides
@@ -564,7 +630,6 @@ struct IRLowering {
   static constexpr u32 MAX_UNROLL_ITERATIONS = 32;
   static constexpr u32 MAX_UNROLLED_INSTRUCTIONS = 1024;  // Body instructions times iterations
   struct UnrollCheckpoint {
-    bool active;
     u32 instruction;  // Where the loop's lowering starts
     u32 undefRegCount;
     u32 switchCount;
@@ -574,7 +639,7 @@ struct IRLowering {
     u32 inlineReturnFlagReads;
     // Lowered expressions are reused by AST node, so every copy of the
     // body starts from what was lowered before the loop.
-    std::unordered_map<u32, u16> nodeRegisters;
+    ExpressionScope expressions;
   };
   // Instruction indices of a lowered loop: its condition runs in
   // [header, branch), the body in [bodyStart, continueTarget) and the
@@ -587,7 +652,7 @@ struct IRLowering {
     u32 backEdge;
     u16 iterator;  // A range loop's iterator register
   };
-  UnrollCheckpoint BeginUnrollCandidate() const;
+  UnrollCheckpoint BeginUnrollCandidate();
   // Whether the loop can be unrolled, and then its trip count, which may be
   // 0. iteratorValues, when given, gets the iterator's value in each
   // iteration.

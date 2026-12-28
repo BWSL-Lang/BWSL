@@ -455,7 +455,7 @@ inline bool IRLowering::ReportStructMethodPointerMismatch(
 inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
                                              const EnumData &enumData) {
   const PatternMatchData &match = ast->GetPatternMatch(pattern);
-  auto savedNodes = std::exchange(nodeRegisters, {});
+  CallExpressionScope expressions(nodeRegisters);
   bool sumType = (enumData.flags & EnumData::IS_SUM_TYPE) != 0;
   u16 tag = receiver;
   if (sumType) {
@@ -469,7 +469,7 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
   for (u32 a = 0; a < match.arms.count; ++a) {
     const PatternMatchData &arm = ast->GetPatternMatch(match.arms[a]);
     BindingScope armScope(*this);
-    nodeRegisters.clear();
+    nodeRegisters.entries.clear();
     u32 variantIndex = 0xFFFFFFFF;
     for (u32 v = 0; !arm.isDefault && v < enumData.variants.count; ++v) {
       if (enumData.variants[v].name.nameHash == arm.variantHash) { variantIndex = v; break; }
@@ -539,7 +539,6 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
     program.SetBranchTargets(branch, bodyStart, merge);
     program.structureInfo[branch] = IRProgram::PackStructure(IRProgram::STRUCT_IF_HEADER, merge);
   }
-  nodeRegisters = std::move(savedNodes);
 }
 
 // Select the receiver before evaluating the arguments. A struct place
@@ -1946,7 +1945,7 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
 
   inlineDepth++;
   BindingScope parameters(*this);
-  auto savedNodeRegisters = std::exchange(nodeRegisters, {});
+  CallExpressionScope expressions(nodeRegisters);
   u32 savedStructMethodTypeHash = currentStructMethodTypeHash;
   u16 savedStructMethodSelfReg = currentStructMethodSelfReg;
   bool savedStructMethodIsConst = currentStructMethodIsConst;
@@ -2048,7 +2047,6 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
   inlineReturnCounter = savedReturnCounter;
   inlineReturnFlagReads = savedReturnFlagReads;
   inlineModuleIndex = savedModuleIndex;
-  nodeRegisters = std::move(savedNodeRegisters);
   currentStructMethodTypeHash = savedStructMethodTypeHash;
   currentStructMethodSelfReg = savedStructMethodSelfReg;
   currentStructMethodIsConst = savedStructMethodIsConst;
@@ -2411,7 +2409,7 @@ inline u16 IRLowering::InlineResolvedFunction(
 
   inlineDepth++;
   BindingScope parameters(*this);
-  auto savedNodeRegisters = std::exchange(nodeRegisters, {});
+  CallExpressionScope expressions(nodeRegisters);
   u32 savedStructMethodTypeHash = currentStructMethodTypeHash;
   u16 savedStructMethodSelfReg = currentStructMethodSelfReg;
   bool savedStructMethodIsConst = currentStructMethodIsConst;
@@ -2550,7 +2548,6 @@ inline u16 IRLowering::InlineResolvedFunction(
   inlineReturnCounter = savedReturnCounter;
   inlineReturnFlagReads = savedReturnFlagReads;
   inlineModuleIndex = savedModuleIndex;
-  nodeRegisters = std::move(savedNodeRegisters);
   currentStructMethodTypeHash = savedStructMethodTypeHash;
   currentStructMethodSelfReg = savedStructMethodSelfReg;
   currentStructMethodIsConst = savedStructMethodIsConst;
@@ -2832,7 +2829,7 @@ inline bool IRLowering::TryLowerDynamicTextureArrayCall(NodeRef ref, u16 *result
     return false;
   NodeRef element = call.arguments[0];
   if (element.IsNull() || element.Type() != ASTNodeType::ARRAY_ACCESS ||
-      nodeRegisters.count(element.packed))  // already inside an element's branch
+      nodeRegisters.Get(element.packed) != 0xFFFF)  // already inside an element's branch
     return false;
   const ArrayAccessData &access = ast->GetArrayAccess(element);
   const ResourceData *textures = FindTextureArrayResource(access.array);
@@ -2854,11 +2851,10 @@ inline bool IRLowering::TryLowerDynamicTextureArrayCall(NodeRef ref, u16 *result
   for (u32 i = 1; i < call.arguments.count; i++)
     LowerExpression(call.arguments[i]);
 
-  auto dominatingNodes = nodeRegisters;
   u16 selected = AllocateRegister();
   auto lowerElement = [&](u32 elementIndex) {
-    nodeRegisters = dominatingNodes;
-    nodeRegisters[element.packed] = IR::MakeResourceHandle(textures->bindingIndex + elementIndex);
+    ExpressionScope expressions(nodeRegisters);
+    nodeRegisters.Set(element.packed, IR::MakeResourceHandle(textures->bindingIndex + elementIndex));
     u16 value = LowerFunctionCall(ref);
     SetRegisterType(selected, GetRegisterType(value));
     builder.EmitInstruction(OP_STORE_REG, selected, value);
@@ -2888,7 +2884,6 @@ inline bool IRLowering::TryLowerDynamicTextureArrayCall(NodeRef ref, u16 *result
     program.metadata[jump] = merge;
   };
   lowerFrom(lowerFrom, 0);
-  nodeRegisters = std::move(dominatingNodes);
   *result = selected;
   return true;
 }
