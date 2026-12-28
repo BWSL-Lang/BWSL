@@ -1,0 +1,37 @@
+// Imported sum-type methods call other methods and functions in the defining
+// module. The expected distances and central differences use double precision.
+pipeline AliasedShapeMethods {
+
+    resources {
+        output: buffer<float>
+    }
+    import SDF as Shapes
+    using Base = Shapes::SDFShape
+    using Shape = Base
+
+    pass "Compute" {
+        use resources { output }
+        compute "Main" [8, 1, 1] {
+            uint idx = input.global_id.x;
+            float t = float(idx) / 7.0;
+
+            Shape shape = Shape::Sphere(0.75);
+            if ((idx % 4u) == 1u) {
+                shape = Shape::Box(float3(0.5, 0.35, 0.25));
+            } else if ((idx % 4u) == 2u) {
+                shape = Shape::Torus(0.6, 0.15);
+            } else if ((idx % 4u) == 3u) {
+                shape = Shape::Capsule(float3(-0.5, 0.0, 0.0), float3(0.5, 0.0, 0.0), 0.2);
+            }
+
+            float3 p = float3(t - 0.5, t * 0.25, 0.2 - t * 0.1);
+            float d = shape.signed_distance(p);
+            float3 n = shape.normal(p, 0.01);
+
+            resources.output[4u * idx] = d;
+            resources.output[4u * idx + 1u] = n.x;
+            resources.output[4u * idx + 2u] = n.y;
+            resources.output[4u * idx + 3u] = n.z;
+        }
+    }
+}

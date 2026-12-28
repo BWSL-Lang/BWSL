@@ -49,6 +49,38 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         mods = root / "mods"
         mods.mkdir()
 
+        # A long alias chain used to stop at 16 in lowering and at 32 in
+        # reference indexing. Keep the chain in the source for both passes.
+        aliases = "\n".join(f"    using M{i} = M{i - 1}" for i in range(1, 65))
+        src = _write_lf(root / "alias_chain.bwsl", f"""pipeline AliasChain {{
+    enum Mode : uint {{ Bright = 23u, Dark = 42u }}
+    using M0 = Mode
+{aliases}
+    resources {{ output: buffer<uint> }}
+    pass "P" {{
+        use resources {{ output }}
+        compute "C" [1, 1, 1] {{
+            M64 value = M64::Bright;
+            resources.output[0] = uint(value);
+        }}
+    }}
+}}
+""")
+        out = root / "alias_chain"
+        res = _run([compiler, src, "-spv", "-wgsl", "-validation", "strict", "-o", out], root)
+        wgsl = (out / "alias_chain.comp.wgsl").read_text() if res.returncode == 0 else ""
+        check("enum_alias_chain", res.returncode == 0 and "23u" in wgsl, res.stdout + wgsl)
+
+        src = _write_lf(root / "alias_payload.bwsl", """pipeline Payload {
+    enum Item { None, Some(uint value) }
+    using Option = Item
+    pass "P" { compute "C" [1, 1, 1] { Option item = Option::Some(); } }
+}
+""")
+        res = _run([compiler, src, "-spv", "-o", root / "alias_payload"], root)
+        check("enum_alias_payload_arity", res.returncode != 0 and
+              "enum variant constructor expects 1 argument(s), got 0" in res.stdout, res.stdout)
+
         # 1. Uniform struct with >32 members (36 float4 fields).
         fields = "\n".join(f"        float4 f{i};" for i in range(36))
         src = _write_lf(root / "big_struct.bwsl", f"""pipeline BigStruct {{
