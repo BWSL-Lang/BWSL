@@ -1914,13 +1914,10 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
           ReportError("Error: cannot assign to receiver field inside const method\n");
           return;
         }
-        auto rootBinding = localBindings.find(identifier.name.nameHash);
-        if (rootBinding != localBindings.end()) {
-          auto &binding = rootBinding->second;
-          if (binding.structHash && !binding.initialized && !IsArrayValue(binding.reg)) {
-            builder.EmitInstruction(OP_STORE_REG, binding.reg, EmitZeroStruct(binding.structHash));
-            binding.initialized = true;
-          }
+        const auto *binding = FindBinding(identifier.name.nameHash);
+        if (binding && binding->structHash && !binding->initialized && !IsArrayValue(binding->reg)) {
+          builder.EmitInstruction(OP_STORE_REG, binding->reg, EmitZeroStruct(binding->structHash));
+          localBindings.at(identifier.name.nameHash).initialized = true;
         }
         u16 objectReg = LowerExpression(fieldAccess.object);
         u32 structHash = objectReg < MAX_REGISTERS ? program.registerStructTypes[objectReg] : 0;

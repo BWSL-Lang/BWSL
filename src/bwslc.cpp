@@ -2472,9 +2472,7 @@ CompileResult CompileShaderStage(
     lowering.currentPassVaryings = varyingContext;  // Set varying context for vertex->fragment data flow
 
     lowering.LowerGlobalArrayConstants(shaderBody, pass);
-    for (u32 i = 0; i < pass.consts.count; i++) {
-        lowering.LowerStatement(pass.consts[i]);
-    }
+    lowering.LowerPassConstants(pass);
 
     const BlockData& block = context.ast.GetBlock(shaderBody);
     for (u32 i = 0; i < block.statements.count; i++) {

@@ -263,24 +263,32 @@ struct IRLowering {
     bool isConst = false;
     u32 structHash = 0;
     CoreType resourceType = CoreType::INVALID;
+    u8 callDepth = 0;
   };
   struct BindingChange {
     u32 name;
     LocalBinding previous;
     bool shadowed;
   };
+  // Snapshot only the shared constants once per stage. A function can see
+  // its own locals and these constants, never a caller's local variables.
+  std::unordered_map<u32, LocalBinding> stageConstants;
   std::unordered_map<u32, LocalBinding> localBindings;
   std::vector<BindingChange> bindingChanges;
 
   const LocalBinding *FindBinding(u32 name) const {
     auto it = localBindings.find(name);
-    return it != localBindings.end() ? &it->second : nullptr;
+    if (it == localBindings.end()) return nullptr;
+    if (it->second.callDepth == inlineDepth) return &it->second;
+    auto global = stageConstants.find(name);
+    return global != stageConstants.end() ? &global->second : nullptr;
   }
 
   LocalBinding &BindVariable(u32 name, u16 reg) {
     auto [it, inserted] = localBindings.try_emplace(name);
     bindingChanges.push_back({name, it->second, !inserted});
     it->second = LocalBinding{reg};
+    it->second.callDepth = static_cast<u8>(inlineDepth);
     return it->second;
   }
 
@@ -377,6 +385,7 @@ struct IRLowering {
   u32 inlineModuleIndex =
       0xFFFFFFFF; // Module index during inlining (for unqualified calls)
   static constexpr u32 MAX_INLINE_DEPTH = 64;
+  static_assert(MAX_INLINE_DEPTH <= UINT8_MAX);
   // Largest right operand of `&&`/`||`, or pair of `?:` arms, evaluated
   // without a branch. A few comparisons of locals fit; anything bigger keeps
   // branching so the operand that isn't needed still skips the work.

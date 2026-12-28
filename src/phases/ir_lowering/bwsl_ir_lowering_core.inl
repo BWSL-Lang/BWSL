@@ -283,6 +283,7 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
 
   // Clear maps
   nodeRegisters.clear();
+  stageConstants.clear();
   localBindings.clear();
   bindingChanges.clear();
   constantVectors.clear();
@@ -321,8 +322,12 @@ inline IRProgram *IRLowering::LowerPipeline(NodeRef pipelineRef) {
 }
 
 inline void IRLowering::LowerPassConstants(const PassData &pass) {
+  stageConstants = localBindings;
   for (u32 i = 0; i < pass.consts.count; i++) {
-    LowerVariableDecl(pass.consts[i]);
+    NodeRef decl = pass.consts[i];
+    LowerStatement(decl);
+    const u32 name = ast->GetVariableDecl(decl).name.nameHash;
+    if (const auto *binding = FindBinding(name)) stageConstants[name] = *binding;
   }
 }
 
