@@ -416,6 +416,9 @@ struct TypeAliasSite {
 // Module - 20 bytes + ArenaArrays
 struct ModuleNodeData {
     ArenaString name;
+    // A submodule can reopen this module after an empty declaration block.
+    bool hasResourcesBlock = false;
+    bool hasVariantsBlock = false;
     ArenaArray<ArenaString> imports;  // Module dependencies
     ArenaArray<ArenaString> usingImports;
     ArenaArray<u32> importPositions;      // Packed name positions, parallel to imports

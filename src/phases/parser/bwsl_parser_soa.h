@@ -368,6 +368,7 @@ private:
     void MarkNodeEndAtPreviousToken(NodeRef node);
     void Synchronize();
     void SkipBracedDeclaration(bool keywordAlreadyConsumed);
+    bool BeginUniqueBlock(bool& seen, const char* duplicateMessage);
     TokenRef PeekNext();
     TokenRef Peek3();  // Look 3 tokens ahead (for distinguishing IDENTIFIER :: ( from IDENTIFIER :: IDENTIFIER)
     bool IsFunctionDeclStart();  // Check if current position starts a function declaration

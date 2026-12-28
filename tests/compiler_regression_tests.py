@@ -49,6 +49,47 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         mods = root / "mods"
         mods.mkdir()
 
+        # Empty blocks still count. Skip nested braces in rejected blocks and
+        # continue parsing declarations in their original enclosing scope.
+        for label, text, expected in [
+            ("pipeline", """pipeline Bad {
+    resources {}
+    resources { extra: float }
+    variants { feature: bool = true; }
+    variants { rules { conflict feature, feature; } }
+    compute_graph {}
+    compute_graph {}
+    pass "P" {
+        outputs { color: float4 }
+        outputs { extra: float4 }
+        vertex { output.position = float4(1.0); }
+    }
+    resources {}
+}""", [(3, "resources", "pipeline"), (5, "variants", "pipeline"),
+       (7, "compute_graph", "pipeline"), (10, "outputs", "pass"),
+       (13, "resources", "pipeline")]),
+            ("module", """module Shared {
+    resources { value: float }
+    resources { other: float }
+    variants {}
+    variants {}
+}""", [(3, "resources", "module"), (5, "variants", "module")]),
+            ("submodule", """module Shared { resources {} variants {} }
+submodule Extra extends Shared {
+    resources {}
+    variants {}
+}
+pipeline P { import Shared }""", [(3, "resources", "module"), (4, "variants", "module")]),
+        ]:
+            source = _write_lf(root / f"blocks_{label}.bwsl", text)
+            result = _run([compiler, source, "-check", "-errors-json"], root)
+            actual = [(d["line"], d["column"], d["message"])
+                      for d in json.loads(result.stdout)["diagnostics"]]
+            wanted = [(line, text.splitlines()[line - 1].index(keyword) + 1,
+                       f"Only one {keyword} block is allowed per {owner}")
+                      for line, keyword, owner in expected]
+            check(f"duplicate_blocks_{label}", result.returncode != 0 and actual == wanted, result.stdout)
+
         for spelling in ("bool", "bool3", "mat2", "mat3", "mat4", "double", "uint64",
                          "texture2D", "sampler", "void", "Unknown"):
             source = _write_lf(root / f"attribute_{spelling}.bwsl",

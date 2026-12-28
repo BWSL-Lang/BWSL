@@ -123,6 +123,19 @@ void Parser::SkipBracedDeclaration(bool keywordAlreadyConsumed) {
     }
 }
 
+// The keyword has already been consumed. On a duplicate, recover at the
+// matching closing brace, leaving the enclosing pipeline/module/pass open.
+bool Parser::BeginUniqueBlock(bool& seen, const char* duplicateMessage) {
+    if (!seen) {
+        seen = true;
+        return true;
+    }
+    ErrorAtPrevious(duplicateMessage);
+    if (Check(TokenType::LEFT_BRACE)) SkipBracedDeclaration(true);
+    panicMode = false;
+    return false;
+}
+
 NodeRef Parser::ParsePipeline() {
     const u32 firstMemberAccess = ast->memberAccesses.count;
     const u32 firstFunctionCall = ast->functionCalls.count;
@@ -145,6 +158,7 @@ NodeRef Parser::ParsePipeline() {
 
     Consume(TokenType::LEFT_BRACE, "Expected '{' after pipeline name");
 
+    bool hasResources = false, hasVariants = false, hasGraph = false;
     while (!Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
         ProgressGuard _pg_(this);
         if (Match(TokenType::IMPORT)) {
@@ -154,26 +168,15 @@ NodeRef Parser::ParsePipeline() {
         } else if (Match(TokenType::ATTRIBUTES)) {
             ParseAttributes(pipeline, true);
         } else if (Match(TokenType::RESOURCES)) {
-            if (ast->GetPipeline(pipeline).resources.count > 0) {
-                Error("Only one resources block is allowed per pipeline");
-                continue;
-            }
-            ParseResources(pipeline, true);
+            if (BeginUniqueBlock(hasResources, "Only one resources block is allowed per pipeline"))
+                ParseResources(pipeline, true);
         } else if (Match(TokenType::VARIANTS)) {
-            if (ast->GetPipeline(pipeline).variantDecls.count > 0 ||
-                ast->GetPipeline(pipeline).variantRules.count > 0) {
-                Error("Only one variants block is allowed per pipeline");
-                continue;
-            }
-            ParseVariants(pipeline, true);
+            if (BeginUniqueBlock(hasVariants, "Only one variants block is allowed per pipeline"))
+                ParseVariants(pipeline, true);
         } else if (Match(TokenType::COMPUTE_GRAPH)) {
-            if (!ast->GetPipeline(pipeline).computeGraph.IsNull()) {
-                Error("Only one compute_graph block is allowed per pipeline");
-                continue;
-            }
-            NodeRef graph = ParseComputeGraph();
-            if (graph.IsValid()) {
-                ast->GetPipeline(pipeline).computeGraph = graph;
+            if (BeginUniqueBlock(hasGraph, "Only one compute_graph block is allowed per pipeline")) {
+                NodeRef graph = ParseComputeGraph();
+                if (graph.IsValid()) ast->GetPipeline(pipeline).computeGraph = graph;
             }
         } else if (Match(TokenType::CONST)) {
             SourceLocation constLoc = getLocation(stream->GetOffset(previous));
@@ -1584,11 +1587,9 @@ void Parser::ParsePassBody(NodeRef pass) {
                 Error("Expected 'attributes' or 'resources' after 'use'");
             }
         } else if (Match(TokenType::OUTPUTS)) {
-            if (ast->GetPass(pass).hasFragmentOutputs) {
-                Error("Only one outputs block is allowed per pass");
-                continue;
-            }
-            ParsePassOutputs(pass);
+            if (BeginUniqueBlock(ast->GetPass(pass).hasFragmentOutputs,
+                                 "Only one outputs block is allowed per pass"))
+                ParsePassOutputs(pass);
         } else if (Match(TokenType::CONST)) {
             SourceLocation loc = getLocation(stream->GetOffset(previous));
             if (!MatchMask(TokenMasks::CORE_TYPES)) {
@@ -1748,7 +1749,6 @@ void Parser::ParsePassBody(NodeRef pass) {
 
 void Parser::ParsePassOutputs(NodeRef pass) {
     PassData& passData = ast->GetPass(pass);
-    passData.hasFragmentOutputs = true;
 
     Consume(TokenType::LEFT_BRACE, "Expected '{' after outputs");
 

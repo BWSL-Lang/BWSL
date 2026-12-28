@@ -118,18 +118,13 @@ void Parser::ParseModuleBody(NodeRef module, const ArenaString& moduleNameArena,
         } else if (Match(TokenType::ATTRIBUTES)) {
             ParseAttributes(module, false);
         } else if (Match(TokenType::RESOURCES)) {
-            if (ast->GetModule(module).resources.count > 0) {
-                Error("Only one resources block is allowed per module");
-                continue;
-            }
-            ParseResources(module, false);
+            if (BeginUniqueBlock(ast->GetModule(module).hasResourcesBlock,
+                                 "Only one resources block is allowed per module"))
+                ParseResources(module, false);
         } else if (Match(TokenType::VARIANTS)) {
-            if (ast->GetModule(module).variantDecls.count > 0 ||
-                ast->GetModule(module).variantRules.count > 0) {
-                Error("Only one variants block is allowed per module");
-                continue;
-            }
-            ParseVariants(module, false);
+            if (BeginUniqueBlock(ast->GetModule(module).hasVariantsBlock,
+                                 "Only one variants block is allowed per module"))
+                ParseVariants(module, false);
         } else if (IsFunctionDeclStart()) {
             // Module function (may be generic or regular)
             NodeRef func = ParseFunction();
