@@ -341,6 +341,42 @@ inline bool IRLowering::IsPointerArgument(NodeRef argument, u16 reg) const {
          IsPointerValue(reg);
 }
 
+// Unlike a scalar assignment, rebinding a pointer cannot convert the
+// target. Use the same pointee identity as pointer parameters, including
+// the canonical type hash for a struct.
+inline void IRLowering::BindLocalPointer(NodeRef node, OverloadTypeMask expected,
+                                         u16 reg, u16 value, bool declaration) {
+  if (hadError) return;
+  if (!IsPointerValue(value)) {
+    ReportErrorAt(node, "Error: a pointer variable requires a pointer value, such as `^local`\n");
+    return;
+  }
+  if (!expected) {
+    ReportErrorAt(node, "Error: cannot assign a pointer to a value variable. Dereference it with `ptr^`\n");
+    return;
+  }
+  const OverloadTypeMask actual = ArgumentOverloadMask(NodeRef::Null(), value);
+  if (!OverloadMaskMatches(expected, actual)) {
+    auto name = [](OverloadTypeMask type) {
+      if (type & OVERLOAD_CUSTOM_MASK) return ReverseLookup::GetString(static_cast<u32>(type));
+      return SourceTypeName(static_cast<CoreType>(std::countr_zero(type & ~OVERLOAD_POINTER_MASK)));
+    };
+    const std::string message = "Error: pointer must point to " + name(expected) +
+                                ", but the assigned pointer points to " + name(actual) + "\n";
+    ReportErrorAt(node, message.c_str());
+    return;
+  }
+  builder.EmitInstruction(OP_STORE_REG, reg, value);
+  program.registerStorageInfo[reg] = program.registerStorageInfo[value];
+  program.registerStructTypes[reg] = program.registerStructTypes[value];
+  ReportNonLocalPointerVariable(value);
+  if (declaration)
+    DeclarePointerVariable(reg, value);
+  else
+    AssignPointerVariable(reg, value);
+  initializedVariables.insert(program.registerNameHashes[reg]);
+}
+
 inline void IRLowering::DeclarePointerVariable(u16 reg, u16 source) {
   variableDepth[reg] = controlDepth;
   if (InPointerLoop()) {

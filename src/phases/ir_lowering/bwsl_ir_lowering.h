@@ -685,6 +685,15 @@ struct IRLowering {
   // IsPointerValue for a call argument: a texture or sampler handle shares
   // the register range, so only the argument expression can rule one out.
   bool IsPointerArgument(NodeRef argument, u16 reg) const;
+  // A local declared without an initializer has no pointer register
+  // metadata yet. Keep its target type until the first assignment.
+  struct UnboundPointer {
+    u16 reg;
+    OverloadTypeMask type;
+  };
+  PoolArray<UnboundPointer> unboundPointers;
+  void BindLocalPointer(NodeRef node, OverloadTypeMask expected, u16 reg,
+                        u16 value, bool declaration);
   // `Type^ p = q` and pointer parameter copies, and `p = q`.
   void DeclarePointerVariable(u16 reg, u16 source);
   void AssignPointerVariable(u16 reg, u16 source);

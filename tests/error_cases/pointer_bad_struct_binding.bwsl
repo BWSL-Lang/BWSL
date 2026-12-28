@@ -1,0 +1,10 @@
+pipeline Pointers {
+    struct First { uint a; };
+    struct Second { uint b; };
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            First a;
+            Second^ p = ^a;
+        }
+    }
+}

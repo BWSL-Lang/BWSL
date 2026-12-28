@@ -314,6 +314,7 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   structTypeMap.clear();
   variableStructTypes.clear();
   pointerProblems.clear();
+  unboundPointers = {};
   ComputeStd140Structs();
   nonLocalAddresses = {};
   reportedEmptyStructResources = {};
