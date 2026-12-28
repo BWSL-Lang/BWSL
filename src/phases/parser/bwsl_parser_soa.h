@@ -211,6 +211,11 @@ struct Parser {
     u32 currentModuleIndex = 0xFFFFFFFF;
 
     NodeRef currentPass;
+    // Membership uses interned identifiers, including alternate ids for
+    // distinct spellings that share a hash. Scoped to one pass body.
+    struct PassUseNames {
+        U32Map attributes, resources;
+    } passUses;
     NodeRef currentPipeline;
     // Last declaration of each type-named function in the document scan.
     // An early constant must not assume a later overload is a built-in cast.
@@ -293,6 +298,7 @@ struct Parser {
         currentShaderStage = ShaderStage::Fragment;
         inShaderStage = false;
         currentPass = NodeRef::Null();
+        passUses = {};
         currentPipeline = NodeRef::Null();
         currentModule = NodeRef::Null();
         parsingEmbeddedModule = false;
@@ -544,8 +550,6 @@ private:
     BinaryOpType TokenTypeToBinaryOp(TokenType type);
     bool MatchMask(TokenMask mask);
     bool CheckMask(TokenMask mask);
-    bool ValidateAttributeInUse(const ArenaString& attrName);
-    bool ValidateResourceInUse(const ArenaString& resourceName);
     bool PipelineDeclaresResources() const;
     const ResourceDeclData* LookupPipelineResourceDecl(const ArenaString& resourceName) const;
     const AttributeDeclData* LookupPipelineAttributeDecl(const ArenaString& attrName) const;
