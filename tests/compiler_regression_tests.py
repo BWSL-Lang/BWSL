@@ -296,6 +296,18 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             check(name, result.returncode != 0 and len(diagnostics) == 1 and
                   diagnostics[0]["phase"] == "parse" and expected in diagnostics[0]["message"], result.stdout)
 
+        # Resource declaration 255 is reserved as the missing index. A
+        # module must reject it before pass mappings can wrap back to 0.
+        fields = "\n".join(f"item{i}: float" for i in range(256))
+        for owner in ("pipeline", "module"):
+            source = _write_lf(root / f"too_many_{owner}.bwsl",
+                               f"{owner} Limits {{ resources {{ {fields} }} }}")
+            result = _run([compiler, source, "-check", "-errors-json"], root)
+            diagnostics = json.loads(result.stdout)["diagnostics"]
+            check(f"{owner}_resource_capacity", result.returncode != 0 and len(diagnostics) == 1 and
+                  "resource declarations exceed the supported limit of 255" in diagnostics[0]["message"],
+                  result.stdout)
+
         # A compound store needs a read and a write, but a bad subscript
         # must be reported just once at the original index.
         indexed = """pipeline Indices {

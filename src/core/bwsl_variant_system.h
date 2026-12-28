@@ -37,6 +37,15 @@ struct VariantSelectionData {
     bool hasAttributeMask = false;
     u32 resourceMask = 0;
     bool hasResourceMask = false;
+    ExtendedResourceMask extendedResources;
+
+    void IncludeResource(u8 index) {
+        hasResourceMask = true;
+        extendedResources.Set(resourceMask, index);
+    }
+    bool HasResource(u8 index) const {
+        return !hasResourceMask || extendedResources.Contains(resourceMask, index);
+    }
 };
 
 struct VariantDeclarationReflection {
@@ -67,6 +76,7 @@ struct VariantReflectionData {
     bool hasAttributeMask = false;
     u32 resourceMask = 0;
     bool hasResourceMask = false;
+    ExtendedResourceMask extendedResources;
 };
 
 std::string SerializeVariantReflectionJson(const VariantReflectionData& reflection);

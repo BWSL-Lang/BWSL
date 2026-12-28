@@ -332,7 +332,22 @@ NodeRef Parser::ParsePipeline() {
     }
     RecordMemberSources(pipeline);
     ValidateResourceTypes(pipeline, true);
-    FinalizeParsedResourceBindings(pipeline, firstMemberAccess, firstFunctionCall);
+    const ResourceUseRange uses{firstMemberAccess, ast->memberAccesses.count,
+                                firstFunctionCall, ast->functionCalls.count};
+    // A module pass still uses module-local names at this point. Its
+    // mapped accesses will become available when the instance is expanded.
+    const auto& passes = ast->GetPipeline(pipeline).passes;
+    bool needsExpansion = false;
+    for (u32 i = 0; i < passes.count; ++i) {
+        if (passes[i].IsValid() && ast->GetPass(passes[i]).isPassBlockInstance) {
+            needsExpansion = true;
+            break;
+        }
+    }
+    if (needsExpansion)
+        pendingPassResources[pipeline.packed] = uses;
+    else
+        FinalizeParsedResourceBindings(pipeline, {uses});
 
     context->root = pipeline;
     PARSER_TIMING_PRINT();
@@ -741,13 +756,20 @@ void Parser::ParseAttributes(NodeRef owner, bool ownerIsPipeline) {
 
 void Parser::ParseResources(NodeRef owner, bool ownerIsPipeline) {
     Consume(TokenType::LEFT_BRACE, "Expected '{' after 'resources'");
-    u8 resourceIndex = 0;
+    u32 resourceIndex = 0;
 
     while (!Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
         ProgressGuard _pg_(this);
+        TokenRef start = current;
         NodeRef resource = ParseResourceDecl();
         if (resource.IsValid()) {
-            ast->GetResourceDecl(resource).resourceIndex = resourceIndex;
+            if (resourceIndex >= 255) {
+                ErrorAt(start, ownerIsPipeline
+                    ? "Pipeline resource declarations exceed the supported limit of 255"
+                    : "Module resource declarations exceed the supported limit of 255");
+                continue;
+            }
+            ast->GetResourceDecl(resource).resourceIndex = static_cast<u8>(resourceIndex);
             if (ownerIsPipeline) {
                 ast->GetPipeline(owner).resources.Push(arena, resource);
 
@@ -1403,6 +1425,15 @@ void Parser::ValidateResourceTypes(NodeRef owner, bool ownerIsPipeline, u32 firs
             ErrorAt(site->second.token, "Unknown resource type '" + canonicalBase + "'");
         } else if (ownerIsPipeline) {
             RegisterParsedResource(declaration);
+            // Validate declarations even if pass expansion defers binding planning.
+            Symbol* symbol = SymbolTable::LookupResource(&symbolTable, declaration.name);
+            if (!symbol || symbol->index >= symbolTable.resources.count) continue;
+            const auto& data = symbolTable.resources[symbol->index];
+            if ((data.type == ResourceBinding::UniformBuffer || data.type == ResourceBinding::StorageBuffer) &&
+                ResourceContainsBool(data)) {
+                ErrorAt(site->second.token, "External resource '" + declaration.name.ToString(sourceBase()) +
+                    "' contains bool storage, which is unsupported; use uint fields and compare them with 0u in shader code");
+            }
         }
     }
 }
@@ -1870,16 +1901,12 @@ void Parser::ParseUseResources(NodeRef pass) {
             } else {
                 ast->GetPass(pass).usedResources.Push(arena, resourceName);
 
-                if (isOptional && pipelineDecl->resourceIndex < 32) {
-                    ast->GetPass(pass).optionalResourcesMask |= (1u << pipelineDecl->resourceIndex);
-                }
+                if (isOptional) ast->GetPass(pass).MarkOptionalResource(pipelineDecl->resourceIndex);
             }
         } else if (moduleDecl) {
             ast->GetPass(pass).usedResources.Push(arena, resourceName);
 
-            if (isOptional && moduleDecl->resourceIndex < 32) {
-                ast->GetPass(pass).optionalResourcesMask |= (1u << moduleDecl->resourceIndex);
-            }
+            if (isOptional) ast->GetPass(pass).MarkOptionalResource(moduleDecl->resourceIndex);
         } else {
             Symbol* sym = SymbolTable::LookupResource(&symbolTable, resourceName);
             if (!sym || sym->kind != SymbolKind::RESOURCE) {

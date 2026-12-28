@@ -10,6 +10,7 @@
 #include "core/bwsl_diagnostics.h"
 #include <algorithm>
 #include <cstddef>
+#include <initializer_list>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -220,6 +221,11 @@ struct Parser {
         u32 qualifierIndex;
     };
     std::unordered_map<u32, ResourceTypeSite> resourceTypeSites;
+    struct ResourceUseRange {
+        u32 firstMember, endMember;
+        u32 firstCall, endCall;
+    };
+    std::unordered_map<u32, ResourceUseRange> pendingPassResources;
 
     struct TypeCache {
         static constexpr u32 CACHE_SIZE = 128;
@@ -276,6 +282,7 @@ struct Parser {
         hasLookahead = false;
         has3TokenLookahead = false;
         resourceTypeSites.clear();
+        pendingPassResources.clear();
         recoveredKeywordNames.clear();
         cloneBudget = MAX_CLONE_NODES;
         cloneDepth = 0;
@@ -394,7 +401,8 @@ private:
     void ParseAttributes(NodeRef owner, bool ownerIsPipeline = true);
     void ParseResources(NodeRef owner, bool ownerIsPipeline = true);
     void RegisterParsedResource(const ResourceDeclData& declaration);
-    void FinalizeParsedResourceBindings(NodeRef pipeline, u32 firstMemberAccess, u32 firstFunctionCall);
+    bool ResourceContainsBool(const ResourceData& resource);
+    void FinalizeParsedResourceBindings(NodeRef pipeline, std::initializer_list<ResourceUseRange> uses);
     void ParseVariants(NodeRef owner, bool ownerIsPipeline = true);
     void ParseVariantRules(NodeRef owner, bool ownerIsPipeline = true);
     void ParsePassBody(NodeRef pass);

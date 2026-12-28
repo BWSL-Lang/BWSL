@@ -366,9 +366,17 @@ struct PassData {
     NodeRef passBlockCall;
     u32 optionalAttributesMask;     // Bitmask of optional attributes (from ? syntax)
     u32 optionalResourcesMask;      // Bitmask of optional resources (from ? syntax)
+    ExtendedResourceMask extendedOptionalResources;
     bool hasFragmentOutputs;
     bool isPassBlockInstance;
     u8 _pad[2];
+
+    bool IsOptionalResource(u8 index) const {
+        return extendedOptionalResources.Contains(optionalResourcesMask, index);
+    }
+    void MarkOptionalResource(u8 index) {
+        extendedOptionalResources.Set(optionalResourcesMask, index);
+    }
 };
 
 struct GraphResourceRef {
