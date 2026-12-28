@@ -1,0 +1,13 @@
+pipeline ConstChild {
+    struct Box { int n; bump :: () -> void { n++; } }
+    struct Row {
+        Box item;
+        change :: () const -> void { item.bump(); }
+    }
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            Row row = Row(Box(1));
+            row.change();
+        }
+    }
+}

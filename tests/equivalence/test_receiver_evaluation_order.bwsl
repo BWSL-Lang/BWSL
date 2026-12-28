@@ -1,0 +1,31 @@
+pipeline ReceiverOrder {
+    struct Box {
+        int value;
+        add :: (int n) -> int { value += n; return value; }
+    }
+
+    struct Row { Box[2] items; }
+    resources { output: buffer<int> }
+    advance :: (int^ n) -> int { n^ = 1; return 5; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            Box[2] a = {Box(2), Box(7)};
+            Row row = Row(a);
+            int k = 0;
+            resources.output[0] = row.items[k].add(advance(^k));
+            resources.output[1] = row.items[0].value;
+            resources.output[2] = row.items[1].value;
+            resources.output[3] = a[0].value;
+
+            Box[2][2] grid = {Box(3), Box(6), Box(12), Box(24)};
+            int n = 0;
+            grid[n++][n++].add(n++);
+            resources.output[4] = n;
+            resources.output[5] = grid[0][1].value;
+            resources.output[6] = a[0].add(a[0].add(1));
+            resources.output[7] = a[0].value;
+        }
+    }
+}

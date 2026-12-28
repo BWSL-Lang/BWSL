@@ -174,6 +174,13 @@ CASES = {
         [3,3,0,1],
         "struct Counter { int n; float total; "
         "bump :: (float v) -> void { self.n = self.n + 1; total += v; } }; "),
+    "nested_struct_method_mutation": (
+        "int n=0; Pair[2] p={Pair(Box(2),Box(7)),Pair(Box(4),Box(8))}; "
+        "p[n++].left.add(n++); p[1].both(3); "
+        "output.color=float4(float(n),float(p[0].left.v),float(p[1].left.v),float(p[1].right.v));",
+        [2,3,7,11],
+        "struct Box { int v; add :: (int n) -> void { v+=n; } }; "
+        "struct Pair { Box left; Box right; both :: (int n) -> void { left.add(n); self.right.add(n); } }; "),
     "large_output": ("float r=input.uv.x;" + "r+=1.0;" * 1800 + "output.color=float4(r);",
                      [value for _ in range(4) for x in (-0.75,-0.25,0.25,0.75) for value in [1800+x]*4]),
 }

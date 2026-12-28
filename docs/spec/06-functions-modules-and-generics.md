@@ -42,9 +42,13 @@ members.
 
 Local pointers retain their reference behavior: writing through an alias
 changes its pointee. Passing an ordinary value that also has a local pointer
-alias still gives the callee an independent value copy. A mutable method's
-`self` receiver retains its existing receiver-mutation behavior; its other
-ordinary parameters follow the value-copy rule.
+alias still gives the callee an independent value copy.
+
+A struct method selects its receiver before evaluating the arguments. For a
+local variable, nested field or array element, `self` refers to that storage.
+For example, `rows[i++].item.add(delta)` increments `i` once and updates the
+selected item. The other ordinary parameters follow the value-copy rule.
+A `const` receiver allows only `const` methods on itself and its fields.
 
 ## Pointer Parameters
 

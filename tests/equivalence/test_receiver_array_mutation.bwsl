@@ -1,0 +1,38 @@
+pipeline ReceiverArrayMutation {
+    struct Counter {
+        int value;
+        add :: (int n) -> int { value += n; return self.value; }
+        bump :: (int n) -> void { self.add(n); }
+        adjust :: (Counter^ other) -> int {
+            other^.value += 5;
+            value += 1;
+            return other^.value;
+        }
+    }
+
+    struct Pair {
+        Counter left;
+        Counter right;
+        change :: (int n) -> void { left.bump(n); self.right.bump(n + 1); }
+    }
+
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint base = i * 6u;
+            Counter[2] a = {Counter(2), Counter(7)};
+            resources.output[base] = a[i].adjust(^a[i]);
+            resources.output[base + 1u] = a[i].value;
+
+            Pair[2] pairs = {Pair(Counter(3), Counter(5)), Pair(Counter(8), Counter(13))};
+            pairs[i].change(2);
+            resources.output[base + 2u] = pairs[i].left.value;
+            resources.output[base + 3u] = pairs[i].right.value;
+            resources.output[base + 4u] = pairs[1u - i].left.value;
+            resources.output[base + 5u] = pairs[1u - i].right.value;
+        }
+    }
+}
