@@ -1,0 +1,16 @@
+pipeline BufferMat2Stride {
+    resources { data: buffer<mat2> output: buffer<float> }
+    pass "P" {
+        use resources { data, output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            mat2 initial = resources.data[i];
+            resources.data[i] = transpose(initial);
+            resources.data[i][i].x += 10.0;
+            resources.data[i][1u - i].yx = resources.data[i][1u - i].xy;
+            float2 result = resources.data[i] * float2(2.0, 3.0);
+            resources.output[2u * i] = result.x;
+            resources.output[2u * i + 1u] = result.y;
+        }
+    }
+}

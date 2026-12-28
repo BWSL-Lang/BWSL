@@ -338,6 +338,7 @@ constexpr u32 HelperSubgroups = 16; // Not a helper: `enable subgroups;`
 // non-uniform control flow (their values are undefined only in 2x2 quads that
 // diverge); WGSL rejects them unless the module turns the analysis off.
 constexpr u32 HelperDerivativeUniformity = 32;
+constexpr u32 HelperMat2Storage = 64;
 
 // Wave operations are the WGSL subgroups extension's builtins.
 const char* WaveOperation(u16 opcode) {
@@ -781,7 +782,13 @@ bool WGSLBuilder::PrepareResources(u32 usedSlots) {
         if (structHash != 0) {
             type = CoreType::CUSTOM;
         }
-        if (!StorageShape(type, structHash, alignment, stride)) {
+        if (type == CoreType::MAT2) {
+            // BWSL uses 16-byte columns in a buffer<mat2>. Keep the physical
+            // layout separate from ordinary WGSL matrices and std430 fields.
+            alignment = 16;
+            stride = 32;
+            helperFunctions |= HelperMat2Storage;
+        } else if (!StorageShape(type, structHash, alignment, stride)) {
             return false;
         }
         // A buffer of structs strides by the struct's laid-out size, which
@@ -2117,6 +2124,12 @@ bool WGSLBuilder::WriteConvertedOperand(TextWriter& writer, u16 operand, CoreTyp
     return true;
 }
 
+bool WGSLBuilder::IsPaddedMatrix(u32 valueId) const {
+    const auto kind = static_cast<ValueKind>(values.kinds[valueId]);
+    return (kind == ValueKind::StorageElement || kind == ValueKind::StorageRoot) &&
+           static_cast<CoreType>(values.types[valueId]) == CoreType::MAT2;
+}
+
 bool WGSLBuilder::WriteStorageAddress(TextWriter& writer, u32 valueId) {
     u32 resource = values.resourceIds[valueId];
     WriteResourceName(writer, resourceOrigins.logicalSlots[resource]);
@@ -2303,25 +2316,21 @@ bool WGSLBuilder::WriteExpression(TextWriter& writer, u32 instruction, u32 value
             WriteFieldName(writer, outputForSlot[first]);
             return true;
         case IR::OP_STORAGE_LOAD:
-            return WriteReference(writer, registerToValue[first]);
         case IR::OP_ARRAY_LOAD: {
-            u32 base = registerToValue[first];
-            if (values.kinds[base] == static_cast<u8>(ValueKind::Reference)) {
-                if (!WriteReference(writer, base)) {
-                    return false;
-                }
-            } else if (values.kinds[base] == static_cast<u8>(ValueKind::Value)) {
-                if (!WriteOperand(writer, first)) {
-                    return false;
-                }
-            } else if (!WriteStorageAddress(writer, base)) {
+            const u32 base = registerToValue[first];
+            const bool padded = IsPaddedMatrix(base);
+            if (padded) writer.Text("bwsl_unpack_mat2(");
+            if (values.kinds[base] == static_cast<u8>(ValueKind::Value)) {
+                if (!WriteOperand(writer, first)) return false;
+            } else if (!WriteReference(writer, base)) {
                 return false;
             }
-            writer.Text("[");
-            if (!WriteOperand(writer, second)) {
-                return false;
+            if (opcode == IR::OP_ARRAY_LOAD) {
+                writer.Text("[");
+                if (!WriteOperand(writer, second)) return false;
+                writer.Text("]");
             }
-            writer.Text("]");
+            if (padded) writer.Text(")");
             return true;
         }
         case IR::OP_FMOD:
@@ -2697,24 +2706,6 @@ bool WGSLBuilder::WriteInstruction(TextWriter& writer, u32 instruction) {
         return true;
     }
     u32 valueId = registerToValue[destination];
-    if (opcode == IR::OP_ARRAY_STORE) {
-        const bool atomic = IsAtomicReference(valueId);
-        writer.Indent();
-        writer.Text(atomic ? "atomicStore(&" : "");
-        if (!WriteStorageAddress(writer, valueId)) {
-            return false;
-        }
-        writer.Text("[");
-        if (!WriteOperand(writer, first)) {
-            return false;
-        }
-        writer.Text(atomic ? "], " : "] = ");
-        if (!WriteOperand(writer, second)) {
-            return false;
-        }
-        writer.Text(atomic ? ");\n" : ";\n");
-        return true;
-    }
     if (values.kinds[valueId] != static_cast<u8>(ValueKind::Value)) {
         return true;
     }
@@ -2796,6 +2787,16 @@ void WGSLBuilder::WriteInterfaceAttribute(TextWriter& writer, const InterfaceTab
 #include "bwsl_wgsl_backend_control.inl"
 
 static void WriteHelperFunctions(TextWriter& writer, u32 helpers) {
+    if (helpers & HelperMat2Storage) {
+        writer.Text("struct BWSLColumn { @align(16) value: vec2<f32> }\n"
+                    "alias BWSLMat2 = array<BWSLColumn, 2>;\n\n"
+                    "fn bwsl_unpack_mat2(m: BWSLMat2) -> mat2x2<f32> {\n"
+                    "    return mat2x2<f32>(m[0].value, m[1].value);\n"
+                    "}\n\n"
+                    "fn bwsl_pack_mat2(m: mat2x2<f32>) -> BWSLMat2 {\n"
+                    "    return BWSLMat2(BWSLColumn(m[0]), BWSLColumn(m[1]));\n"
+                    "}\n\n");
+    }
     // pack2x16float and unpack2x16float need f16 support that downlevel
     // WebGPU implementations (and Naga without SHADER_FLOAT16_IN_FLOAT32)
     // lack. Convert with integer operations, rounding to nearest even.
@@ -2934,8 +2935,10 @@ bool WGSLBuilder::WriteModule(TextWriter& writer) {
             continue;
         }
         writer.Text("array<");
-        if (!WriteFullType(writer, static_cast<CoreType>(resources.elementTypes[resource]),
-                           resources.structTypes[resource], 0)) {
+        const auto element = static_cast<CoreType>(resources.elementTypes[resource]);
+        if (element == CoreType::MAT2) {
+            writer.Text("BWSLMat2");
+        } else if (!WriteFullType(writer, element, resources.structTypes[resource], 0)) {
             return false;
         }
         writer.Text(">;\n\n");
