@@ -1422,12 +1422,8 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
           CoreType srcMatType = GetRegisterType(args[0]);
           if (srcMatType == CoreType::MAT2 || srcMatType == CoreType::MAT3 ||
               srcMatType == CoreType::MAT4) {
-            u32 srcColumns = (srcMatType == CoreType::MAT2)   ? 2
-                             : (srcMatType == CoreType::MAT3) ? 3
-                                                              : 4;
-            CoreType srcColumnType = (srcColumns == 2)   ? CoreType::FLOAT2
-                                     : (srcColumns == 3) ? CoreType::FLOAT3
-                                                         : CoreType::FLOAT4;
+            const u32 srcColumns = CoreTypeMatrixDimension(srcMatType);
+            const CoreType srcColumnType = GetVectorType(CoreType::FLOAT, srcColumns);
             u16 columnRegs[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
             for (u32 col = 0; col < numColumns; col++) {
               if (col < srcColumns) {
@@ -1437,40 +1433,10 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
                                         EmitConstantInt(col));
                 if (numRows == srcColumns) {
                   columnRegs[col] = srcCol;
-                } else if (numRows < srcColumns) {
-                  // Shrink the column, keeping the first numRows lanes
-                  u16 shrunk = AllocateRegister();
-                  SetRegisterType(shrunk, columnType);
-                  u32 shuffleMask = 0;
-                  for (u32 i = 0; i < numRows; i++) {
-                    shuffleMask |= (i & 0xF) << (i * 4);
-                  }
-                  builder.EmitInstruction(OP_VEC_SHUFFLE, shrunk, srcCol,
-                                          srcCol);
-                  program.metadata[builder.currentInstruction - 1] =
-                      shuffleMask;
-                  columnRegs[col] = shrunk;
                 } else {
-                  // Extend the column: source lanes, then identity padding
-                  u16 lanes[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
-                  for (u32 row = 0; row < numRows; row++) {
-                    if (row < srcColumns) {
-                      u16 lane = AllocateRegister();
-                      SetRegisterType(lane, CoreType::FLOAT);
-                      builder.EmitInstruction(OP_VEC_EXTRACT, lane, srcCol,
-                                              (u16)row);
-                      lanes[row] = lane;
-                    } else {
-                      lanes[row] =
-                          builder.EmitConstant(col == row ? 1.0f : 0.0f);
-                    }
-                  }
-                  u16 extended = AllocateRegister();
-                  SetRegisterType(extended, columnType);
-                  builder.EmitInstruction(OP_VEC_CONSTRUCT, extended, lanes[0],
-                                          lanes[1], lanes[2], lanes[3]);
-                  program.metadata[builder.currentInstruction - 1] = numRows;
-                  columnRegs[col] = extended;
+                  // Existing columns only need zeros in newly added rows.
+                  columnRegs[col] = AllocateRegister();
+                  ResizeFloatVector(columnRegs[col], srcCol, columnType);
                 }
               } else {
                 // Identity column beyond the source matrix

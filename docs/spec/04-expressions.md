@@ -89,6 +89,14 @@ operator. For example, `uint2(9u, 12u) / 2` uses unsigned division and
 `int2(-8, 8) >> 2u` uses signed right shift. An integer vector and a float
 scalar require an explicit conversion.
 
+Matrix operands must have the same dimensions. For a pair of matrices,
+`*` is matrix multiplication and `+`, `-`, and `/` operate element-wise.
+With a numeric scalar, all four operations apply to each element in
+operand order. Multiplication by a float vector on either side uses the
+matrix's upper-left square of the vector's width. For example, `mat4 * float3`
+transforms a direction without translation and yields a `float3`.
+A vector wider than the matrix is an error.
+
 With two integer scalars or two integer vectors of equal width, the left
 operand determines signedness. The right operand keeps its 32 bits per
 component. This also applies to comparisons and compile-time arithmetic.

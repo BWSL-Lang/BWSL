@@ -304,6 +304,15 @@ inline CoreType CoreTypeScalarType(CoreType type) {
     }
 }
 
+inline u32 CoreTypeMatrixDimension(CoreType type) {
+    switch (type) {
+        case CoreType::MAT2: case CoreType::DMAT2: return 2;
+        case CoreType::MAT3: case CoreType::DMAT3: return 3;
+        case CoreType::MAT4: case CoreType::DMAT4: return 4;
+        default: return 0;
+    }
+}
+
 inline u8 CoreTypeComponentCount(CoreType type) {
     switch (type) {
         case CoreType::INT:

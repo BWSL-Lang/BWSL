@@ -123,12 +123,8 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
     // OpSelects and rebuild via OP_MAT_CONSTRUCT. Matches the struct
     // ternary decomposition below.
     if ((mask(resultType) & TypeMasks::MATRIX_TYPES) != 0) {
-      u32 cols = (resultType == CoreType::MAT4)   ? 4
-               : (resultType == CoreType::MAT3)   ? 3
-                                                  : 2;
-      CoreType colType = (resultType == CoreType::MAT4) ? CoreType::FLOAT4
-                       : (resultType == CoreType::MAT3) ? CoreType::FLOAT3
-                                                        : CoreType::FLOAT2;
+      const u32 cols = CoreTypeMatrixDimension(resultType);
+      const CoreType colType = GetVectorType(CoreType::FLOAT, cols);
       if (width != cols) return invalidMask();
       u16 colDests[4] = {0, 0, 0, 0};
       for (u32 c = 0; c < cols; c++) {
@@ -1325,6 +1321,120 @@ inline u16 IRLowering::CaptureOperand(u16 value) {
   return copy;
 }
 
+// Keep the leading lanes or pad a float vector with zeros. Matrix columns
+// and direction vectors both use this conversion.
+inline void IRLowering::ResizeFloatVector(u16 dest, u16 value, CoreType vectorType) {
+  const u32 from = GetVectorDimension(GetRegisterType(value));
+  const u32 to = GetVectorDimension(vectorType);
+  SetRegisterType(dest, vectorType);
+  if (to < from) {
+    // OP_VEC_SHUFFLE packs indices in nibbles. Its result type gives the width.
+    u32 shuffle = 0;
+    for (u32 i = 0; i < to; i++) shuffle |= i << (i * 4);
+    builder.EmitInstruction(OP_VEC_SHUFFLE, dest, value, value);
+    program.metadata[builder.currentInstruction - 1] = shuffle;
+    return;
+  }
+  // OP_VEC_CONSTRUCT takes one scalar operand per lane, including in
+  // unoptimized IR consumed directly by the WGSL backend.
+  u16 lanes[4] = {IR::UnusedOperand, IR::UnusedOperand, IR::UnusedOperand, IR::UnusedOperand};
+  for (u32 i = 0; i < from; i++) {
+    lanes[i] = AllocateRegister();
+    SetRegisterType(lanes[i], CoreType::FLOAT);
+    builder.EmitInstruction(OP_VEC_EXTRACT, lanes[i], value, static_cast<u16>(i));
+  }
+  for (u32 i = from; i < to; i++) lanes[i] = builder.EmitConstant(0.0f);
+  builder.EmitInstruction(OP_VEC_CONSTRUCT, dest, lanes[0], lanes[1], lanes[2], lanes[3]);
+  program.metadata[builder.currentInstruction - 1] = to;
+}
+
+// A matrix operand fixes the dimensions for the whole operation. Integer
+// scalars have already been promoted to float by LowerBinaryOp.
+inline u16 IRLowering::LowerMatrixBinaryOp(NodeRef ref, u16 dest, u16 left, u16 right) {
+  const BinaryOpType operation = ast->GetBinaryOp(ref).op;
+  const CoreType leftType = GetRegisterType(left);
+  const CoreType rightType = GetRegisterType(right);
+  const bool leftMatrix = CoreTypeMatrixDimension(leftType) != 0;
+  const bool rightMatrix = CoreTypeMatrixDimension(rightType) != 0;
+  const CoreType matrixType = leftMatrix ? leftType : rightType;
+  const CoreType otherType = leftMatrix ? rightType : leftType;
+  const u16 matrix = leftMatrix ? left : right;
+  const u16 other = leftMatrix ? right : left;
+  const u32 width = CoreTypeMatrixDimension(matrixType);
+  const CoreType columnType = GetVectorType(CoreType::FLOAT, width);
+  const bool twoMatrices = leftMatrix && rightMatrix;
+
+  auto invalid = [&](const char *reason) -> u16 {
+    std::string message = std::string("Error: ") + reason + " (got " +
+                          SourceTypeName(leftType) + " and " + SourceTypeName(rightType) + ")\n";
+    ReportErrorAt(ref, message.c_str());
+    return IR::UnusedOperand;
+  };
+
+  if (twoMatrices && leftType != rightType)
+    return invalid("matrix operands must have the same dimensions");
+
+  if (operation == BinaryOpType::MULTIPLY) {
+    if (twoMatrices || otherType == CoreType::FLOAT) {
+      if (twoMatrices) builder.EmitInstruction(OP_MAT_MUL, dest, left, right);
+      else builder.EmitInstruction(OP_MAT_SCALE, dest, matrix, other);
+      SetRegisterType(dest, matrixType);
+      return dest;
+    }
+    if (!(mask(otherType) & TypeMasks::FLOAT_VECTORS))
+      return invalid("matrix multiplication requires a numeric scalar, float vector or matrix");
+    const u32 lanes = GetVectorDimension(otherType);
+    if (lanes > width) return invalid("vector is wider than the matrix");
+
+    // Short vectors use the upper-left square, in either operand order.
+    // Extend with zeros so translation never affects a direction.
+    u16 vector = other;
+    if (lanes < width) {
+      vector = AllocateRegister();
+      ResizeFloatVector(vector, other, columnType);
+    }
+    const u16 full = lanes == width ? dest : AllocateRegister();
+    if (leftMatrix) builder.EmitInstruction(OP_MAT_VEC_MUL, full, matrix, vector);
+    else builder.EmitInstruction(OP_VEC_MAT_MUL, full, vector, matrix);
+    SetRegisterType(full, columnType);
+    if (lanes < width) ResizeFloatVector(dest, full, otherType);
+    return dest;
+  }
+
+  if (!twoMatrices && otherType != CoreType::FLOAT)
+    return invalid("element-wise matrix arithmetic requires a scalar or matching matrix");
+  OpCode op;
+  switch (operation) {
+    case BinaryOpType::ADD:      op = OP_FADD; break;
+    case BinaryOpType::SUBTRACT: op = OP_FSUB; break;
+    case BinaryOpType::DIVIDE:   op = OP_FDIV; break;
+    default: return invalid("matrices support only +, -, * and / as binary operators");
+  }
+
+  // SPIR-V arithmetic works on columns. Build the scalar splat just once
+  // and preserve operand order for subtraction and division.
+  const u16 splat = twoMatrices ? IR::UnusedOperand : SplatScalar(other, columnType);
+  u16 columns[4] = {};
+  for (u32 i = 0; i < width; i++) {
+    const u16 index = EmitConstantInt(static_cast<int>(i));
+    auto column = [&](u16 value) {
+      u16 reg = AllocateRegister();
+      SetRegisterType(reg, columnType);
+      builder.EmitInstruction(OP_ARRAY_LOAD, reg, value, index);
+      return reg;
+    };
+    const u16 lhs = leftMatrix ? column(left) : splat;
+    const u16 rhs = rightMatrix ? column(right) : splat;
+    columns[i] = AllocateRegister();
+    SetRegisterType(columns[i], columnType);
+    builder.EmitInstruction(op, columns[i], lhs, rhs);
+  }
+  builder.EmitInstruction(OP_MAT_CONSTRUCT, dest, columns[0], columns[1], columns[2], columns[3]);
+  program.metadata[builder.currentInstruction - 1] = width;
+  SetRegisterType(dest, matrixType);
+  return dest;
+}
+
 inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
   const BinaryOpData &binop = ast->GetBinaryOp(ref);
   u16 left = LowerNonArrayExpression(binop.left);
@@ -1452,292 +1562,8 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
   OpCode op = OP_NOP;
   CoreType resultType = leftType;
 
-  // Handle matrix operations first (before float types, since mat4 isn't in
-  // FLOAT_TYPES)
-  if (leftMask & TypeMasks::MATRIX_TYPES) {
-    if (binop.op == BinaryOpType::MULTIPLY) {
-      if (rightMask & TypeMasks::MATRIX_TYPES) {
-        // Matrix * Matrix
-        op = OP_MAT_MUL;
-        resultType = leftType; // mat4 * mat4 = mat4
-      } else if (rightMask & TypeMasks::FLOAT_VECTORS) {
-        // Matrix * Vector with dimension handling
-        // For normal transformation: mat4 * float3 should return float3
-        // (use upper-left 3x3 semantically, extend with w=0, multiply,
-        // truncate)
-        op = OP_MAT_VEC_MUL;
-
-        u32 matDim = (leftType == CoreType::MAT4)   ? 4
-                     : (leftType == CoreType::MAT3) ? 3
-                                                    : 2;
-        u32 vecDim = GetVectorDimension(rightType);
-
-        if (vecDim < matDim) {
-          // Vector is smaller than matrix - extend vector, multiply, truncate
-          // This handles mat4 * float3 (normal transform) and mat4 * float2,
-          // etc.
-
-          // Step 1: Extend vector to match matrix dimension
-          // For normals/directions, use w=0 (homogeneous direction)
-          CoreType extendedType = (matDim == 4)   ? CoreType::FLOAT4
-                                  : (matDim == 3) ? CoreType::FLOAT3
-                                                  : CoreType::FLOAT2;
-          u16 extendedVec = AllocateRegister();
-          u16 zero = builder.EmitConstant(0.0f);
-
-          // Construct extended vector: (vec.xyz, 0) for mat4*vec3, etc.
-          if (vecDim == 3 && matDim == 4) {
-            builder.EmitInstruction(OP_VEC_CONSTRUCT, extendedVec, right,
-                                    zero);
-            program.metadata[builder.currentInstruction - 1] =
-                4; // 4 components
-          } else if (vecDim == 2 && matDim == 4) {
-            builder.EmitInstruction(OP_VEC_CONSTRUCT, extendedVec, right,
-                                    zero, zero);
-            program.metadata[builder.currentInstruction - 1] = 4;
-          } else if (vecDim == 2 && matDim == 3) {
-            builder.EmitInstruction(OP_VEC_CONSTRUCT, extendedVec, right,
-                                    zero);
-            program.metadata[builder.currentInstruction - 1] = 3;
-          } else {
-            // Fallback: use original
-            extendedVec = right;
-            extendedType = rightType;
-          }
-          SetRegisterType(extendedVec, extendedType);
-
-          // Step 2: Matrix * extended vector
-          u16 fullResult = AllocateRegister();
-          builder.EmitInstruction(OP_MAT_VEC_MUL, fullResult, left,
-                                  extendedVec);
-          SetRegisterType(fullResult, extendedType);
-
-          // Step 3: Truncate result back to original vector dimension
-          u32 shuffleMask = 0;
-          for (u32 i = 0; i < vecDim; i++) {
-            shuffleMask |= (i << (i * 8));
-          }
-          builder.EmitInstruction(OP_VEC_SHUFFLE, dest, fullResult,
-                                  fullResult);
-          program.metadata[builder.currentInstruction - 1] =
-              shuffleMask | (vecDim << 24);
-          SetRegisterType(dest,
-                          rightType); // Result has same type as input vector
-          return dest;
-        } else {
-          // Dimensions match or vector is larger (unusual but handle
-          // gracefully) mat4 * vec4 = vec4, mat3 * vec3 = vec3, mat2 * vec2 =
-          // vec2
-          if (leftType == CoreType::MAT4)
-            resultType = CoreType::FLOAT4;
-          else if (leftType == CoreType::MAT3)
-            resultType = CoreType::FLOAT3;
-          else if (leftType == CoreType::MAT2)
-            resultType = CoreType::FLOAT2;
-        }
-      } else if (rightMask & TypeMasks::SCALAR_TYPES) {
-        // Matrix * Scalar
-        op = OP_MAT_SCALE;
-        resultType = leftType;
-      }
-    } else if ((binop.op == BinaryOpType::ADD ||
-                binop.op == BinaryOpType::SUBTRACT ||
-                binop.op == BinaryOpType::DIVIDE) &&
-               (rightMask & TypeMasks::MATRIX_TYPES)) {
-      // Element-wise matrix-matrix arithmetic. OpFAdd / OpFSub / OpFDiv
-      // only accept scalar / vector types in SPIR-V, so decompose into
-      // per-column column-extract + column-add + matrix-construct. This
-      // matches what glslang / dxc emit for mat + mat in source code.
-      u32 cols = (leftType == CoreType::MAT4)   ? 4
-               : (leftType == CoreType::MAT3)   ? 3
-                                                : 2;
-      CoreType colType = (leftType == CoreType::MAT4)   ? CoreType::FLOAT4
-                       : (leftType == CoreType::MAT3)   ? CoreType::FLOAT3
-                                                        : CoreType::FLOAT2;
-      OpCode colOp = (binop.op == BinaryOpType::ADD)      ? OP_FADD
-                   : (binop.op == BinaryOpType::SUBTRACT) ? OP_FSUB
-                                                          : OP_FDIV;
-
-      u16 colDests[4] = {0, 0, 0, 0};
-      for (u32 c = 0; c < cols; c++) {
-        u16 idx = EmitConstantInt(static_cast<int>(c));
-        u16 colL = AllocateRegister();
-        u16 colR = AllocateRegister();
-        SetRegisterType(colL, colType);
-        SetRegisterType(colR, colType);
-        builder.EmitInstruction(OP_ARRAY_LOAD, colL, left, idx);
-        builder.EmitInstruction(OP_ARRAY_LOAD, colR, right, idx);
-
-        u16 colDest = AllocateRegister();
-        SetRegisterType(colDest, colType);
-        builder.EmitInstruction(colOp, colDest, colL, colR);
-        colDests[c] = colDest;
-      }
-
-      builder.EmitInstruction(OP_MAT_CONSTRUCT, dest, colDests[0],
-                              colDests[1], colDests[2], colDests[3]);
-      program.metadata[builder.currentInstruction - 1] = cols;
-      SetRegisterType(dest, leftType);
-      return dest;
-    } else if ((binop.op == BinaryOpType::ADD ||
-                binop.op == BinaryOpType::SUBTRACT ||
-                binop.op == BinaryOpType::DIVIDE) &&
-               (rightMask & TypeMasks::SCALAR_TYPES)) {
-      // Matrix element-wise op scalar. SPIR-V has no OpMatrixPlusScalar —
-      // splat the scalar into a column-sized vector and apply the op
-      // per column, then reconstruct the matrix.
-      u32 cols = (leftType == CoreType::MAT4)   ? 4
-               : (leftType == CoreType::MAT3)   ? 3
-                                                : 2;
-      CoreType colType = (leftType == CoreType::MAT4)   ? CoreType::FLOAT4
-                       : (leftType == CoreType::MAT3)   ? CoreType::FLOAT3
-                                                        : CoreType::FLOAT2;
-      OpCode colOp = (binop.op == BinaryOpType::ADD)      ? OP_FADD
-                   : (binop.op == BinaryOpType::SUBTRACT) ? OP_FSUB
-                                                          : OP_FDIV;
-
-      u16 splat = AllocateRegister();
-      builder.EmitInstruction(OP_VEC_CONSTRUCT, splat, right, right, right,
-                              right);
-      program.metadata[builder.currentInstruction - 1] = cols;
-      SetRegisterType(splat, colType);
-
-      u16 colDests[4] = {0, 0, 0, 0};
-      for (u32 c = 0; c < cols; c++) {
-        u16 idx = EmitConstantInt(static_cast<int>(c));
-        u16 colL = AllocateRegister();
-        SetRegisterType(colL, colType);
-        builder.EmitInstruction(OP_ARRAY_LOAD, colL, left, idx);
-
-        u16 colDest = AllocateRegister();
-        SetRegisterType(colDest, colType);
-        builder.EmitInstruction(colOp, colDest, colL, splat);
-        colDests[c] = colDest;
-      }
-
-      builder.EmitInstruction(OP_MAT_CONSTRUCT, dest, colDests[0],
-                              colDests[1], colDests[2], colDests[3]);
-      program.metadata[builder.currentInstruction - 1] = cols;
-      SetRegisterType(dest, leftType);
-      return dest;
-    }
-    if (op != OP_NOP) {
-      builder.EmitInstruction(op, dest, left, right);
-      SetRegisterType(dest, resultType);
-      return dest;
-    }
-  } else if ((leftMask & TypeMasks::SCALAR_TYPES) &&
-             (rightMask & TypeMasks::MATRIX_TYPES)) {
-    // Scalar * Matrix is commutative with the matrix-scalar path;
-    // reorder so OP_MAT_SCALE sees (matrix, scalar). Without this the
-    // expression falls into the scalar-arithmetic branch and emits
-    // OpFMul with a scalar result on matrix operands.
-    if (binop.op == BinaryOpType::MULTIPLY) {
-      builder.EmitInstruction(OP_MAT_SCALE, dest, right, left);
-      SetRegisterType(dest, rightType);
-      return dest;
-    }
-    if (binop.op == BinaryOpType::ADD ||
-        binop.op == BinaryOpType::SUBTRACT ||
-        binop.op == BinaryOpType::DIVIDE) {
-      // Scalar element-wise op matrix. Same splat-then-per-column
-      // strategy as the matrix-on-left case. Operand order matters
-      // for SUBTRACT / DIVIDE: emit FOP(splat, col).
-      u32 cols = (rightType == CoreType::MAT4)   ? 4
-               : (rightType == CoreType::MAT3)   ? 3
-                                                : 2;
-      CoreType colType = (rightType == CoreType::MAT4)   ? CoreType::FLOAT4
-                       : (rightType == CoreType::MAT3)   ? CoreType::FLOAT3
-                                                        : CoreType::FLOAT2;
-      OpCode colOp = (binop.op == BinaryOpType::ADD)      ? OP_FADD
-                   : (binop.op == BinaryOpType::SUBTRACT) ? OP_FSUB
-                                                          : OP_FDIV;
-
-      u16 splat = AllocateRegister();
-      builder.EmitInstruction(OP_VEC_CONSTRUCT, splat, left, left, left,
-                              left);
-      program.metadata[builder.currentInstruction - 1] = cols;
-      SetRegisterType(splat, colType);
-
-      u16 colDests[4] = {0, 0, 0, 0};
-      for (u32 c = 0; c < cols; c++) {
-        u16 idx = EmitConstantInt(static_cast<int>(c));
-        u16 colR = AllocateRegister();
-        SetRegisterType(colR, colType);
-        builder.EmitInstruction(OP_ARRAY_LOAD, colR, right, idx);
-
-        u16 colDest = AllocateRegister();
-        SetRegisterType(colDest, colType);
-        builder.EmitInstruction(colOp, colDest, splat, colR);
-        colDests[c] = colDest;
-      }
-
-      builder.EmitInstruction(OP_MAT_CONSTRUCT, dest, colDests[0],
-                              colDests[1], colDests[2], colDests[3]);
-      program.metadata[builder.currentInstruction - 1] = cols;
-      SetRegisterType(dest, rightType);
-      return dest;
-    }
-  } else if ((leftMask & TypeMasks::FLOAT_VECTORS) &&
-             (rightMask & TypeMasks::MATRIX_TYPES)) {
-    // Vector * Matrix with dimension handling
-    if (binop.op == BinaryOpType::MULTIPLY) {
-      op = OP_VEC_MAT_MUL;
-
-      u32 vecDim = GetVectorDimension(leftType);
-      u32 matDim = (rightType == CoreType::MAT4)   ? 4
-                   : (rightType == CoreType::MAT3) ? 3
-                                                   : 2;
-
-      if (vecDim < matDim) {
-        // Vector is smaller than matrix - extend, multiply, truncate
-        CoreType extendedType = (matDim == 4)   ? CoreType::FLOAT4
-                                : (matDim == 3) ? CoreType::FLOAT3
-                                                : CoreType::FLOAT2;
-        u16 extendedVec = AllocateRegister();
-        u16 zero = builder.EmitConstant(0.0f);
-
-        if (vecDim == 3 && matDim == 4) {
-          builder.EmitInstruction(OP_VEC_CONSTRUCT, extendedVec, left, zero);
-          program.metadata[builder.currentInstruction - 1] = 4;
-        } else if (vecDim == 2 && matDim == 4) {
-          builder.EmitInstruction(OP_VEC_CONSTRUCT, extendedVec, left, zero,
-                                  zero);
-          program.metadata[builder.currentInstruction - 1] = 4;
-        } else if (vecDim == 2 && matDim == 3) {
-          builder.EmitInstruction(OP_VEC_CONSTRUCT, extendedVec, left, zero);
-          program.metadata[builder.currentInstruction - 1] = 3;
-        } else {
-          extendedVec = left;
-          extendedType = leftType;
-        }
-        SetRegisterType(extendedVec, extendedType);
-
-        // Vector * Matrix
-        u16 fullResult = AllocateRegister();
-        builder.EmitInstruction(OP_VEC_MAT_MUL, fullResult, extendedVec,
-                                right);
-        SetRegisterType(fullResult, extendedType);
-
-        // Truncate back to original dimension
-        u32 shuffleMask = 0;
-        for (u32 i = 0; i < vecDim; i++) {
-          shuffleMask |= (i << (i * 8));
-        }
-        builder.EmitInstruction(OP_VEC_SHUFFLE, dest, fullResult, fullResult);
-        program.metadata[builder.currentInstruction - 1] =
-            shuffleMask | (vecDim << 24);
-        SetRegisterType(dest, leftType);
-        return dest;
-      } else {
-        // Dimensions match or vector is larger
-        resultType = leftType;
-        builder.EmitInstruction(op, dest, left, right);
-        SetRegisterType(dest, resultType);
-        return dest;
-      }
-    }
-  }
+  if ((leftMask | rightMask) & TypeMasks::MATRIX_TYPES)
+    return LowerMatrixBinaryOp(ref, dest, left, right);
 
   // The vector determines the width and component type. Convert an
   // integer scalar before building the vector, including a shift count.
