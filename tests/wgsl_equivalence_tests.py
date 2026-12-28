@@ -22,7 +22,7 @@ import struct
 import subprocess
 import sys
 
-from equivalence_common import compare_bytes, ordered_compute_outputs
+from equivalence_common import compare_bytes, ordered_compute_outputs, raster_textures
 from raster_reference import compare_raster_colors, raster_reference
 
 
@@ -69,7 +69,7 @@ def compare(actual: list[int], reference: list[int], kind: str, tolerance: float
 def raster_bindings(shaders: list[Path], config: dict) -> list[dict]:
     """Resolve logical slots through the reflection emitted for both stages."""
     buffers = {item["binding"]: item for item in config.get("resources", [])}
-    textures = {item["binding"]: item for item in config.get("textures", [])}
+    textures = {item["binding"] + item.get("array_index", 0): item for item in raster_textures(config)}
     entries = {}
     for shader in shaders:
         reflection = json.loads(shader.with_suffix(".wgsl.bindings.json").read_text())

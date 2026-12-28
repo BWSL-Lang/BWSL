@@ -1,9 +1,27 @@
-"""Shared compute pass ordering and numerical checks for Vulkan and WebGPU."""
+"""Shared test inputs and numerical checks for Vulkan and WebGPU."""
 from __future__ import annotations
 
 import math
 from pathlib import Path
 import struct
+
+
+def raster_textures(spec: dict) -> list[dict]:
+    """Order array elements for Vulkan and check the consecutive WGSL slots."""
+    items = sorted(spec.get("textures", []), key=lambda t: (t["binding"], t.get("array_index", 0)))
+    counts = {}
+    slots = set()
+    for item in items:
+        binding = item["binding"]
+        index = item.get("array_index", 0)
+        if index != counts.get(binding, 0):
+            raise ValueError(f"texture binding {binding} needs consecutive array indices starting at zero")
+        slot = binding + index
+        if slot in slots or not 0 <= slot < 32:
+            raise ValueError(f"overlapping or invalid texture slot {slot}")
+        slots.add(slot)
+        counts[binding] = index + 1
+    return items
 
 
 def ordered_compute_outputs(files: list[Path], name: str, spec: dict) -> list[Path]:

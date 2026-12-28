@@ -12,7 +12,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from equivalence_common import compare_bytes, ordered_compute_outputs
+from equivalence_common import compare_bytes, ordered_compute_outputs, raster_textures
 from raster_reference import compare_raster_colors, raster_reference
 
 
@@ -2322,13 +2322,16 @@ def _combine_hlsl_image_samplers(src: str) -> str:
 
 
 def convert_hlsl_to_spirv(hlsl_file: Path, out_spv: Path,
-                          stage: str = "comp") -> tuple[bool, str]:
+                          stage: str = "comp", sampler_base: int = 0) -> tuple[bool, str]:
     profile = _HLSL_PROFILE.get(stage)
     if profile is None:
         return False, f"unsupported stage for dxc: {stage}"
 
     src = hlsl_file.read_text(encoding="utf-8")
-    patched = _combine_hlsl_image_samplers(src)
+    # DXC disallows vk::combinedImageSampler on array declarations.
+    # Preserve the HLSL arrays and place the sampler registers in a
+    # separate range matching the Vulkan test runner.
+    patched = src if sampler_base else _combine_hlsl_image_samplers(src)
     input_path = hlsl_file
     if patched != src:
         input_path = hlsl_file.with_suffix(hlsl_file.suffix + ".vk")
@@ -2343,6 +2346,8 @@ def convert_hlsl_to_spirv(hlsl_file: Path, out_spv: Path,
     strip_padding = "bwsl_pad" in src
     dxc_options = ["-O0"] if HLSL_SPIRV_OPT else (
         ["-Oconfig=-O,--eliminate-dead-members"] if strip_padding else [])
+    if sampler_base:
+        dxc_options.extend(["-fvk-s-shift", str(sampler_base), "0"])
     unoptimized = out_spv.with_suffix(".unoptimized.spv") if HLSL_SPIRV_OPT else out_spv
     result = run_command([
         DXC, "-spirv", "-T", profile, "-E", "main",
@@ -2414,6 +2419,7 @@ def dispatch_raster(runner: Path, vert_spv: Path, frag_spv: Path,
                     output_bin: Path, spec: dict,
                     resource_bins: list[tuple[str, int, Path]] | None = None,
                     texture_bins: list[tuple[Path, int, int, int]] | None = None,
+                    sampler_base: int = 0,
                     depth_output_bin: Path | None = None,
                     vbo_spec: tuple[Path, int, int, list[tuple[int, str, int]]]
                                 | None = None
@@ -2425,8 +2431,9 @@ def dispatch_raster(runner: Path, vert_spv: Path, frag_spv: Path,
     descriptor binding, visible to both vertex and fragment stages.
 
     texture_bins: list of (path, width, height, binding) tuples. Each texture
-    is uploaded as an RGBA8_UNORM 2D image bound as a COMBINED_IMAGE_SAMPLER
-    at the given binding, with a nearest-clamp sampler.
+    is uploaded as an RGBA8_UNORM 2D image, with a nearest-clamp sampler.
+    Repeated bindings populate consecutive descriptor array elements.
+    A nonzero sampler_base separates the samplers from the images.
 
     depth_output_bin: optional path for float32 depth-buffer readback when
     the spec enables depth testing.
@@ -2461,6 +2468,8 @@ def dispatch_raster(runner: Path, vert_spv: Path, frag_spv: Path,
     for kind, binding, path in (resource_bins or []):
         flag = "--raster-ssbo" if kind == "ssbo" else "--raster-ubo"
         args += [flag, str(path), str(binding)]
+    if sampler_base:
+        args += ["--raster-sampler-base", str(sampler_base)]
     for path, width, height, binding in (texture_bins or []):
         args += ["--raster-tex2d", str(path), str(width), str(height),
                  str(binding)]
@@ -2535,6 +2544,15 @@ def run_raster_equiv_test(test_name: str, test_out: Path, spec: dict,
                 print(f"       {msg_v}")
                 return False
 
+    try:
+        textures = raster_textures(spec)
+    except (ValueError, KeyError) as error:
+        print(f"[{RED}FAIL{NC}] {test_name} ({error})")
+        return False
+    # BWSL has 32 resource slots. Keep DXC's separate sampler bindings
+    # above all of them for raster cases with descriptor arrays.
+    hlsl_sampler_base = 32 if any("array_index" in tex for tex in textures) else 0
+
     # Backend -> (vert_spv_path, frag_spv_path) pair.
     backends: dict[str, tuple[Path, Path]] = {
         "spirv": (native_vert[0], native_frag[0]),
@@ -2553,12 +2571,13 @@ def run_raster_equiv_test(test_name: str, test_out: Path, spec: dict,
             continue
         vert_spv = test_out / f"{test_name}_{cross_name}_vert.spv"
         frag_spv = test_out / f"{test_name}_{cross_name}_frag.spv"
-        ok_v, msg_v = converter(vert_src[0], vert_spv, stage=stage_vert)
+        options = {"sampler_base": hlsl_sampler_base} if cross_name == "hlsl" else {}
+        ok_v, msg_v = converter(vert_src[0], vert_spv, stage=stage_vert, **options)
         if not ok_v:
             if verbose:
                 print(f"       {YELLOW}{cross_name.upper()} vert -> SPIR-V skipped{NC}: {msg_v}")
             continue
-        ok_f, msg_f = converter(frag_src[0], frag_spv, stage=stage_frag)
+        ok_f, msg_f = converter(frag_src[0], frag_spv, stage=stage_frag, **options)
         if not ok_f:
             if verbose:
                 print(f"       {YELLOW}{cross_name.upper()} frag -> SPIR-V skipped{NC}: {msg_f}")
@@ -2597,10 +2616,9 @@ def run_raster_equiv_test(test_name: str, test_out: Path, spec: dict,
 
     # Materialize raster textures. Accepts RGBA8 pixel data either as raw
     # bytes, as a list of [r,g,b,a] quads in 0..255, or as "values" of length
-    # width*height*4 in 0..255. A single image is shared across all backends
-    # since every descriptor layout matches after the HLSL rewrite pass.
+    # width*height*4 in 0..255. Upload the same pixels on every backend.
     texture_bins: list[tuple[Path, int, int, int]] = []
-    for i, tex in enumerate(spec.get("textures", [])):
+    for i, tex in enumerate(textures):
         binding = int(tex["binding"])
         w = int(tex["width"])
         h = int(tex["height"])
@@ -2720,6 +2738,7 @@ def run_raster_equiv_test(test_name: str, test_out: Path, spec: dict,
         ok, msg = dispatch_raster(runner, vs, fs, out_bin, spec,
                                   resource_bins=resource_bins,
                                   texture_bins=texture_bins,
+                                  sampler_base=hlsl_sampler_base if backend == "hlsl" else 0,
                                   depth_output_bin=depth_bin,
                                   vbo_spec=vbo_spec)
         if not ok:

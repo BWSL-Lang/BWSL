@@ -54,7 +54,10 @@
 //
 //   Each --raster-tex2d entry uploads FILE (tightly-packed RGBA8_UNORM,
 //   4 bytes per texel, W*H*4 bytes total) into a sampled 2D image at the
-//   given binding as a COMBINED_IMAGE_SAMPLER. The sampler is hardcoded
+//   given binding. Repeated bindings fill a descriptor array in argument
+//   order. By default these are combined image samplers. A nonzero
+//   --raster-sampler-base N binds separate samplers at N + binding for
+//   HLSL texture arrays compiled with -fvk-s-shift. Sampling is fixed
 //   to nearest filtering with clamp-to-edge addressing and no mipmaps so
 //   fetches are bit-exact across backends.
 //
@@ -68,6 +71,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -201,6 +205,7 @@ struct Args {
     uint32_t binding = 0;
   };
   std::vector<RasterTexture> raster_textures;
+  uint32_t raster_sampler_base = 0;
 
   // MRT: N color attachments (all RGBA32F).
   uint32_t color_attachment_count = 1;
@@ -304,6 +309,9 @@ Args parse_args(int argc, char **argv) {
       need(++i);
       t.binding = static_cast<uint32_t>(std::strtoul(argv[i], nullptr, 10));
       a.raster_textures.push_back(t);
+    } else if (f == "--raster-sampler-base") {
+      need(++i);
+      a.raster_sampler_base = static_cast<uint32_t>(std::strtoul(argv[i], nullptr, 10));
     } else if (f == "--raster-mrt") {
       need(++i);
       a.color_attachment_count =
@@ -699,7 +707,7 @@ int run_raster(const Args &args) {
                                    : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER});
   }
 
-  // ===== Sampled 2D images (COMBINED_IMAGE_SAMPLER) =====
+  // ===== Sampled 2D images =====
   struct SampledTexture {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -709,7 +717,12 @@ int run_raster(const Args &args) {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t binding = 0;
+    uint32_t array_element = 0;
   };
+  const uint32_t sampler_base = args.raster_sampler_base;
+  const auto image_type = sampler_base ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
+                                       : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  std::map<uint32_t, uint32_t> texture_counts;
   std::vector<SampledTexture> textures;
   textures.reserve(args.raster_textures.size());
   for (const auto &rt : args.raster_textures) {
@@ -730,6 +743,9 @@ int run_raster(const Args &args) {
     t.width = rt.width;
     t.height = rt.height;
     t.binding = rt.binding;
+    t.array_element = texture_counts[rt.binding]++;
+    if (sampler_base && (t.binding >= sampler_base || t.binding > UINT32_MAX - sampler_base))
+      die("raster-tex2d: invalid separate sampler binding");
 
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -792,13 +808,18 @@ int run_raster(const Args &args) {
     b.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     dsl_bindings.push_back(b);
   }
-  for (const auto &tx : textures) {
+  for (const auto &[binding, count] : texture_counts) {
     VkDescriptorSetLayoutBinding b{};
-    b.binding = tx.binding;
-    b.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    b.descriptorCount = 1;
+    b.binding = binding;
+    b.descriptorType = image_type;
+    b.descriptorCount = count;
     b.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     dsl_bindings.push_back(b);
+    if (sampler_base) {
+      b.binding += sampler_base;
+      b.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+      dsl_bindings.push_back(b);
+    }
   }
 
   VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
@@ -846,8 +867,9 @@ int run_raster(const Args &args) {
                             ubo_count * num_sets});
     }
     if (tex_count > 0) {
-      pool_sizes.push_back({VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                            tex_count * num_sets});
+      pool_sizes.push_back({image_type, tex_count * num_sets});
+      if (sampler_base)
+        pool_sizes.push_back({VK_DESCRIPTOR_TYPE_SAMPLER, tex_count * num_sets});
     }
     VkDescriptorPoolCreateInfo dpci{
         VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -891,10 +913,16 @@ int run_raster(const Args &args) {
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         w.dstSet = dsets[s];
         w.dstBinding = textures[t].binding;
+        w.dstArrayElement = textures[t].array_element;
         w.descriptorCount = 1;
-        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w.descriptorType = image_type;
         w.pImageInfo = &img_infos[idx];
         writes.push_back(w);
+        if (sampler_base) {
+          w.dstBinding += sampler_base;
+          w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+          writes.push_back(w);
+        }
       }
     }
     vkUpdateDescriptorSets(ctx.dev, (uint32_t)writes.size(), writes.data(), 0,
