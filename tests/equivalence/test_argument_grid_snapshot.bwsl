@@ -1,0 +1,22 @@
+pipeline ArgumentGridSnapshot {
+    resources { output: buffer<int> }
+    replace :: (int^ x) -> int {
+        x^ = 42;
+        return 5;
+    }
+    score :: (int[2][2] grid, int bonus) -> int {
+        return grid[0][1] + grid[1][1] + bonus;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int[2][2] values = {1, 2, 3, 4};
+            uint base = i * 3u;
+            resources.output[base] = score(values, replace(^values[i][1]));
+            resources.output[base + 1u] = values[0][1];
+            resources.output[base + 2u] = values[1][1];
+        }
+    }
+}
