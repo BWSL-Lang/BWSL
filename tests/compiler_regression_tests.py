@@ -49,6 +49,65 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         mods = root / "mods"
         mods.mkdir()
 
+        # Pulling three vertex streams shifts the last uniform beyond Metal
+        # buffer 30. The second layout also fills every low set-zero gap
+        # with textures, so an array has to move without splitting it.
+        for layout, gap in (("sparse", "sampler"), ("full", "texture2D")):
+            padding = "\n".join(f"unused{i}: texture2D" for i in range(24))
+            source = _write_lf(root / f"{layout}.bwsl", f"""pipeline Bindings {{
+    attributes {{ position: float x: float y: float }}
+    resources {{
+        layers: texture2D[3]
+        {padding}
+        gap: {gap}
+        scale: float
+        data: buffer<float>
+    }}
+    pass "P" {{
+        use attributes {{ position, x, y }}
+        use resources {{ layers, scale, data }}
+        vertex {{
+            float p = attributes.position + attributes.x + attributes.y;
+            output.position = float4(p * resources.scale + resources.data[0]);
+        }}
+        fragment {{
+            output.color = sample_lod(resources.layers[1], float2(0.5), 0.0) * resources.scale;
+        }}
+    }}
+}}""")
+            directory = root / layout
+            result = _run([compiler, source, "-spv", "-metal", "-bindings", "-validation", "strict",
+                           "-o", directory], root)
+            if result.returncode:
+                check(f"vertex_buffer_{layout}", False, result.stdout)
+                continue
+            metadata = json.loads((directory / f"{layout}.bindings.json").read_text())
+            resources = {r["name"]: r for r in metadata["resources"]}
+            scale = resources["scale"]["binding"]
+            storage = resources["data"]["binding"]
+            texture = resources["layers"]["binding"]
+            check(f"vertex_buffer_{layout}", 3 <= scale < 31 and storage == 29 and scale != storage
+                  and resources["layers"]["count"] == 3 and scale not in range(texture, texture + 3)
+                  and (layout == "full" or texture == 3), str(resources))
+            for stage in ("vert", "frag"):
+                base = directory / f"{layout}.{stage}"
+                metal = Path(f"{base}.metal").read_text()
+                buffers = sorted(map(int, re.findall(r"\[\[buffer\((\d+)\)\]\]", metal)))
+                descriptors = {}
+                for op, args in instructions(Path(f"{base}.spv")):
+                    if op == 71 and args[1] in (33, 34):  # OpDecorate Binding / DescriptorSet
+                        descriptors.setdefault(args[0], {})[args[1]] = args[2]
+                pairs = sorted((d[34], d[33]) for d in descriptors.values())
+                expected = [(0, scale)]
+                if stage == "vert":
+                    expected += [(0, 0), (0, 1), (0, 2), (1, storage)]
+                else:
+                    expected += [(0, texture)]
+                check(f"vertex_buffer_{layout}_{stage}", pairs == sorted(expected)
+                      and buffers == (sorted([0, 1, 2, storage, scale]) if stage == "vert" else [scale])
+                      and (stage == "vert" or f"[[texture({texture})]]" in metal),
+                      f"SPIR-V={pairs} Metal={buffers} reflection={resources}")
+
         # Standalone fragment compilation still needs the vertex stage's
         # sparse locations, types and interpolation, even with no WGSL output.
         source = _write_lf(root / "select.bwsl", """pipeline Selected {
