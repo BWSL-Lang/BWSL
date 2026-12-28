@@ -161,6 +161,17 @@ CASES = {
     "pointer_fallback": ("float x=1.0; float^ p = ^x; p^ = 7.0; output.color=float4(x);", [7]*4),
     "boolean_not": ("bool b=input.uv.x<0.0;output.color=float4(!b?1.0:0.0);",
                     [v for _ in range(4) for x in (0,0,1,1) for v in [x]*4]),
+    "vector_constructor_conversions": (
+        "int n=int((input.uv.x+1.0)*2.0);int4 v=int4(n,1,2,3);"
+        "int2 m=int2(v>int4(1,0,2,4));"
+        "output.color=float4(m,float2(v));",
+        [v for _ in range(4) for n in range(4) for v in (float(n>1),1,n,1)]),
+    "vector_boolean_conversions": (
+        "int n=int((input.uv.x+1.0)*2.0);int2 v=int2(n,n-1);"
+        "bool2 a=bool2(v);bool2 b=v<=int2(1);"
+        "output.color=float4(a && b, (a || b) != (v == int2(2)));",
+        [float(v) for _ in range(4) for n in range(4)
+         for v in (n == 1, n in (0, 2), n != 2, n != 3)]),
     "scalar_bool_casts": (
         "int n=int((input.uv.x+1.0)*2.0);"
         "output.color=float4(float(bool(n)),float(int(bool(n-1))),"

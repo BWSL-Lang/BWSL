@@ -116,10 +116,16 @@ static constexpr OpInfo INT_OPS[] = {
 };
 
 // Comparison ops: OP_FEQ (0x50) through OP_UGE (0x5F)
-static constexpr const char* CMP_OPS[] = {
-    "==", "!=", "<", "<=", ">", ">=",  // Float: FEQ, FNE, FLT, FLE, FGT, FGE
-    "==", "!=", "<", "<=", ">", ">=",  // Int: IEQ, INE, ILT, ILE, IGT, IGE
-    "<", "<=", ">", ">=",              // Uint: ULT, ULE, UGT, UGE
+struct ComparisonOp {
+    const char* scalar;
+    const char* vector;
+};
+static constexpr ComparisonOp CMP_OPS[] = {
+    {"==", "equal"}, {"!=", "notEqual"}, {"<", "lessThan"}, {"<=", "lessThanEqual"},
+    {">", "greaterThan"}, {">=", "greaterThanEqual"},  // float
+    {"==", "equal"}, {"!=", "notEqual"}, {"<", "lessThan"}, {"<=", "lessThanEqual"},
+    {">", "greaterThan"}, {">=", "greaterThanEqual"},  // int, bool
+    {"<", "lessThan"}, {"<=", "lessThanEqual"}, {">", "greaterThan"}, {">=", "greaterThanEqual"}, // uint
 };
 
 // Bitwise ops: OP_AND (0x40) through OP_REVERSE_BITS (0x4A)

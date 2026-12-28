@@ -1,0 +1,7 @@
+pipeline InvalidVectorConstructor {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            float3 x = float3(mat3(1.0));
+        }
+    }
+}

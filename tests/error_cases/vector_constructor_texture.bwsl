@@ -1,0 +1,9 @@
+pipeline InvalidVectorConstructor {
+    resources { tex: texture2D }
+    pass "P" {
+        use resources { tex }
+        compute "C" [1, 1, 1] {
+            float3 x = float3(resources.tex);
+        }
+    }
+}

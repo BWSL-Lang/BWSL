@@ -1132,6 +1132,9 @@ struct IRLowering {
   u16 TryFoldScalarArithmetic(OpCode op, u16 left, u16 right);
   void RecordConstantVector(u16 reg);
   u16 SplatScalar(u16 scalar, CoreType vectorType);
+  void TruncateVector(u16 dest, u16 value, CoreType vectorType);
+  u16 NumberToBool(u16 dest, u16 value);
+  u16 BoolToNumber(u16 dest, u16 value, CoreType numericType);
   void ResizeFloatVector(u16 dest, u16 value, CoreType vectorType);
   bool GetConstantVectorComponents(u16 reg, u16 components[4], u32 *width);
   u16 TryFoldVectorArithmetic(OpCode op, u16 left, u16 right);

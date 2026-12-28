@@ -1103,6 +1103,17 @@ void GLESBuilder::EmitInstruction(u32 instIdx) {
 
     out.NL(indent);
 
+    // GLSL vector equality with == reduces to one bool. BWSL comparisons
+    // are lane-wise, including those used to construct a boolean mask.
+    if (opcode >= IR::OP_FEQ && opcode <= IR::OP_UGE) {
+        const auto& comparison = CMP_OPS[opcode - IR::OP_FEQ];
+        if (GLESComponentCount(Type(instIdx)) > 1)
+            EmitFuncAssign(instIdx, dest, comparison.vector, 2);
+        else
+            EmitBinaryAssign(instIdx, dest, comparison.scalar);
+        return;
+    }
+
     // Handle different instruction categories
     switch (opcode) {
         // ===== Control Flow =====
@@ -1483,40 +1494,30 @@ void GLESBuilder::EmitInstruction(u32 instIdx) {
             EmitFuncAssign(instIdx, dest, "radians", 1);
             return;
 
-        // ===== Comparison =====
-        case IR::OP_FEQ: case IR::OP_IEQ:
-            EmitBinaryAssign(instIdx, dest, "==");
-            return;
-        case IR::OP_FNE: case IR::OP_INE:
-            EmitBinaryAssign(instIdx, dest, "!=");
-            return;
-        case IR::OP_FLT: case IR::OP_ILT: case IR::OP_ULT:
-            EmitBinaryAssign(instIdx, dest, "<");
-            return;
-        case IR::OP_FLE: case IR::OP_ILE: case IR::OP_ULE:
-            EmitBinaryAssign(instIdx, dest, "<=");
-            return;
-        case IR::OP_FGT: case IR::OP_IGT: case IR::OP_UGT:
-            EmitBinaryAssign(instIdx, dest, ">");
-            return;
-        case IR::OP_FGE: case IR::OP_IGE: case IR::OP_UGE:
-            EmitBinaryAssign(instIdx, dest, ">=");
-            return;
-
-        // ===== Bitwise (logical on bool scalars, which GLSL requires) =====
-        case IR::OP_AND: {
-            bool logical = static_cast<CoreType>(Type(instIdx)) == CoreType::BOOL;
-            EmitBinaryAssign(instIdx, dest, logical ? "&&" : "&");
-            return;
-        }
-        case IR::OP_OR: {
-            bool logical = static_cast<CoreType>(Type(instIdx)) == CoreType::BOOL;
-            EmitBinaryAssign(instIdx, dest, logical ? "||" : "|");
-            return;
-        }
+        case IR::OP_AND:
+        case IR::OP_OR:
         case IR::OP_XOR: {
-            bool logical = static_cast<CoreType>(Type(instIdx)) == CoreType::BOOL;
-            EmitBinaryAssign(instIdx, dest, logical ? "^^" : "^");
+            const auto type = static_cast<CoreType>(Type(instIdx));
+            if (CoreTypeScalarType(type) != CoreType::BOOL) {
+                EmitBinaryAssign(instIdx, dest, BIT_OPS[opcode - IR::OP_AND].str);
+                return;
+            }
+            const char* op = opcode == IR::OP_AND ? "&&" : opcode == IR::OP_OR ? "||" : "^^";
+            if (type == CoreType::BOOL) {
+                EmitBinaryAssign(instIdx, dest, op);
+                return;
+            }
+            EmitRegWithDecl(dest);
+            out.Lit(" = ");
+            EmitType(Type(instIdx));
+            out.Chr('(');
+            for (u32 lane = 0; lane < CoreTypeScalarComponentCount(type); ++lane) {
+                if (lane) out.Lit(", ");
+                EmitExpr(Op(instIdx, 0)); out.Chr('.'); out.Chr(Str::SWIZZLE[lane]);
+                out.Chr(' '); out.Str(op); out.Chr(' ');
+                EmitExpr(Op(instIdx, 1)); out.Chr('.'); out.Chr(Str::SWIZZLE[lane]);
+            }
+            out.Lit(");");
             return;
         }
         case IR::OP_NOT: {
