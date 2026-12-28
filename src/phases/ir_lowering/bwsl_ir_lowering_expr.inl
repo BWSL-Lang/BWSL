@@ -651,6 +651,10 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
     return pointer;
   }
 
+  if (unop.op == UnaryOpType::PRE_INCREMENT || unop.op == UnaryOpType::POST_INCREMENT ||
+      unop.op == UnaryOpType::PRE_DECREMENT || unop.op == UnaryOpType::POST_DECREMENT)
+    CaptureTargetIndices(unop.operand);
+
   u16 operand = unop.op == UnaryOpType::DEREFERENCE
                     ? LowerExpression(unop.operand) : LowerNonArrayExpression(unop.operand);
   u16 dest = AllocateRegister();

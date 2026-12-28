@@ -835,6 +835,7 @@ struct IRLowering {
   // std140 alignment rules
   u32 GetTypeAlignment(CoreType type);
 
+  void CaptureTargetIndices(NodeRef target);
   void LowerAssignment(NodeRef ref);
   void StoreLValue(NodeRef target, u16 valueReg,
                    InterpolationMode interpolation = InterpolationMode::Default,
