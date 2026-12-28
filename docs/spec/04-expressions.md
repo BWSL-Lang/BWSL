@@ -112,6 +112,10 @@ The parser accepts:
 
 Compound assignments apply the corresponding binary operation and store its
 result. The target, including any index expression, is evaluated once.
+The load and store use the same indices even if a later subscript or the
+right operand changes an index variable. For example, `values[i] += i++`
+adds the original value of `i` to the element at that original index.
+Prefix and postfix updates also evaluate their target once.
 
 ## Special Namespaces
 
