@@ -10,12 +10,17 @@ using Utils::DecodeSwizzleByHash;
 
 // Reports an error and returns false if a swizzle on a vector of
 // `vectorType` uses a component past its end, e.g. .z or .xyzw on a float2.
-// Scalars are left to the callers. `node` is the swizzle's member access.
+// The single .x or .r of a scalar is an identity.
 inline bool CheckSwizzleInRange(IRLowering *lowering, NodeRef node,
                                 CoreType vectorType, const u8 *indices,
                                 u32 length) {
     u32 count = lowering->GetVectorDimension(vectorType);
-    if (count < 2) return true;
+    if (count < 2) {
+        if (!(mask(vectorType) & TypeMasks::SCALAR_TYPES) || (length == 1 && indices[0] == 0))
+            return true;
+        lowering->ReportErrorAt(node, "Error: a scalar only has the single component .x or .r\n");
+        return false;
+    }
     for (u32 i = 0; i < length; i++) {
         if (indices[i] >= count) {
             char msg[192];
@@ -1153,7 +1158,9 @@ inline void IRLowering::LowerAssignment(NodeRef ref) {
         GetRegisterType(oldValue) == CoreType::INVALID) return;
     nodeRegisters.Set(ast->GetBinaryOp(assign.value).left.packed, oldValue);
   }
+  const auto errorsBefore = diagnostics.size();
   u16 valueReg = LowerExpression(assign.value);
+  if (diagnostics.size() != errorsBefore) return;
   StoreLValue(assign.target, valueReg, assign.interpolation, assign.sampling);
 }
 
@@ -1402,7 +1409,7 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
         }
         if (baseObj.identifierKind == SpecialIdentifier::OUTPUT) {
           u32 outputNameHash = baseAccess.member.nameHash;
-          CoreType outputType = ResolveOutputTypeForLoad(outputNameHash);
+          CoreType outputType = PartialOutputType(outputNameHash);
 
           const char *nameStr = nullptr;
           char nameBuf[32] = {0};
@@ -2790,13 +2797,21 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
       ReportErrorAt(ref, "Error: output.* is not available in compute shaders\n");
       return InvalidValue();
     }
-    u16 dest = AllocateRegister();
     u32 nameHash = access.member.nameHash;
-    u32 slot = ResolveOutputSlotForLoad(nameHash);
-    CoreType outputType = ResolveOutputTypeForLoad(nameHash);
+    const u32 slot = FindOutputSlot(nameHash);
+    if (slot == INVALID_INDEX && currentStage == ShaderStage::Fragment) {
+      ReportErrorAt(ref, "Error: fragment output load refers to an undeclared output\n");
+      return InvalidValue();
+    }
+    if (slot == INVALID_INDEX || writtenOutputTypes[slot] == CoreType::INVALID) {
+      ReportErrorAt(ref, ("Error: output." + access.member.ToString() +
+                          " is read before its first assignment in this stage\n").c_str());
+      return InvalidValue();
+    }
+    u16 dest = AllocateRegister();
     builder.EmitInstruction(OP_LOAD_OUTPUT, dest, (u16)slot);
     program.metadata[builder.currentInstruction - 1] = nameHash;
-    SetRegisterType(dest, outputType);
+    SetRegisterType(dest, writtenOutputTypes[slot]);
     return dest;
   }
 
@@ -3336,6 +3351,13 @@ inline u32 IRLowering::ResolveOutputSlotForStore(
     NodeRef diagnosticNode) {
   const bool decorated = interpolation != InterpolationMode::Default ||
                          sampling != InterpolationSampling::Center;
+  auto reportTypeConflict = [&](CoreType previous) {
+    std::string message = "Error: conflicting types for stage output '";
+    message += nameStr && *nameStr ? nameStr : "<unnamed>";
+    message += "': first assigned as " + SourceTypeName(previous) +
+               ", now assigned " + SourceTypeName(valueType) + "\n";
+    ReportErrorAt(diagnosticNode, message.c_str());
+  };
   if (currentStage == ShaderStage::Fragment && !IsBuiltinOutput(nameHash)) {
     char msg[256];
     if (nameStr && nameStr[0] != '\0') {
@@ -3347,13 +3369,20 @@ inline u32 IRLowering::ResolveOutputSlotForStore(
                "Error: fragment output is not declared in this pass's outputs block\n");
     }
     ReportErrorAt(diagnosticNode, msg);
-    return OutputSlot::COLOR;
+    return INVALID_INDEX;
   }
   if (IsBuiltinOutput(nameHash)) {
     if (decorated) {
       ReportError("Error: interpolation decorators can only be used on vertex-to-fragment varyings\n");
     }
-    return GetBuiltinOutputSlot(nameHash);
+    const u32 slot = GetBuiltinOutputSlot(nameHash);
+    const CoreType previous = writtenOutputTypes[slot];
+    if (previous != CoreType::INVALID && previous != valueType) {
+      reportTypeConflict(previous);
+      return INVALID_INDEX;
+    }
+    writtenOutputTypes[slot] = valueType;
+    return slot;
   }
   if (interpolation == InterpolationMode::NoPerspective &&
       !IsPerspectiveInterpolationType(valueType)) {
@@ -3398,19 +3427,12 @@ inline u32 IRLowering::ResolveOutputSlotForStore(
                     "Error: conflicting interpolation decorators for varying\n");
     }
     if (typeConflict) {
-      // The varying's type is inferred from its first assignment; a later
-      // store of another type would only fail in SPIR-V validation.
-      char msg[256];
-      snprintf(msg, sizeof(msg),
-               "Error: conflicting types for stage output '%s': first assigned "
-               "as %s, now assigned %s\n",
-               (nameStr && nameStr[0] != '\0') ? nameStr : "<unnamed>",
-               SourceTypeName(existingType).c_str(),
-               SourceTypeName(valueType).c_str());
-      ReportErrorAt(diagnosticNode, msg);
+      reportTypeConflict(existingType);
+      return INVALID_INDEX;
     }
     u32 slot = OutputSlot::VARYING0 + varyingIndex;
     if (slot < 32) {
+      writtenOutputTypes[slot] = valueType;
       program.outputInterpolations[slot] = static_cast<u8>(
           currentPassVaryings->GetInterpolation(varyingIndex));
       program.outputSamplings[slot] = static_cast<u8>(
@@ -3455,11 +3477,7 @@ inline void IRLowering::CheckVaryingGLName(u32 varyingIndex,
   }
 }
 
-inline u32 IRLowering::ResolveOutputSlotForLoad(u32 nameHash) {
-  if (currentStage == ShaderStage::Fragment && !IsBuiltinOutput(nameHash)) {
-    ReportError("Error: fragment output load refers to an undeclared output\n");
-    return OutputSlot::COLOR;
-  }
+inline u32 IRLowering::FindOutputSlot(u32 nameHash) {
   if (IsBuiltinOutput(nameHash)) {
     return GetBuiltinOutputSlot(nameHash);
   }
@@ -3469,20 +3487,16 @@ inline u32 IRLowering::ResolveOutputSlotForLoad(u32 nameHash) {
       return OutputSlot::VARYING0 + (u32)varyingIndex;
     }
   }
-  return OutputSlot::VARYING0;
+  return INVALID_INDEX;
 }
 
-inline CoreType IRLowering::ResolveOutputTypeForLoad(u32 nameHash) {
-  CoreType builtinType = GetBuiltinOutputType(nameHash);
-  if (builtinType != CoreType::INVALID) {
-    return builtinType;
-  }
-  if (currentPassVaryings && currentStage == ShaderStage::Vertex) {
-    s32 varyingIndex = currentPassVaryings->GetSlot(nameHash);
-    if (varyingIndex >= 0) {
-      return currentPassVaryings->GetType((u32)varyingIndex);
-    }
-  }
+inline CoreType IRLowering::PartialOutputType(u32 nameHash) {
+  const u32 slot = FindOutputSlot(nameHash);
+  if (slot != INVALID_INDEX && writtenOutputTypes[slot] != CoreType::INVALID)
+    return writtenOutputTypes[slot];
+  const CoreType declared = GetBuiltinOutputType(nameHash);
+  if (declared != CoreType::INVALID) return declared;
+  // Preserve the existing type of a first write through a swizzle.
   return CoreType::FLOAT4;
 }
 

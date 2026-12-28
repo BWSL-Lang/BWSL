@@ -12,6 +12,7 @@
 #include "core/bwsl_resource_reflection.h"
 #include "core/bwsl_symbol_table.h"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cctype>
 #include <cmath>
@@ -527,6 +528,9 @@ struct IRLowering {
 
   // Current pass varying context for vertex-to-fragment data flow
   PassVaryingContext *currentPassVaryings = nullptr;
+  // Slots overlap between stages. Only writes in this stage establish a
+  // readable value, including the type of the implicit fragment color.
+  std::array<CoreType, 32> writtenOutputTypes{};
 
   // Source base for string extraction (used for varying names in GLES output)
   const char *sourceBase = nullptr;
@@ -1169,9 +1173,8 @@ struct IRLowering {
                                 InterpolationSampling sampling,
                                 NodeRef diagnosticNode = NodeRef::Null());
 
-  u32 ResolveOutputSlotForLoad(u32 nameHash);
-
-  CoreType ResolveOutputTypeForLoad(u32 nameHash);
+  u32 FindOutputSlot(u32 nameHash);
+  CoreType PartialOutputType(u32 nameHash);
 
   u32 GetAttributeIndex(u32 nameHash);
   const DeclaredBounds *GetAttributeBounds(u32 nameHash);

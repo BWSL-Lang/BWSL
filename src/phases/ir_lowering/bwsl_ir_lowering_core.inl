@@ -112,6 +112,7 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   diagnosticStream = nullptr;
   diagnosticPassName.clear();
   currentPassData = nullptr;
+  writtenOutputTypes.fill(CoreType::INVALID);
   currentStructMethodTypeHash = 0;
   currentStructMethodSelfReg = 0xFFFF;
   currentStructMethodIsConst = false;
@@ -535,6 +536,7 @@ inline void IRLowering::RecordWorkgroupSize() {
 }
 
 inline void IRLowering::LowerShaderStage(NodeRef stageRef) {
+  writtenOutputTypes.fill(CoreType::INVALID);
   const ShaderStageData &stage = ast->GetShaderStage(stageRef);
   if (!stage.body.IsNull()) {
     LowerBlock(stage.body);

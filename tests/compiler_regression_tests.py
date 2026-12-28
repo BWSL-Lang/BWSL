@@ -123,11 +123,23 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
                 ("pointer", "int k = 1; output.p = ^k;", "cannot store a pointer"),
                 ("mask", "output.bits = int2(1) == int2(2);", "varyings must be numeric"),
                 ("matrix", "output.m = mat3(1.0);", "varyings must be numeric"),
+                ("unknown_read", "output.a = float4(1.0); output.b = output.typo;",
+                 "output.typo is read before its first assignment"),
+                ("unknown_update", "output.a = float4(1.0); output.b += output.a;",
+                 "output.b is read before its first assignment"),
+                ("scalar_swizzle", "output.a = 1.0; output.a.z = 2.0;", "scalar only has"),
             )),
             ("fragment", (
                 ("bool", "output.color = true;", "fragment color outputs must be numeric"),
                 ("struct", "output.color = Pair(1.0, 2.0);", "fragment color outputs must be numeric"),
                 ("matrix", "output.color = mat2(1.0);", "fragment color outputs must be numeric"),
+                ("unassigned", "output.color = output.color + float4(1.0);",
+                 "output.color is read before its first assignment"),
+                ("unknown_read", "output.color = output.typo;", "undeclared output"),
+                ("width", "output.color = float2(1.0); output.color = float4(0.0);",
+                 "first assigned as float2, now assigned float4"),
+                ("type", "output.color = 1; output.color = 2u;", "first assigned as int, now assigned uint"),
+                ("swizzle", "output.color = uint2(1u); output.color.z = 1u;", "out of range for UINT2"),
             )),
             ('compute "C" [1,1,1]', (
                 ("store", "output.value = 1;", "output.* is not available in compute"),
@@ -145,6 +157,27 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
 """.replace("STAGE", stage)
             for name, body, expected in cases:
                 check_lowering_error(f"stage_{stage.split()[0]}_{name}", shader, body, expected)
+
+        # A legacy color has the type of its first write. Reading it as
+        # float4 on a later update used to emit mismatched loads and stores.
+        for kind in ("int", "uint", "float", "int2", "uint3", "float2"):
+            source = _write_lf(root / f"color_{kind}.bwsl", f"""pipeline Color {{
+    pass "P" {{
+        vertex {{ output.position = float4(1.0); }}
+        fragment {{
+            output.color = {kind}(2);
+            {kind} copy = output.color;
+            output.color += copy;
+            output.color++;
+        }}
+    }}
+}}
+""")
+            for policy in ("default", "off"):
+                flags = [] if policy == "default" else ["--optimizations", "off"]
+                result = _run([compiler, source, "-spv", "-wgsl", "-validation", "strict",
+                               "-o", root, *flags], root)
+                check(f"color_read_{kind}_{policy}", result.returncode == 0, result.stdout)
 
         # Constant coordinates are checked before flattening, even when
         # the resulting linear index would refer to a different valid row.
