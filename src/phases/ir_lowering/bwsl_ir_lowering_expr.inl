@@ -29,7 +29,7 @@ inline u16 IRLowering::LowerNonArrayExpression(NodeRef ref) {
   return EmitConstantInt(0);
 }
 
-inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
+inline u16 IRLowering::LowerExpression(NodeRef ref, ExpressionUse use) {
     SourceNodeGuard sourceGuard(builder, ref);
   if (ref.IsNull())
     return 0;
@@ -196,13 +196,13 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
   }
   case ASTNodeType::FUNCTION_CALL:
     result = LowerFunctionCall(ref);
-    if (!discardResult && GetRegisterType(result) == CoreType::VOID) {
+    if (use != ExpressionUse::Statement && GetRegisterType(result) == CoreType::VOID) {
       ReportErrorAt(ref, "Error: a void call cannot be used as a value\n");
       SetRegisterType(result, CoreType::INVALID);
     }
     break;
   case ASTNodeType::MEMBER_ACCESS:
-    result = LowerMemberAccess(ref);
+    result = LowerMemberAccess(ref, use);
     break;
   case ASTNodeType::ARRAY_ACCESS:
     result = LowerArrayAccess(ref);

@@ -28,6 +28,12 @@ Current intended model:
   Payload types and imports may be declared later in the same pipeline or module body.
 - `resources.*` names are pipeline-scoped.
 - A resource declaration gives a name plus a type.
+- Index a storage buffer or fixed-size uniform array to read an element.
+  Storage buffers allow writes to indexed elements and their fields.
+  A uniform array such as `weights: float[3]` also provides
+  `resources.weights.length` and supports `for (weight in resources.weights)`.
+  Each iteration receives a local copy. Unsized storage buffers have no
+  compile-time length.
 - Pipeline `resources {}` declarations are authoritative for
   `use resources {}` and `resources.*` access.
 - Binding numbers and stage visibility are compiler-managed details, not part of

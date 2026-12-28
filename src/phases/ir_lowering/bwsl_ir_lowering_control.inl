@@ -48,7 +48,7 @@ inline void IRLowering::LowerStatement(NodeRef ref) {
     LowerBlock(ref);
     break;
   case ASTNodeType::FUNCTION_CALL:
-    LowerExpression(ref, /*discardResult=*/true);
+    LowerExpression(ref, ExpressionUse::Statement);
     break;
   case ASTNodeType::BREAK_STATEMENT:
     LowerBreak(ref);
@@ -468,9 +468,10 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
 
   // The parser cannot know the length of every collection expression.
   // The bound register also covers parameters, fields and module constants.
-  u16 collectionReg = LowerExpression(forLoop.collection);
+  u16 collectionReg = LowerExpression(forLoop.collection, ExpressionUse::Collection);
   StructArrayValueInfo array{};
   u32 length = 0;
+  bool uniformArray = false;
   if (GetArrayValue(collectionReg, &array)) {
     length = array.length;
   } else if (IR::IsRegister(collectionReg)) {
@@ -478,6 +479,10 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
     u32 index = storage >> IRProgram::STORAGE_BINDING_SHIFT;
     if ((storage & IRProgram::STORAGE_IS_SHARED) && index < program.sharedVarCount)
       length = program.sharedArraySizes[index];
+    else if ((storage & IRProgram::STORAGE_IS_UNIFORM_ARRAY) && index < 32) {
+      uniformArray = true;
+      length = program.uniformArrayLengths[index];
+    }
   }
   if (!length) {
     ReportErrorAt(forLoop.collection, "Error: a collection loop requires a fixed-size array\n");
@@ -505,6 +510,16 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
   u32 bodyStart = builder.currentInstruction;
 
   u16 iterReg = EmitIndexedLoad(collectionReg, indexReg, NodeRef::Null());
+  if (uniformArray && GetRegisterType(iterReg) == CoreType::CUSTOM) {
+    // A uniform struct load may still denote its std140 address. Materialize
+    // a local copy before taking field pointers or modifying the iterator.
+    const u16 element = iterReg;
+    iterReg = AllocateRegister();
+    if (iterReg >= MAX_REGISTERS) return;
+    SetRegisterType(iterReg, GetRegisterType(element));
+    program.registerStructTypes[iterReg] = program.registerStructTypes[element];
+    builder.EmitInstruction(OP_STORE_REG, iterReg, element);
+  }
   u32 nameHash;
   if (forLoop.iteratorVar.Type() == ASTNodeType::IDENTIFIER) {
     nameHash = ast->GetIdentifier(forLoop.iteratorVar).name.nameHash;

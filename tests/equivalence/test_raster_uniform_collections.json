@@ -1,0 +1,26 @@
+{
+    "mode": "raster",
+    "width": 2,
+    "height": 2,
+    "output_size": 64,
+    "output_type": "float",
+    "tolerance": 0.0,
+    "resources": [
+        {
+            "kind": "ubo",
+            "binding": 0,
+            "type": "float",
+            "values": [2, 0, 0, 0, 3, 0, 0, 0, 5, 0, 0, 0]
+        },
+        {
+            "kind": "ubo",
+            "binding": 1,
+            "type": "float",
+            "values": [4, 2, 0, 0, 7, 3, 0, 0]
+        }
+    ],
+    "expected_values": [
+        10, 34, 3, 9, 10, 34, 3, 9,
+        10, 34, 3, 9, 10, 34, 3, 9
+    ]
+}

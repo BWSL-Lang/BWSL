@@ -581,18 +581,8 @@ inline bool IRLowering::TryStoreLocalPlace(NodeRef target, u16 valueReg) {
 
 // The storage buffer `resources.name` names, or nullptr.
 inline const ResourceData *StorageBufferOf(IRLowering *lowering, NodeRef expr) {
-  if (expr.Type() != ASTNodeType::MEMBER_ACCESS) return nullptr;
-  const MemberAccessData &access = lowering->ast->GetMemberAccess(expr);
-  if (access.object.Type() != ASTNodeType::IDENTIFIER ||
-      lowering->ast->GetIdentifier(access.object).identifierKind !=
-          SpecialIdentifier::RESOURCES) {
-    return nullptr;
-  }
-  Symbol *sym = SymbolTable::LookupByHash(
-      const_cast<SymbolTableData *>(lowering->symbols), access.member.nameHash);
-  if (!sym || sym->kind != SymbolKind::RESOURCE) return nullptr;
-  const ResourceData &resource = lowering->symbols->resources[sym->index];
-  return resource.type == ResourceBinding::StorageBuffer ? &resource : nullptr;
+  const ResourceData *resource = lowering->FindResource(expr);
+  return resource && resource->type == ResourceBinding::StorageBuffer ? resource : nullptr;
 }
 
 inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
@@ -616,7 +606,7 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
                       ? CoreType::CUSTOM
                       : static_cast<CoreType>(buffer->coreType);
       if (!emit) return true;
-      u16 base = LowerExpression(access.array);
+      u16 base = LowerExpression(access.array, ExpressionUse::Collection);
       u16 index = LowerIndexExpression(access.index);
       out->reg = pointer(*out, (buffer->bindingIndex << IRProgram::STORAGE_BINDING_SHIFT) |
                                    IRProgram::STORAGE_IS_PTR);
@@ -697,8 +687,10 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
 
 inline bool IRLowering::TryStoreStoragePlace(NodeRef target, u16 valueReg) {
   NodeRef root = target;
-  NodeRef resource = target;
+  NodeRef resource = NodeRef::Null();
+  NodeRef element = NodeRef::Null();
   while (root.Type() == ASTNodeType::MEMBER_ACCESS || root.Type() == ASTNodeType::ARRAY_ACCESS) {
+    element = resource;
     resource = root;
     root = root.Type() == ASTNodeType::MEMBER_ACCESS ? ast->GetMemberAccess(root).object
                                                      : ast->GetArrayAccess(root).array;
@@ -714,11 +706,12 @@ inline bool IRLowering::TryStoreStoragePlace(NodeRef target, u16 valueReg) {
                            " is read-only; only storage buffer elements can be assigned\n").c_str());
     return true;
   }
-  // `resources.buffer[i] = value` stores the element directly.
-  if (target.Type() == ASTNodeType::ARRAY_ACCESS &&
-      StorageBufferOf(this, ast->GetArrayAccess(target).array)) {
-    return false;
+  if (element.Type() != ASTNodeType::ARRAY_ACCESS) {
+    ReportErrorAt(resource, "Error: index the storage buffer before assigning an element\n");
+    return true;
   }
+  // `resources.buffer[i] = value` stores the element directly.
+  if (target.packed == element.packed) return false;
   StoragePlace place;
   if (ResolveStoragePlace(target, false, &place)) {
     if (place.arrayLength != 0) {
@@ -2296,14 +2289,14 @@ inline const EnumData *IRLowering::ResolveEnumQualifier(NodeRef object) const {
   return SymbolTable::ResolveModuleEnumData(symbols, module, access.member.nameHash);
 }
 
-inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
+inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
   const MemberAccessData &access = ast->GetMemberAccess(ref);
   static const u32 HASH_LENGTH = Utils::HashStr("length");
 
   if (access.member.nameHash == HASH_LENGTH) {
     u32 arrayLength = ResolveStaticArrayLength(this, access.object);
-    if (const ResourceData *textures = FindTextureArrayResource(access.object))
-      arrayLength = textures->arraySize;
+    if (const ResourceData *resource = FindResource(access.object))
+      arrayLength = resource->arraySize;
     if (arrayLength > 0) {
       return EmitConstantInt(arrayLength);
     }
@@ -2780,14 +2773,16 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref) {
   }
 
   case SpecialIdentifier::RESOURCES: {
-    // Resources are registered with their short name in RESOURCES namespace
-    // The namespace disambiguates them from other symbols
-    Symbol *sym = SymbolTable::LookupByHash(
-        const_cast<SymbolTableData *>(symbols), access.member.nameHash);
-    if (!sym || sym->kind != SymbolKind::RESOURCE)
-      return 0;
-
-    const ResourceData &resData = symbols->resources[sym->index];
+    const ResourceData *resource = FindResource(ref);
+    if (!resource) return 0;
+    const ResourceData &resData = *resource;
+    if (use != ExpressionUse::Collection &&
+        (resData.type == ResourceBinding::StorageBuffer ||
+         (resData.type == ResourceBinding::UniformBuffer && resData.arraySize))) {
+      ReportErrorAt(ref, ("Error: index resources." + access.member.ToString() +
+                          " to access an individual element\n").c_str());
+      return EmitConstantInt(0);
+    }
     // GLSL, Metal and WGSL have no empty structs to lay out in a buffer.
     if ((resData.type == ResourceBinding::StorageBuffer ||
          resData.type == ResourceBinding::UniformBuffer) &&

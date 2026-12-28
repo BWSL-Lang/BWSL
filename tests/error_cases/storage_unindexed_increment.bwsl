@@ -1,0 +1,9 @@
+pipeline ResourceArray {
+    resources { data: buffer<float> }
+    pass "P" {
+        use resources { data }
+        compute "C" [1, 1, 1] {
+            resources.data++;
+        }
+    }
+}
