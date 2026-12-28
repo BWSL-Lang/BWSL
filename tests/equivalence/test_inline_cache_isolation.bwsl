@@ -1,0 +1,24 @@
+// A compound store needs its cached index after the RHS call. Each invocation
+// of the nested helper needs fresh registers for the same argument nodes.
+pipeline InlineCacheIsolation {
+    resources { output: buffer<uint> }
+
+    shift :: (uint x, uint y) -> uint { return 3u * x + y; }
+    twice :: (uint value) -> uint { return shift(shift(value, 2u), 5u); }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint[3] values = { 10u, 20u, 30u };
+            uint cursor = 0u;
+            values[cursor++] += twice(i);
+            values[cursor++] += twice(i + 1u);
+            uint base = i * 4u;
+            resources.output[base] = cursor;
+            resources.output[base + 1u] = values[0];
+            resources.output[base + 2u] = values[1];
+            resources.output[base + 3u] = values[2];
+        }
+    }
+}
