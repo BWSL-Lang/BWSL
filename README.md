@@ -545,6 +545,12 @@ and `workgroupSizeZ`. These dimensions describe a single workgroup. The host
 chooses how many workgroups to dispatch. Compute passes reserve no vertex
 streams. An invalid pass or one with no executable stage returns `nullptr`.
 
+On Metal, `BWSLCompilerService::GetOrCompileVariant(pipeline, pass, 0)` also
+provides `computeLib`, `computeSource` and the exported `functionName`.
+Use `coreVariant` for the workgroup dimensions and buffer bindings.
+`SetComputeUpdateCallback` receives the pipeline name, pass name and new
+library after a successful reload of a compute pass.
+
 ## Syntax Highlighting
 
 The [VS Code extension](tools/vscode-bwsl) provides BWSL syntax highlighting and

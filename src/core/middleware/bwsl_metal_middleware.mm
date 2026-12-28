@@ -73,6 +73,7 @@ static MiddlewareCompilationResult Metal_CompileVariant(
     metalConfig.optimizationLevel = config.optimizationLevel;
     metalConfig.vertexEntryPoint = config.vertexEntryPoint;
     metalConfig.fragmentEntryPoint = config.fragmentEntryPoint;
+    metalConfig.computeEntryPoint = config.computeEntryPoint;
     
     return CompileVariantMetal(ctx, variant, metalConfig);
 }
@@ -109,6 +110,8 @@ static MiddlewareCompilationResult Metal_CompileSPIRV(
             result.vertexSource = msl;
         } else if (stage == ShaderStage::Fragment) {
             result.fragmentSource = msl;
+        } else if (stage == ShaderStage::Compute) {
+            result.computeSource = msl;
         }
     }
     
@@ -300,63 +303,46 @@ MiddlewareCompilationResult CompileVariantMetal(
         return result;
     }
     
-    // Compile vertex shader
-    id<MTLLibrary> vertexLib = nil;
+    if (variant.vertexSpirv.empty() && variant.fragmentSpirv.empty() && variant.computeSpirv.empty()) {
+        result.errorMessage = "The pass has no executable shader stage";
+        return result;
+    }
+
+    auto compile = [&](const std::vector<u32>& spirv, ShaderStage stage,
+                       const char* name, std::string& source) -> id<MTLLibrary> {
+        auto* remaps = stage == ShaderStage::Fragment ? nullptr : &result.bindingRemaps;
+        std::string msl = ConvertSPIRVToMSL(data, spirv, stage, remaps);
+        if (msl.empty()) {
+            result.errorMessage = std::string("Failed to convert ") + name + " SPIR-V to MSL";
+            return nil;
+        }
+        std::string error;
+        id<MTLLibrary> library = CompileMSLInternal(data->device, msl, config, &error);
+        if (!library) {
+            result.errorMessage = std::string(name) + " shader compilation failed: " + error;
+            return nil;
+        }
+        if (config.preserveSourceCode) source = std::move(msl);
+        return library;
+    };
+
+    // Retain handles only when the entire pass has compiled successfully.
+    id<MTLLibrary> vertexLib = nil, fragmentLib = nil, computeLib = nil;
     if (!variant.vertexSpirv.empty()) {
-        std::string vertexMSL = ConvertSPIRVToMSL(data, variant.vertexSpirv, 
-                                                   ShaderStage::Vertex, &result.bindingRemaps);
-        
-        if (vertexMSL.empty()) {
-            result.errorMessage = "Failed to convert vertex SPIR-V to MSL";
-            return result;
-        }
-        
-        if (config.preserveSourceCode) {
-            result.vertexSource = vertexMSL;
-        }
-        
-        std::string error;
-        vertexLib = CompileMSLInternal(data->device, vertexMSL, config, &error);
-        
-        if (!vertexLib) {
-            result.errorMessage = "Vertex shader compilation failed: " + error;
-            return result;
-        }
+        vertexLib = compile(variant.vertexSpirv, ShaderStage::Vertex, "vertex", result.vertexSource);
+        if (!vertexLib) return result;
     }
-    
-    // Compile fragment shader
-    id<MTLLibrary> fragmentLib = nil;
     if (!variant.fragmentSpirv.empty()) {
-        std::string fragmentMSL = ConvertSPIRVToMSL(data, variant.fragmentSpirv,
-                                                     ShaderStage::Fragment, nullptr);
-        
-        if (fragmentMSL.empty()) {
-            result.errorMessage = "Failed to convert fragment SPIR-V to MSL";
-            if (vertexLib) {
-                vertexLib = nil;
-            }
-            return result;
-        }
-        
-        if (config.preserveSourceCode) {
-            result.fragmentSource = fragmentMSL;
-        }
-        
-        std::string error;
-        fragmentLib = CompileMSLInternal(data->device, fragmentMSL, config, &error);
-        
-        if (!fragmentLib) {
-            result.errorMessage = "Fragment shader compilation failed: " + error;
-            if (vertexLib) {
-                vertexLib = nil;
-            }
-            return result;
-        }
+        fragmentLib = compile(variant.fragmentSpirv, ShaderStage::Fragment, "fragment", result.fragmentSource);
+        if (!fragmentLib) return result;
     }
-    
-    // Store handles
+    if (!variant.computeSpirv.empty()) {
+        computeLib = compile(variant.computeSpirv, ShaderStage::Compute, "compute", result.computeSource);
+        if (!computeLib) return result;
+    }
     result.handle.vertexShader = (__bridge_retained void*)vertexLib;
     result.handle.fragmentShader = (__bridge_retained void*)fragmentLib;
+    result.handle.computeShader = (__bridge_retained void*)computeLib;
     result.handle.platform = TargetBackend::Metal;
     result.success = true;
     

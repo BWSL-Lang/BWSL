@@ -34,9 +34,11 @@ struct MetalCompiledVariant {
     BWSL::VertexInputMode vertexMode = BWSL::VertexInputMode::SeparateBuffers;
     std::string vertexSource;    // Generated MSL source
     std::string fragmentSource;
+    std::string computeSource;
     std::string functionName;    // Actual entry point exported by the Metal libraries
     id<MTLLibrary> vertexLib;
     id<MTLLibrary> fragmentLib;
+    id<MTLLibrary> computeLib;
     u32 attributeMask;           // Which attribute streams are enabled
     
     // Reference to underlying platform-agnostic variant
@@ -126,13 +128,16 @@ public:
         metalVariant.pipelineName = pipelineName;
         metalVariant.passName = passName;
         metalVariant.vertexMode = vertexMode;
-        metalVariant.vertexSource = result.vertexSource;
-        metalVariant.fragmentSource = result.fragmentSource;
+        metalVariant.vertexSource = std::move(result.vertexSource);
+        metalVariant.fragmentSource = std::move(result.fragmentSource);
+        metalVariant.computeSource = std::move(result.computeSource);
         metalVariant.vertexLib = (__bridge_transfer id<MTLLibrary>)result.handle.vertexShader;
         metalVariant.fragmentLib = (__bridge_transfer id<MTLLibrary>)result.handle.fragmentShader;
+        metalVariant.computeLib = (__bridge_transfer id<MTLLibrary>)result.handle.computeShader;
         // SPIRV-Cross renames the reserved SPIR-V entry point "main" in MSL.
         NSString* entry = metalVariant.vertexLib.functionNames.firstObject;
         if (!entry) entry = metalVariant.fragmentLib.functionNames.firstObject;
+        if (!entry) entry = metalVariant.computeLib.functionNames.firstObject;
         if (!entry || (metalVariant.fragmentLib &&
                        ![metalVariant.fragmentLib.functionNames containsObject:entry]))
             return nullptr;
@@ -195,6 +200,11 @@ public:
         std::function<void(const std::string&, const std::string&, id<MTLLibrary>, id<MTLLibrary>)> callback) {
         pipelineUpdateCallback = std::move(callback);
     }
+
+    void SetComputeUpdateCallback(
+        std::function<void(const std::string&, const std::string&, id<MTLLibrary>)> callback) {
+        computeUpdateCallback_ = std::move(callback);
+    }
     
     // ========================================================================
     // Accessors
@@ -210,6 +220,7 @@ private:
     
     // Metal-specific variant cache
     std::unordered_map<std::string, MetalCompiledVariant> metalVariants_;
+    std::function<void(const std::string&, const std::string&, id<MTLLibrary>)> computeUpdateCallback_;
     
     static u16 CalculateAttributeMask(const std::vector<std::string>& attributes) {
         static const std::unordered_map<std::string, u8> attributeBits = {
@@ -235,13 +246,14 @@ private:
         };
         std::vector<Request> requests;
         const auto callback = pipelineUpdateCallback;
+        const auto computeCallback = computeUpdateCallback_;
         // The old core pointers are invalid already. Invalidate all matching
         // entries before compiling or calling user code, either can grow the map.
         for (auto it = metalVariants_.begin(); it != metalVariants_.end();) {
             auto& variant = it->second;
             if (variant.pipelineName != pipelineName) {
                 ++it;
-            } else if (!callback) {
+            } else if (variant.computeLib ? !computeCallback : !callback) {
                 it = metalVariants_.erase(it);
             } else {
                 // Keep the request on failure so a subsequent edit can retry.
@@ -252,7 +264,12 @@ private:
         }
         for (const auto& request : requests) {
             auto* variant = GetOrCompileVariant(pipelineName, request.pass, request.mask, request.mode);
-            if (variant) callback(pipelineName, request.pass, variant->vertexLib, variant->fragmentLib);
+            if (!variant) continue;
+            if (variant->computeLib) {
+                if (computeCallback) computeCallback(pipelineName, request.pass, variant->computeLib);
+            } else if (callback) {
+                callback(pipelineName, request.pass, variant->vertexLib, variant->fragmentLib);
+            }
         }
     }
 };

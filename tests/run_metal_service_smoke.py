@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Objective-C++ service and test native Metal rendering and reload."""
+"""Test native Metal rendering, compute dispatch and hot reload through the service."""
 import argparse
 from pathlib import Path
 import subprocess
