@@ -300,20 +300,32 @@ inline void IRLowering::LowerForRange(NodeRef ref) {
     const ForRangeData& forLoop = ast->GetForRange(ref);
     UnrollCheckpoint checkpoint = BeginUnrollCandidate();
     BindingScope loopScope(*this);
-    bool isUnsigned = IsExpressionUnsigned(forLoop.rangeEnd);
-    CoreType iterType = isUnsigned ? CoreType::UINT : CoreType::INT;
-
-    // A range captures its bounds and step once, in source order. In
-    // particular, a body assignment to the original step variable cannot
-    // change direction. Constants need no copy.
+    // Capture the bounds and step in source order. The actual lowered
+    // endpoint determines the type of an unannotated iterator, including for
+    // conditional expressions, function results and indexed values.
     auto capture = [&](u16 value) { return IR::IsConstant(value) ? value : CopyArgumentValue(value); };
-    u16 start = forLoop.rangeStart.IsNull() ? EmitConstantInt(0) : LowerNonArrayExpression(forLoop.rangeStart);
-    start = capture(ConvertRegisterToType(start, iterType));
-    u16 end = capture(ConvertRegisterToType(LowerNonArrayExpression(forLoop.rangeEnd), iterType));
-    u16 step = capture(forLoop.step.IsNull() ? EmitConstantInt(1) : LowerNonArrayExpression(forLoop.step));
+    auto integer = [&](NodeRef expr, const char* message, u16& result) {
+        const size_t before = diagnostics.size();
+        result = LowerNonArrayExpression(expr);
+        if (diagnostics.size() != before) return false;
+        CoreType type = GetRegisterType(result);
+        if (type == CoreType::INT || type == CoreType::UINT) return true;
+        ReportErrorAt(expr, message);
+        return false;
+    };
+    u16 start, end, step;
+    if (forLoop.rangeStart.IsNull()) start = EmitConstantInt(0);
+    else if (!integer(forLoop.rangeStart, "Error: range start must be an integer\n", start)) return;
+    start = capture(start);
+    if (!integer(forLoop.rangeEnd, "Error: range end must be an integer\n", end)) return;
+    const CoreType iterType = forLoop.IteratorType(*ast, GetRegisterType(end));
+    const bool isUnsigned = iterType == CoreType::UINT;
+    start = ConvertRegisterToType(start, iterType);
+    end = capture(ConvertRegisterToType(end, iterType));
+    if (forLoop.step.IsNull()) step = EmitConstantInt(1);
+    else if (!integer(forLoop.step, "Error: range step must be an integer\n", step)) return;
+    step = capture(step);
     CoreType stepType = GetRegisterType(step);
-    if (stepType != CoreType::INT && stepType != CoreType::UINT)
-        ReportError("Error: range step must be an integer\n");
 
     auto binary = [&](OpCode op, u16 lhs, u16 rhs) {
         u16 result = AllocateRegister();
@@ -351,9 +363,9 @@ inline void IRLowering::LowerForRange(NodeRef ref) {
     u32 advanceValidInit = builder.currentInstruction;
     builder.EmitInstruction(OP_STORE_REG, advanceValid, builder.EmitConstantBool(true));
     if (!forLoop.iteratorVar.IsNull()) {
-        const IdentifierData& iter = ast->GetIdentifier(forLoop.iteratorVar);
-        BindVariable(iter.name.nameHash, iterReg).initialized = true;
-        program.registerNameHashes[iterReg] = iter.name.nameHash;
+        const u32 name = forLoop.IteratorName(*ast).nameHash;
+        BindVariable(name, iterReg).initialized = true;
+        program.registerNameHashes[iterReg] = name;
     }
 
     u32 loopHeader = builder.currentInstruction;

@@ -1427,22 +1427,30 @@ NodeRef Parser::ParseForStatement(bool isEval) {
 
     Consume(TokenType::LEFT_PAREN, "Expected '(' after 'for'");
 
+    // Bind the iterator only after parsing the collection or range. The
+    // expression may reference an outer variable with the very same name.
+    auto bindIterator = [&](const ArenaString& name, TypeInfo type) {
+        Symbol* sym = SymbolTable::AddSymbol(&symbolTable, name, SymbolKind::VARIABLE);
+        if (sym) symbolTable.variables[sym->index].typeInfo = type;
+    };
+    auto inferredIteratorType = [&](NodeRef end) -> TypeInfo {
+        const auto type = GetExpressionType(end);
+        return TYPE_INFO(type.coreType == CoreType::UINT ? CoreType::UINT : CoreType::INT, 1, false);
+    };
+
     if (loopType == TokenType::FOREACH) {
         NodeRef rootLoop = NodeRef::Null();
-        NodeRef* lastBodyPtr = nullptr;
+        NodeRef previousLoop = NodeRef::Null();
 
         do {
             SymbolTable::EnterScope(&symbolTable);
             scopesToExit++;
 
             ConsumeDeclarationName("variable", "Expected iterator variable in foreach");
-            std::string varName(stream->GetValue(previous));
+            const auto name = ArenaString::Make(sourceBase(), stream->GetOffset(previous),
+                                                stream->GetLength(previous));
             SourceLocation loc = getLocation(stream->GetOffset(previous));
-
-            Symbol* sym = SymbolTable::AddSymbol(&symbolTable, ArenaString::Make(sourceBase(), stream->GetOffset(previous), stream->GetLength(previous)), SymbolKind::VARIABLE);
-            if (sym) symbolTable.variables[sym->index].typeInfo = TYPE_INFO(CoreType::INT, 1, false);
-
-            NodeRef iteratorVar = ASTFactory::MakeIdentifier(ast, varName, loc.line, loc.column);
+            NodeRef iteratorVar = ASTFactory::MakeIdentifier(ast, name, loc.line, loc.column);
 
             Consume(TokenType::IN, "Expected 'in' in foreach");
             NodeRef rangeStart = ParseExpression();
@@ -1464,19 +1472,17 @@ NodeRef Parser::ParseForStatement(bool isEval) {
                 step = ParseExpression();
             }
 
-            // Create the FOR_RANGE node (body will be set later)
+            bindIterator(name, inferredIteratorType(rangeEnd));
+
+            // Keep node IDs across table growth, including when ParseBlock
+            // creates further loops before we can attach the innermost body.
             NodeRef loopNode = ASTFactory::MakeForRange(ast, iteratorVar, rangeStart, rangeEnd,
                                                          step, NodeRef::Null(), inclusive, isEval,
                                                          loc.line, loc.column);
 
-            if (rootLoop.IsNull()) {
-                rootLoop = loopNode;
-            } else if (lastBodyPtr) {
-                *lastBodyPtr = loopNode;
-            }
-
-            lastBodyPtr = &ast->GetForRange(loopNode).body;
-
+            if (previousLoop.IsValid()) ast->GetForRange(previousLoop).body = loopNode;
+            else rootLoop = loopNode;
+            previousLoop = loopNode;
         } while (Match(TokenType::COMMA) &&
                  !Check(TokenType::RIGHT_PAREN));
 
@@ -1485,21 +1491,12 @@ NodeRef Parser::ParseForStatement(bool isEval) {
         Consume(TokenType::LEFT_BRACE, "Expected '{' after foreach");
         NodeRef body = ParseBlock();
 
-        // Set the body on the innermost loop
-        if (lastBodyPtr) {
-            *lastBodyPtr = body;
-        }
+        if (previousLoop.IsValid()) ast->GetForRange(previousLoop).body = body;
 
         for (u32 i = 0; i < scopesToExit; ++i) SymbolTable::ExitScope(&symbolTable);
         return rootLoop;
     }
 
-    // Bind the iterator only after parsing the collection or range. The
-    // expression may reference an outer variable with the very same name.
-    auto bindIterator = [&](const ArenaString& name, TypeInfo type) {
-        Symbol* sym = SymbolTable::AddSymbol(&symbolTable, name, SymbolKind::VARIABLE);
-        if (sym) symbolTable.variables[sym->index].typeInfo = type;
-    };
     TypeInfo declaredType = TYPE_INFO(CoreType::INVALID, 1, false);
     auto parseCollection = [&](NodeRef iterator, NodeRef collection, SourceLocation loc) {
         // Preserve the known length for the AST and compile-time loops.
@@ -1599,15 +1596,16 @@ NodeRef Parser::ParseForStatement(bool isEval) {
 
             if (firstPart.Type() == ASTNodeType::VARIABLE_DECL) {
                 const auto& decl = ast->GetVariableDecl(firstPart);
-                if (decl.initializer.IsValid() || (declaredType.coreType != CoreType::INT &&
-                                                    declaredType.coreType != CoreType::UINT))
+                if (decl.initializer.IsValid() ||
+                    (decl.type.nameHash != TypeHashes::INT && decl.type.nameHash != TypeHashes::UINT)) {
                     Error("A range iterator must be an uninitialized integer name");
-                firstPart = ASTFactory::MakeIdentifier(ast, decl.name, loc.line, loc.column);
-            }
-            if (firstPart.Type() == ASTNodeType::IDENTIFIER)
-                bindIterator(ast->GetIdentifier(firstPart).name, declaredType);
-            else
+                }
+                bindIterator(decl.name, declaredType);
+            } else if (firstPart.Type() == ASTNodeType::IDENTIFIER) {
+                bindIterator(ast->GetIdentifier(firstPart).name, inferredIteratorType(rangeEnd));
+            } else {
                 Error("Expected a range iterator name");
+            }
 
             Consume(TokenType::RIGHT_PAREN, "Expected ')' after for-in expression");
             Consume(TokenType::LEFT_BRACE, "Expected '{' after for");

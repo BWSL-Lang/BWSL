@@ -131,6 +131,12 @@ the name is omitted. Assigning to the iterator leaves the original element
 unchanged. The iterator is in scope only inside the body, even if its name
 is also the name of the array.
 
+Range bounds and steps must be scalar `int` or `uint` values. A declared
+iterator, as in `for (uint i in 0..4)`, has the written type. Otherwise the
+iterator takes the type of the end expression. Both bounds are converted
+to the iterator type. The step keeps its own sign so that a negative step
+can count down over unsigned values.
+
 A range evaluates and captures its start, end and step once on entry, in that
 order. The default step is one. Positive steps visit increasing values and
 negative signed steps visit decreasing values; a runtime-computed step follows
@@ -318,7 +324,9 @@ eval if (runtime_cond) {
 
 `eval for` range bounds and step values must be compile-time integers. The loop
 is unrolled by executing the body once per compile-time iteration, with the
-iterator bound as a compile-time integer in a loop-local scope.
+iterator bound as a compile-time integer in a loop-local scope. Its type
+follows the same rules as a runtime range, including the full unsigned
+32-bit range. A zero step in `eval for` is a compile-time error.
 
 ```bwsl
 eval for (i in 0..4) {

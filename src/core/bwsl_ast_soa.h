@@ -228,6 +228,9 @@ struct ForRangeData {
     bool inclusive;
     bool isEval;
     u8 _pad[2];
+
+    ArenaString IteratorName(const AST& ast) const;
+    CoreType IteratorType(const AST& ast, CoreType endType) const;
 };
 
 // 20 bytes
@@ -1169,6 +1172,19 @@ public:
     ComputeGraphData& GetComputeGraph(NodeRef ref) { return computeGraphs[ref.Index()]; }
     const ComputeGraphData& GetComputeGraph(NodeRef ref) const { return computeGraphs[ref.Index()]; }
 };
+
+inline ArenaString ForRangeData::IteratorName(const AST& ast) const {
+    return iteratorVar.Type() == ASTNodeType::VARIABLE_DECL
+        ? ast.GetVariableDecl(iteratorVar).name : ast.GetIdentifier(iteratorVar).name;
+}
+
+inline CoreType ForRangeData::IteratorType(const AST& ast, CoreType endType) const {
+    if (iteratorVar.Type() == ASTNodeType::VARIABLE_DECL) {
+        return ast.GetVariableDecl(iteratorVar).type.nameHash == TypeHashes::UINT
+            ? CoreType::UINT : CoreType::INT;
+    }
+    return endType == CoreType::UINT ? CoreType::UINT : CoreType::INT;
+}
 
 // FunctionCallFlags is defined in bwsl_ast_common.h
 
