@@ -238,11 +238,40 @@ static void TestSwizzleNames() {
     assert(!Utils::DecodeSwizzleByHash(ReverseLookup::Intern("xyz"), 2, lanes, &count));
 }
 
+static void TestAlternateNameIds() {
+    auto add = [](u32 key, const std::string& text) {
+        return ReverseLookup::InternWithHash(key, text.data(), static_cast<u16>(text.size()));
+    };
+    for (const char* primary : {"position", "dynamic_primary"}) {
+        const u32 key = ReverseLookup::Intern(primary);
+        std::vector<std::pair<std::string, u32>> names;
+        for (u32 i = 0; i < 32; ++i) {
+            std::string text = "alternate_" + std::to_string(i);
+            u32 id = add(key, text);
+            assert(id != key);
+            names.emplace_back(text, id);
+        }
+        // A later name can need a key already assigned as an alternative.
+        const u32 secondary = names.front().second;
+        const u32 nested = add(secondary, "another_name");
+        assert(nested != secondary && nested != key);
+        assert(add(secondary, "another_name") == nested);
+        assert(ReverseLookup::GetString(nested) == "another_name");
+        for (auto it = names.rbegin(); it != names.rend(); ++it) {
+            assert(add(key, it->first) == it->second);
+            assert(ReverseLookup::GetString(it->second) == it->first);
+        }
+        assert(ReverseLookup::Intern(primary) == key);
+        assert(ReverseLookup::GetString(key) == primary);
+    }
+}
+
 int main() {
     TestCollisionsAndScopeGrowth();
     TestOverloadsAndResources();
     TestModuleLocalsShadowMembers();
     TestMixedOperationsAgainstLinearLookup();
     TestSwizzleNames();
+    TestAlternateNameIds();
     std::printf("Symbol table: collisions, growth, scopes, namespaces, overloads, resources, and differential checks PASS (Symbol: %zu bytes)\n", sizeof(Symbol));
 }

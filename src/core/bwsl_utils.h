@@ -301,11 +301,6 @@ namespace BWSL{
         return table;
     }
 
-    inline std::unordered_map<u32, std::vector<u32>>& GetInternBuckets() {
-        static std::unordered_map<u32, std::vector<u32>> buckets;
-        return buckets;
-    }
-
     inline bool TextEquals(const char* lhs, const char* rhs, u16 length) {
         return std::strlen(lhs) == length && std::memcmp(lhs, rhs, length) == 0;
     }
@@ -344,30 +339,6 @@ namespace BWSL{
         return nullptr;
     }
 
-    inline bool IdMatchesText(u32 id, const char* str, u16 length) {
-        if (const char* builtin = FindBuiltinString(id)) {
-            return TextEquals(builtin, str, length);
-        }
-
-        auto& dynTable = GetDynamicTable();
-        auto it = dynTable.find(id);
-        return it != dynTable.end() &&
-               it->second.size() == length &&
-               std::memcmp(it->second.data(), str, length) == 0;
-    }
-
-    inline bool IdOccupiedByDifferentText(u32 id, const char* str, u16 length) {
-        if (const char* builtin = FindBuiltinString(id)) {
-            return !TextEquals(builtin, str, length);
-        }
-
-        auto& dynTable = GetDynamicTable();
-        auto it = dynTable.find(id);
-        return it != dynTable.end() &&
-               (it->second.size() != length ||
-                std::memcmp(it->second.data(), str, length) != 0);
-    }
-
     inline u32 AllocateCollisionId() {
         static u32 nextId = 0x80000000u;
         auto& dynTable = GetDynamicTable();
@@ -380,22 +351,27 @@ namespace BWSL{
     }
 
     inline u32 InternWithHash(u32 hash, const char* str, u16 length) {
+        // For almost every name, the hash is also its id. Look it up and
+        // construct the owned spelling only on insertion.
+        const std::string_view text(str, length);
         if (const char* builtin = FindBuiltinString(hash)) {
             if (TextEquals(builtin, str, length)) return hash;
-        }
-        auto& buckets = GetInternBuckets();
-        auto& bucket = buckets[hash];
-        for (u32 id : bucket) {
-            if (IdMatchesText(id, str, length)) {
-                return id;
-            }
+        } else {
+            auto [entry, inserted] = GetDynamicTable().try_emplace(hash, text);
+            if (inserted || entry->second == text) return hash;
         }
 
-        u32 id = IdOccupiedByDifferentText(hash, str, length)
-            ? AllocateCollisionId()
-            : hash;
-        GetDynamicTable()[id] = std::string(str, length);
-        bucket.push_back(id);
+        // Only alternative spellings need a second index. The primary id
+        // may belong to a builtin, a dynamic name, or a previous collision.
+        static std::unordered_multimap<u32, u32> alternatives;
+        auto& names = GetDynamicTable();
+        auto [first, end] = alternatives.equal_range(hash);
+        for (auto it = first; it != end; ++it) {
+            if (names.at(it->second) == text) return it->second;
+        }
+        const u32 id = AllocateCollisionId();
+        names.emplace(id, text);
+        alternatives.emplace(hash, id);
         return id;
     }
 
