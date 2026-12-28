@@ -1,0 +1,24 @@
+pipeline WideStageCall {
+    attributes { }
+    paint :: () -> fragment_function {
+        fragment { output.color = float4(0.0); }
+    }
+
+    paint :: (
+        int a, int b, int c, int d, int e, int f, int g, int h,
+        int i, int j, int k, int l, int m, int n, int o, int p, int q
+    ) -> fragment_function {
+        fragment { output.color = float4(float(a), float(p), float(q), 1.0); }
+    }
+
+    pass "Main" {
+        vertex {
+            float2[3] positions;
+            positions[0] = float2(-1.0, -1.0);
+            positions[1] = float2( 3.0, -1.0);
+            positions[2] = float2(-1.0,  3.0);
+            output.position = float4(positions[input.vertex_id], 0.0, 1.0);
+        }
+        fragment = paint(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17)
+    }
+}

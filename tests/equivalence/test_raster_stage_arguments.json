@@ -1,0 +1,12 @@
+{
+    "mode": "raster",
+    "width": 2,
+    "height": 2,
+    "output_size": 64,
+    "output_type": "float",
+    "expected_values": [
+        1.0, 16.0, 17.0, 1.0, 1.0, 16.0, 17.0, 1.0,
+        1.0, 16.0, 17.0, 1.0, 1.0, 16.0, 17.0, 1.0
+    ],
+    "tolerance": 0.0
+}

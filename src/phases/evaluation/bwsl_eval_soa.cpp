@@ -3,6 +3,7 @@
 #include <climits>
 #include <cstring>
 #include <cmath>
+#include <vector>
 
 namespace BWSL {
 
@@ -437,15 +438,14 @@ bool CompileTimeEvaluatorSoA::CanEvaluateNode(EvalStateSoA* state, NodeRef node)
                     return true;
                 }
                 // Check for user-defined eval functions
-                u32 argCount = func.arguments.count;
-                if (argCount > 16) return false;
-                OverloadTypeMask argMasks[16];
+                const u32 argCount = func.arguments.count;
+                std::vector<OverloadTypeMask> argMasks(argCount);
                 for (u32 i = 0; i < argCount; i++) {
                     TypeInfo argType = state->parser->GetExpressionType(func.arguments[i]);
                     argMasks[i] = MakeOverloadMask(argType);
                 }
                 Symbol* sym = SymbolTable::LookupFunctionOverload(&state->parser->symbolTable,
-                    func.name, argMasks, argCount);
+                    func.name, argMasks.data(), argCount);
                 if (!sym || sym->kind != SymbolKind::FUNCTION) return false;
                 if (!state->parser->symbolTable.functions[sym->index].isEval) return false;
             }
@@ -838,11 +838,15 @@ bool CompileTimeEvaluatorSoA::EvaluateFunctionCall(EvalStateSoA* state, NodeRef 
     const FunctionCallData& func = state->ast->GetFunctionCall(node);
 
     // Evaluate arguments first
-    LiteralValue args[16];
-    u32 argCount = func.arguments.count;
-    if (argCount > 16) {
-        SetError(state, "Too many arguments for eval function");
-        return false;
+    const u32 argCount = func.arguments.count;
+    // Keep constructors and small calls allocation-free. The eval hook
+    // distinguishes a zero-argument call from a query by its non-null args.
+    LiteralValue localArgs[16];
+    std::vector<LiteralValue> largeArgs;
+    LiteralValue* args = localArgs;
+    if (argCount > std::size(localArgs)) {
+        largeArgs.resize(argCount);
+        args = largeArgs.data();
     }
 
     for (u32 i = 0; i < argCount; i++) {

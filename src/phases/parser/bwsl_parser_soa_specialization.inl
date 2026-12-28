@@ -30,35 +30,34 @@ static bool SameTypeInfoForVariantBinding(const TypeInfo& lhs, const TypeInfo& r
            lhs.customTypeHash == rhs.customTypeHash;
 }
 
-NodeRef Parser::LookupShaderFunction(u32 nameHash, const PassData& pass, CoreType expectedReturnType) {
+NodeRef Parser::LookupShaderFunction(u32 nameHash, const PassData& pass, CoreType expectedReturnType, u32 arity) {
+    NodeRef mismatch = NodeRef::Null();
+    const auto matches = [&](NodeRef ref) {
+        const auto& func = ast->GetFunction(ref);
+        if (func.name.nameHash != nameHash || func.returnType != expectedReturnType) return false;
+        if (func.parameters.count == arity) return true;
+        if (mismatch.IsNull()) mismatch = ref;
+        return false;
+    };
     // Search in pass-scoped functions first
     for (u32 i = 0; i < pass.functions.count; i++) {
-        const FunctionDeclData& func = ast->GetFunction(pass.functions[i]);
-        if (func.name.nameHash == nameHash && func.returnType == expectedReturnType) {
-            return pass.functions[i];
-        }
+        if (matches(pass.functions[i])) return pass.functions[i];
     }
 
     // Search in pipeline-scoped functions
     if (currentPipeline.IsValid()) {
         const PipelineData& pipeline = ast->GetPipeline(currentPipeline);
         for (u32 i = 0; i < pipeline.functions.count; i++) {
-            const FunctionDeclData& func = ast->GetFunction(pipeline.functions[i]);
-            if (func.name.nameHash == nameHash && func.returnType == expectedReturnType) {
-                return pipeline.functions[i];
-            }
+            if (matches(pipeline.functions[i])) return pipeline.functions[i];
         }
     }
 
     // Search in global functions
     for (u32 i = 0; i < ast->functions.count; i++) {
-        const FunctionDeclData& func = ast->GetFunction(NodeRef(ASTNodeType::FUNCTION, i));
-        if (func.name.nameHash == nameHash && func.returnType == expectedReturnType) {
-            return NodeRef(ASTNodeType::FUNCTION, i);
-        }
+        if (matches(NodeRef(ASTNodeType::FUNCTION, i))) return NodeRef(ASTNodeType::FUNCTION, i);
     }
 
-    return NodeRef::Null();
+    return mismatch;
 }
 
 NodeRef Parser::ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, ASTNodeType expectedType) {
@@ -115,7 +114,7 @@ NodeRef Parser::ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, 
                                       CoreType::COMPUTE_FUNCTION;
 
         // Look up the function
-        NodeRef funcRef = LookupShaderFunction(call.name.nameHash, pass, expectedReturnType);
+        NodeRef funcRef = LookupShaderFunction(call.name.nameHash, pass, expectedReturnType, call.arguments.count);
         if (funcRef.IsNull()) {
             Error("Cannot find shader function with expected return type");
             return NodeRef::Null();
@@ -130,21 +129,20 @@ NodeRef Parser::ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, 
             return NodeRef::Null();
         }
 
-        // Handle parameters if any (substitute with evaluated argument values)
-        if (func.parameters.count > 0) {
-            if (call.arguments.count < func.parameters.count) {
-                Error("Not enough arguments for shader function call");
-                return NodeRef::Null();
-            }
+        if (call.arguments.count != func.parameters.count) {
+            Error(call.arguments.count < func.parameters.count
+                      ? "Not enough arguments for shader function call"
+                      : "Too many arguments for shader function call");
+            return NodeRef::Null();
+        }
 
-            // Evaluate all arguments at compile-time
-            ParamSubstitution paramSubs[16];
-            u32 paramSubCount = 0;
+        if (func.parameters.count > 0) {
+            std::vector<ParamSubstitution> paramSubs(func.parameters.count);
 
             EvalStateSoA evalState;
             CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
 
-            for (u32 i = 0; i < func.parameters.count && i < 16; i++) {
+            for (u32 i = 0; i < func.parameters.count; i++) {
                 LiteralValue argValue;
                 if (!CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, call.arguments[i])) {
                     return stageNode;
@@ -152,13 +150,11 @@ NodeRef Parser::ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, 
                 if (!CompileTimeEvaluatorSoA::EvaluateNode(&evalState, call.arguments[i], &argValue)) {
                     return stageNode;
                 }
-                paramSubs[paramSubCount].nameHash = func.parameters[i].first.nameHash;
-                paramSubs[paramSubCount].value = argValue;
-                paramSubCount++;
+                paramSubs[i] = {func.parameters[i].first.nameHash, argValue};
             }
 
             // Clone the shader stage body with parameter substitution
-            shaderBody = CloneShaderStageWithParams(shaderBody, paramSubs, paramSubCount);
+            shaderBody = CloneShaderStageWithParams(shaderBody, paramSubs.data(), func.parameters.count);
         }
 
         // Return the resolved shader stage
