@@ -676,18 +676,26 @@ bool CompileTimeEvaluatorSoA::EvaluateUnaryOp(EvalStateSoA* state, NodeRef node,
 bool CompileTimeEvaluatorSoA::EvaluateLaneBinaryOp(EvalStateSoA* state, BinaryOpType op,
                                                    LiteralValue left, LiteralValue right,
                                                    LiteralValue* outValue) {
-    // Only a scalar operand converts, to the other operand's component type:
-    // int and uint promote to float and a nonnegative int converts to uint,
-    // so float3 * 2 and uint3 * 2 work. Nothing converts to int.
     LaneKind leftKind = GetLaneKind(left.type);
     LaneKind rightKind = GetLaneKind(right.type);
-    auto canConvertTo = [](LaneKind kind) {
-        return kind == LaneKind::FLOAT || kind == LaneKind::UINT;
-    };
-    if (leftKind != rightKind && canConvertTo(rightKind) && ConvertScalarLane(&left, rightKind)) {
-        leftKind = rightKind;
-    } else if (leftKind != rightKind && canConvertTo(leftKind) && ConvertScalarLane(&right, leftKind)) {
-        rightKind = leftKind;
+    const bool mixedIntegers = (leftKind == LaneKind::INT && rightKind == LaneKind::UINT) ||
+                               (leftKind == LaneKind::UINT && rightKind == LaneKind::INT);
+    if (mixedIntegers) {
+        // Match IR lowering. Integer operations keep the bits, unlike
+        // assignment to a declared eval variable, which checks the range.
+        const bool scalarLeft = !left.IsVector() && right.IsVector();
+        LiteralValue& value = scalarLeft ? left : right;
+        const LaneKind kind = scalarLeft ? rightKind : leftKind;
+        const u32 count = value.VectorSize();
+        for (u32 i = 0; i < count; ++i) {
+            if (kind == LaneKind::UINT) value.uintVec[i] = static_cast<u32>(value.intVec[i]);
+            else value.intVec[i] = static_cast<s32>(value.uintVec[i]);
+        }
+        value.type = MakeLaneType(kind, count);
+        leftKind = rightKind = kind;
+    } else if (leftKind != rightKind) {
+        if (rightKind == LaneKind::FLOAT && ConvertScalarLane(&left, rightKind)) leftKind = rightKind;
+        else if (leftKind == LaneKind::FLOAT && ConvertScalarLane(&right, leftKind)) rightKind = leftKind;
     }
     const u32 leftCount = left.VectorSize();
     const u32 rightCount = right.VectorSize();

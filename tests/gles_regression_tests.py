@@ -80,6 +80,12 @@ CASES = {
                              "output.color=float4(float((a>>n).x),float((n+a).y),"
                              "float((b>>uint(n)).x),float((uint(n)-b).y));",
                              [v for _ in range(4) for n in range(4) for v in (8>>n,16+n,-8>>n,n-8)]),
+    "mixed_integer_vectors": ("int n=int((input.uv.x+1.0)*2.0)+1;uint2 a=uint2(19u,16u);int2 b=int2(-19,8);"
+                              "int2 d=int2(n);uint2 u=uint2(n);"
+                              "output.color=float4(float((a/d).x),float((a%d).x),float((b/u).x),float((b%u).x));",
+                              [v for _ in range(4) for n in range(1,5) for v in (19//n,19%n,-(19//n),-(19%n))]),
+    "literal_bitcasts": ("float x=asfloat(1065353216u);uint y=asuint(1.0);int z=asint(1.0);"
+                         "output.color=float4(x,float(y>>23u),float(z>>23),asfloat(1073741824));", [1,127,127,2]),
     "uint_division": ("uint v=2147483648u;output.color=float4(float(v/2u));", [1073741824]*4),
     "signed_remainder": ("int a=(int((input.uv.x+1.0)*2.0)-2)*3+1;output.color=float4(float(a%3),float(a%(-3)),float((-a)%3),float((-a)%(-3)));",
                          [v for _ in range(4) for pixel in ([-2,-2,2,2],[-2,-2,2,2],[1,1,-1,-1],[1,1,-1,-1]) for v in pixel]),
@@ -217,7 +223,9 @@ def run_gles_regression_tests(compiler: Path, output: Path, runner: Path | None 
                           + use_resources + use_attributes + 'vertex { ' + vertex
                           + '} fragment { ' + body + ' } } }')
         try:
-            run([compiler, source, '-gles-direct', '-spv', '-bindings', '-validation', 'strict', '-o', folder])
+            # Keep literal bitcasts visible to the backend.
+            flags = ['--optimizations', 'off'] if name == 'literal_bitcasts' else []
+            run([compiler, source, '-gles-direct', '-spv', '-bindings', '-validation', 'strict', *flags, '-o', folder])
             # Arrays filled once with constants are initialized where they're
             # declared; other complete fills become one constructor assignment.
             constructors = {

@@ -196,6 +196,7 @@ static const GLESBitHelper* FindBitHelper(u16 opcode) {
 
 u16 GLESBuilder::BitOperandType(u32 instIdx, u32 operandIdx) const {
     u16 operand = Op(instIdx, operandIdx);
+    if (IR::IsFloatConstant(operand)) return static_cast<u16>(CoreType::FLOAT);
     if (IR::IsIntConstant(operand)) return static_cast<u16>(CoreType::INT);
     if (IR::IsUintConstant(operand)) return static_cast<u16>(CoreType::UINT);
     if (operand < regCount && ir->registerTypes && ir->registerTypes[operand] != 0) {
@@ -1630,48 +1631,22 @@ void GLESBuilder::EmitInstruction(u32 instIdx) {
             out.Lit(");");
             return;
         case IR::OP_BITCAST: {
-            // Reinterpret bits - use GLSL bitcast functions
-            u16 srcReg = Op(instIdx, 0);
-            u16 srcType = (ir->registerTypes && srcReg < ir->registerCount) ? ir->registerTypes[srcReg] : 0;
-            u16 dstType = Type(instIdx);
-            auto scalarFamily = [](u16 type) -> CoreType {
-                CoreType t = static_cast<CoreType>(type);
-                switch (t) {
-                    case CoreType::FLOAT: case CoreType::FLOAT2: case CoreType::FLOAT3: case CoreType::FLOAT4: return CoreType::FLOAT;
-                    case CoreType::INT: case CoreType::INT2: case CoreType::INT3: case CoreType::INT4: return CoreType::INT;
-                    case CoreType::UINT: case CoreType::UINT2: case CoreType::UINT3: case CoreType::UINT4: return CoreType::UINT;
-                    default: return t;
-                }
-            };
-            CoreType srcFamily = scalarFamily(srcType);
-            CoreType dstFamily = scalarFamily(dstType);
-            if (srcFamily == CoreType::FLOAT && dstFamily == CoreType::INT) {
-                EmitRegWithDecl(dest);
-                out.Lit(" = floatBitsToInt(");
-                EmitExpr(Op(instIdx, 0));
-                out.Lit(");");
-            } else if (srcFamily == CoreType::FLOAT && dstFamily == CoreType::UINT) {
-                EmitRegWithDecl(dest);
-                out.Lit(" = floatBitsToUint(");
-                EmitExpr(Op(instIdx, 0));
-                out.Lit(");");
-            } else if (srcFamily == CoreType::INT && dstFamily == CoreType::FLOAT) {
-                EmitRegWithDecl(dest);
-                out.Lit(" = intBitsToFloat(");
-                EmitExpr(Op(instIdx, 0));
-                out.Lit(");");
-            } else if (srcFamily == CoreType::UINT && dstFamily == CoreType::FLOAT) {
-                EmitRegWithDecl(dest);
-                out.Lit(" = uintBitsToFloat(");
-                EmitExpr(Op(instIdx, 0));
-                out.Lit(");");
-            } else {
-                // Fallback - just copy
-                EmitRegWithDecl(dest);
-                out.Lit(" = ");
-                EmitExpr(Op(instIdx, 0));
-                out.Lit(";");
-            }
+            // Constants encode their type in the operand, not in the register
+            // table. Signed/unsigned bitcasts need an explicit ES constructor.
+            const auto src = CoreTypeScalarType(static_cast<CoreType>(BitOperandType(instIdx)));
+            const u16 dstType = Type(instIdx);
+            const auto dst = CoreTypeScalarType(static_cast<CoreType>(dstType));
+            EmitRegWithDecl(dest);
+            out.Lit(" = ");
+            if (src == CoreType::FLOAT && dst == CoreType::INT) out.Lit("floatBitsToInt");
+            else if (src == CoreType::FLOAT && dst == CoreType::UINT) out.Lit("floatBitsToUint");
+            else if (src == CoreType::INT && dst == CoreType::FLOAT) out.Lit("intBitsToFloat");
+            else if (src == CoreType::UINT && dst == CoreType::FLOAT) out.Lit("uintBitsToFloat");
+            else if (src != dst) EmitType(dstType);
+            if (src != dst) out.Chr('(');
+            EmitExpr(Op(instIdx, 0));
+            if (src != dst) out.Chr(')');
+            out.Lit(";");
             return;
         }
         case IR::OP_SIGN:

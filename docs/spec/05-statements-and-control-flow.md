@@ -254,24 +254,30 @@ The current comptime value domain is limited to scalar and numeric vector litera
 existing enum, module, and variant constants. Richer comptime data is planned
 but not currently part of the language.
 
-Vector values are evaluated component-wise, with the same results as at run
-time. `+`, `-`, `*`, `/` and `%` take two vectors of the same component type and
-width, or a vector and a scalar in either order; the scalar is applied to every
-component. An `int` or `uint` scalar promotes to match a `float` vector, and a
-nonnegative `int` scalar converts to match a `uint` vector; other component
-types must match. The bit operators apply to `int` and `uint` vectors.
-Integer division truncates toward zero and integer division by zero is
-rejected; float `%` is floored, as described in Expressions. Unary `-` negates each component. Swizzle reads (`tint.y`,
-`tint.zyx`) produce a scalar or vector, and swizzle stores to an eval binding
-(`tint.xy = float2(1.0, 0.5);`) take a scalar for one component or a vector of
-the same type for several, with distinct components. A vector subscript
+Vector arithmetic is component-wise. The operators `+`, `-`, `*`, `/` and `%`
+take two float vectors or two integer vectors of equal width, or a vector
+and a scalar in either order. The scalar applies to every component. An
+integer scalar converts to match a numeric vector. When two integer vectors
+have the same width, the right vector takes the left one's signedness as
+in [Expressions](04-expressions.md). These operation rules leave the range
+checks on assignment unchanged. The bit operators apply to `int` and `uint`
+vectors.
+
+Integer division truncates toward zero. Integer division by zero is
+rejected. Float `%` uses floor division as described in Expressions.
+Unary `-` negates each component. Swizzle reads (`tint.y`, `tint.zyx`)
+produce a scalar or vector. Swizzle stores to an eval binding
+(`tint.xy = float2(1.0, 0.5);`) take a scalar for one component or a
+matching vector for several, with distinct components.
+
+A vector subscript
 (`tint[i]`) uses an in-range compile-time `int` or `uint` index. It can be
 assigned or updated just like a single-component swizzle. A compound
 assignment evaluates the index once and reads the old component before
 evaluating the right operand. Prefix and postfix updates yield the new and
-old scalar or vector value, respectively. If a conditional expression or short-circuit
-operator controls an update to an eval variable, its condition must be
-known at compile time. Only the selected operand executes.
+old scalar or vector value, respectively. If a conditional expression or
+short-circuit operator controls an update to an eval variable, its condition
+must be known at compile time. Only the selected operand executes.
 
 Vector comparisons are not evaluated at compile time.
 
