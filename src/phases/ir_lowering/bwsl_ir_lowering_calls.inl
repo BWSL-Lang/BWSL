@@ -594,10 +594,33 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
     }
   }
   for (u32 i = 0; i < argCount; i++) {
+    const bool alreadyDiagnosed = hadError;
     args[i] = LowerExpression(call.arguments[i]);
+    // The failed argument already has a diagnostic. Its missing type
+    // cannot tell us whether the surrounding overload exists.
+    if (!alreadyDiagnosed && hadError && GetRegisterType(args[i]) == CoreType::INVALID) {
+      u16 placeholder = AllocateRegister();
+      SetRegisterType(placeholder, CoreType::INVALID);
+      return placeholder;
+    }
   }
 
   u16 dest = AllocateRegister();
+
+  // A void invocation has effects but never defines a value. Preserve its
+  // type for the expression check without reading an unwritten register.
+  auto copyResult = [&](u16 result) {
+    CoreType type = GetRegisterType(result);
+    SetRegisterType(dest, type);
+    if (type == CoreType::VOID || type == CoreType::INVALID) return dest;
+    builder.EmitInstruction(OP_STORE_REG, dest, result);
+    if (auto it = enumReceiverTypes.find(result); it != enumReceiverTypes.end())
+      enumReceiverTypes[dest] = it->second;
+    if ((type == CoreType::CUSTOM || type == CoreType::ENUM) &&
+        IR::IsRegister(dest) && IR::IsRegister(result))
+      program.registerStructTypes[dest] = program.registerStructTypes[result];
+    return dest;
+  };
 
   // Method calls have a receiver rather than an enum type qualifier.
   if (!call.moduleObject.IsNull() && !(call.flags & FunctionCallFlags::IS_METHOD_CALL)) {
@@ -748,7 +771,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         }
         u16 methodResult = TryLowerStructMethodCall(
             ref, call, receiverReg, args, argCount, dest, receiverIsConst);
-        if (methodResult != IR::InvalidOperand) return methodResult;
+        if (methodResult != IR::UnusedOperand) return methodResult;
       }
       owner = SymbolTable::ResolveEnumDataByHash(symbols, receiverStructHash);
     } else if (IR::IsRegister(receiverReg)) {
@@ -762,7 +785,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
     }
     if (owner) {
       u16 result = TryInlineFunction(ref, call, args, argCount, owner, receiverReg);
-      if (result != IR::InvalidOperand) return result;
+      if (result != IR::UnusedOperand) return result;
     } else {
       ReportErrorAt(call.moduleObject,
                     "Error: method calls require a struct or enum receiver\n");
@@ -1246,24 +1269,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       // (for example, `double :: (int x) -> int`). Prefer a matching
       // overload before falling back to constructor/conversion semantics.
       u16 inlinedResult = TryInlineFunction(ref, call, args, argCount);
-      if (inlinedResult != 0xFFFF) {
-        builder.EmitInstruction(OP_STORE_REG, dest, inlinedResult);
-        if (auto it = enumReceiverTypes.find(inlinedResult); it != enumReceiverTypes.end())
-          enumReceiverTypes[dest] = it->second;
-        CoreType resultType = GetRegisterType(inlinedResult);
-        if (resultType != CoreType::INVALID) {
-          SetRegisterType(dest, resultType);
-        }
-        if ((resultType == CoreType::CUSTOM ||
-             resultType == CoreType::ENUM) &&
-            dest < MAX_REGISTERS && inlinedResult < MAX_REGISTERS) {
-          u32 structHash = program.registerStructTypes[inlinedResult];
-          if (structHash != 0) {
-            program.registerStructTypes[dest] = structHash;
-          }
-        }
-        return dest;
-      }
+      if (inlinedResult != IR::UnusedOperand) return copyResult(inlinedResult);
 
       if (ReportInvalidBuiltinArgument(call, args, argCount)) {
         SetRegisterType(dest, CoreType::INVALID);
@@ -1599,24 +1605,8 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
 
       // Try to inline user function call
       u16 inlinedResult = TryInlineFunction(ref, call, args, argCount);
-      if (inlinedResult != 0xFFFF) {
-        // Successfully inlined - copy result to dest
-        builder.EmitInstruction(OP_STORE_REG, dest, inlinedResult);
-        if (auto it = enumReceiverTypes.find(inlinedResult); it != enumReceiverTypes.end())
-          enumReceiverTypes[dest] = it->second;
-        // Inherit type from inlined result
-        CoreType resultType = GetRegisterType(inlinedResult);
-        if (resultType != CoreType::INVALID) {
-          SetRegisterType(dest, resultType);
-        }
-        if ((resultType == CoreType::CUSTOM ||
-             resultType == CoreType::ENUM) &&
-            dest < MAX_REGISTERS && inlinedResult < MAX_REGISTERS) {
-          u32 structHash = program.registerStructTypes[inlinedResult];
-          if (structHash != 0) {
-            program.registerStructTypes[dest] = structHash;
-          }
-        }
+      if (inlinedResult != IR::UnusedOperand) {
+        return copyResult(inlinedResult);
       } else {
         // Check for a user-struct positional constructor: `V(a, b, c)`
         // where V is a declared struct type. Previously fell through to
@@ -2154,7 +2144,7 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
     message += ReverseLookup::GetString(methodOwner->name.nameHash) + "." +
                ReverseLookup::GetString(call.name.nameHash) + "\n";
     ReportErrorAt(ref, message.c_str());
-    return IR::InvalidOperand;
+    return IR::UnusedOperand;
   }
 
   u32 targetModuleIndex = call.moduleIndex;
@@ -2526,9 +2516,7 @@ inline u16 IRLowering::InlineResolvedFunction(
   currentStructMethodSelfReg = savedStructMethodSelfReg;
   currentStructMethodIsConst = savedStructMethodIsConst;
 
-  // Set return type
-  if (func.returnType != CoreType::INVALID &&
-      func.returnType != CoreType::VOID) {
+  if (func.returnType != CoreType::INVALID) {
     SetRegisterType(returnReg, func.returnType);
     RecordEnumReceiver(returnReg, func.returnTypeNameHash);
   }

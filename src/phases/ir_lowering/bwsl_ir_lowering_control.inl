@@ -48,8 +48,7 @@ inline void IRLowering::LowerStatement(NodeRef ref) {
     LowerBlock(ref);
     break;
   case ASTNodeType::FUNCTION_CALL:
-    // Function call as statement (discarding return value)
-    LowerExpression(ref);
+    LowerExpression(ref, /*discardResult=*/true);
     break;
   case ASTNodeType::BREAK_STATEMENT:
     LowerBreak();

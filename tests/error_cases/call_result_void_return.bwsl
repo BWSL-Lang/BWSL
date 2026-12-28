@@ -1,0 +1,11 @@
+pipeline InvalidCallResult {
+    resources { output: buffer<uint> }
+    logValue :: () -> void { resources.output[0] = 9u; }
+    value :: () -> uint { return logValue(); }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            resources.output[1] = value();
+        }
+    }
+}

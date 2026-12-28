@@ -491,6 +491,7 @@ private:
     NodeRef ParseLoopStatement(bool isEval);
     NodeRef ParseEnum();
     NodeRef ParseEnumVariant();
+    bool StartsEnumPattern();
     NodeRef ParseEnumMethod();
     NodeRef ParsePatternMatch(NodeRef scrutinee);
     NodeRef ParseTypePatternMatch();

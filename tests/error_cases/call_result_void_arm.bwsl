@@ -1,0 +1,11 @@
+pipeline InvalidCallResult {
+    resources { output: buffer<uint> }
+    logValue :: () -> void { resources.output[0] = 9u; }
+    enum Mode { A, get :: () -> uint { A: { logValue(); } } }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            Mode x = Mode::A; resources.output[1] = x.get();
+        }
+    }
+}
