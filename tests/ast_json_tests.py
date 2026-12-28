@@ -259,6 +259,42 @@ class AstJsonTests(unittest.TestCase):
             self.assert_type_shape(field['typeInfo'], element, sizes)
             self.assert_type_shape(symbols[field['id']]['typeInfo'], element, sizes)
 
+    def test_const_custom_array_types_and_length_references(self):
+        data = self.parse("""
+            pipeline P {
+                struct Cell { int length; }
+                enum Mode : uint { Small = 2u, Large = 7u }
+                inspect :: () -> int {
+                    const Cell[1][2] grid = {Cell(4), Cell(6)};
+                    const Mode[2] modes = {Mode::Small, Mode::Large};
+                    int total = int(grid.length) + int(grid[0].length);
+                    for (cell in grid) { total += cell.length; }
+                    return total + grid[0][1].length;
+                }
+            }
+        """)
+        symbols = {symbol['id']: symbol for symbol in data['referenceIndex']['symbols']}
+        for name, element, sizes in [('grid', 'Cell', [1, 2]), ('modes', 'Mode', [2])]:
+            local = self.nodes(data, 'VARIABLE_DECL', name)[0]
+            self.assertEqual(symbols[local['id']]['kind'], 'constant')
+            self.assert_type_shape(local['typeInfo'], element, sizes)
+            self.assert_type_shape(symbols[local['id']]['typeInfo'], element, sizes)
+        iterator = next(s for s in symbols.values() if s['kind'] == 'loop-iterator')
+        self.assert_type_shape(iterator['typeInfo'], 'Cell', [])
+        field = self.nodes(data, 'STRUCT_DECL', 'Cell')[0]['fields'][0]
+        self.assertEqual(sum(edge['to'] == field['id'] for edge in self.edges(data, 'member')), 2)
+
+    def test_array_rank_does_not_wrap(self):
+        for element in ['int', 'Cell']:
+            with self.subTest(element=element), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'rank.bwsl'
+                path.write_text('module M { struct Cell { int x; } inspect :: () -> void { ' +
+                                element + '[1]' * 256 + ' values; } }')
+                result = subprocess.run([str(COMPILER), str(path), '-check', '-errors-json'],
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('at most 255 dimensions', result.stdout)
+
     def test_array_parameter_rejects_invalid_and_overflowing_sizes(self):
         for suffix in ['[0]', '[262145]', '[512][513]', '[1.5]']:
             with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as directory:

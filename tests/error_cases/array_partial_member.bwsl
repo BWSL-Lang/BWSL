@@ -1,0 +1,9 @@
+pipeline ArrayDeclaration {
+    struct Cell { int value; bump :: () -> void { value++; } }
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            Cell[2][2] grid;
+            int n = grid[0].value;
+        }
+    }
+}

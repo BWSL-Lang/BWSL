@@ -1,0 +1,9 @@
+pipeline ArrayDeclaration {
+    struct Cell { int value; bump :: () -> void { value++; } }
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            const Cell[2] cells = {Cell(2), Cell(7)};
+            int n = cells[0].length;
+        }
+    }
+}

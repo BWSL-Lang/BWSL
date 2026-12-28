@@ -1468,7 +1468,8 @@ inline void AppendReferenceIndex(std::ostringstream& json, const AST& ast,
         if (!symbol.type.empty()) {
             AppendStringField(json, symbolFirst, "type", symbol.type);
             if (symbol.kind == "parameter" || symbol.kind == "variable" || symbol.kind == "constant" ||
-                symbol.kind == "struct-field" || symbol.kind == "function" || symbol.kind == "method") {
+                symbol.kind == "struct-field" || symbol.kind == "function" || symbol.kind == "method" ||
+                symbol.kind == "loop-iterator") {
                 AppendFieldName(json, symbolFirst, "typeInfo");
                 AppendDeclarationTypeInfo(json, symbol.type, symbol.arraySizes);
             }
