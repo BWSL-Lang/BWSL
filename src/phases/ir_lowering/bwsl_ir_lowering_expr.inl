@@ -1724,6 +1724,13 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
   // The vector determines the width and component type. Convert an
   // integer scalar before building the vector, including a shift count.
   // Both operands must have the same shape when they reach the backend.
+  auto incompatibleComponents = [&]() -> u16 {
+    std::string message = "Error: incompatible component types in binary expression (" +
+        SourceTypeName(leftType) + " and " + SourceTypeName(rightType) +
+        "); use an explicit conversion\n";
+    ReportErrorAt(ref, message.c_str());
+    return 0xFFFF;
+  };
   const bool leftVector = (leftMask & vectors) != 0;
   const bool rightVector = (rightMask & vectors) != 0;
   if (leftVector != rightVector) {
@@ -1735,14 +1742,26 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
         (component == CoreType::INT || component == CoreType::UINT)) {
       scalar = ConvertRegisterToType(scalar, component);
     } else if (component != scalarType || component == CoreType::INVALID) {
-      std::string message = "Error: incompatible component types in binary expression (" +
-          SourceTypeName(leftType) + " and " + SourceTypeName(rightType) +
-          "); use an explicit conversion\n";
-      ReportErrorAt(ref, message.c_str());
-      return 0xFFFF;
+      return incompatibleComponents();
     }
     scalar = SplatScalar(scalar, vectorType);
-    leftType = rightType = resultType = vectorType;
+    leftType = resultType = vectorType;
+  } else if (leftType != rightType) {
+    // Equal-width integer operators use the left operand's signedness.
+    // Make that choice explicit before range analysis or backend emission.
+    constexpr TypeMask integers = TypeMasks::INT_TYPES | TypeMasks::UINT_TYPES;
+    if ((leftMask & integers) && (rightMask & integers)) {
+      if (leftVector) {
+        const u16 converted = AllocateRegister();
+        builder.EmitInstruction(OP_BITCAST, converted, right);
+        SetRegisterType(converted, leftType);
+        right = converted;
+      } else {
+        right = ConvertRegisterToType(right, leftType);
+      }
+    } else if (leftVector) {
+      return incompatibleComponents();
+    }
   }
 
   TypeMask typeMask = mask(leftType);

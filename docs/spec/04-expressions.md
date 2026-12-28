@@ -82,12 +82,19 @@ collapse to a scalar. Spell the conversion out: a swizzle narrows
 types (`float3(cells)`) or splats (`float2(0.5)`). The same applies to struct
 fields, array elements and swizzle stores, whose value must match the
 swizzle's width. Component-wise binary operators reject two vector operands
-of different widths. A scalar operand applies to every component. In runtime
+of different widths. A scalar operand applies to every component. In
 expressions combining an integer scalar with a numeric vector, the scalar
 first converts to the vector's component type, on either side of the
 operator. For example, `uint2(9u, 12u) / 2` uses unsigned division and
 `int2(-8, 8) >> 2u` uses signed right shift. An integer vector and a float
 scalar require an explicit conversion.
+
+With two integer scalars or two integer vectors of equal width, the left
+operand determines signedness. The right operand keeps its 32 bits per
+component. This also applies to comparisons and compile-time arithmetic.
+For example, `1 < 0xffffffffu` compares signed values 1 and -1, while
+`0xffffffffu > 1` compares unsigned values 4294967295 and 1. Use explicit
+constructors when you need the other signedness.
 
 Signed integer `/` truncates toward zero, and `%` returns the corresponding
 remainder: `a - b * (a / b)`. A nonzero remainder has the sign of the dividend,
