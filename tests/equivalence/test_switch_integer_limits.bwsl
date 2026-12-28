@@ -1,0 +1,25 @@
+pipeline SwitchIntegerLimits {
+    resources { output: buffer<uint> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            int signedKey = i == 2u ? 2147483647 : int(i) - 2147483647 - 1;
+            uint unsignedKey = i == 2u ? 0x80000000u : i - 1u;
+            uint result = 0u;
+            switch (signedKey) {
+                case -2147483648, 2147483647: result = 11u;
+                case -2147483647: result = 22u;
+                default: result = 33u;
+            }
+            switch (unsignedKey) {
+                case 0xffffffffu: result += 100u;
+                case 0x80000000u: result += 200u;
+                case 0u, 1u: result += 300u;
+                default: result += 400u;
+            }
+            resources.output[i] = result;
+        }
+    }
+}

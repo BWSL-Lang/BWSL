@@ -98,7 +98,7 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
 
         # Switch and label tables grow independently. The outer switch must
         # retain its own targets when a nested arm grows both tables.
-        labels = ", ".join(f"{i}u" for i in range(1, 81))
+        labels = ", ".join(f"{i}u" for i in range(1, 1025))
         many = "switch (i) { case 0u: n++; default: n += 2u; }\n" * 24
         for name, body in (
             ("wide_switch", f"switch (i) {{ case {labels}: n++; default: n += 2u; }}"),
@@ -125,8 +125,8 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             out = root / name
             res = _run([compiler, src, "-spv", "-wgsl", "-validation", "strict", "-o", out], root)
             wgsl = (out / f"{name}.comp.wgsl").read_text() if res.returncode == 0 else ""
-            check(name, res.returncode == 0 and
-                  (name == "many_switches" or "80u" in wgsl), res.stdout + wgsl)
+            check(name, res.returncode == 0 and "switch (" in wgsl and
+                  (name == "many_switches" or "1023u, 1024u:" in wgsl), res.stdout + wgsl)
 
         src = _write_lf(root / "alias_payload.bwsl", """pipeline Payload {
     enum Item { None, Some(uint value) }

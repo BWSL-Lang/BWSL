@@ -52,6 +52,18 @@ struct TextWriter {
         }
         Bytes(text, static_cast<size_t>(result.ptr - text));
     }
+
+    void SignedLiteral(s32 value) {
+        // 2147483648i overflows before negation. Use arithmetic that is
+        // also a constant expression when emitted as a switch selector.
+        if (value == std::numeric_limits<s32>::min()) {
+            Text("(-2147483647i - 1i)");
+            return;
+        }
+        Text(value < 0 ? "(-" : "(");
+        Number(static_cast<u32>(value < 0 ? -value : value));
+        Text("i)");
+    }
 };
 
 namespace {
@@ -2043,20 +2055,7 @@ bool WGSLBuilder::WriteOperand(TextWriter& writer, u16 operand) {
         writer.Number(ir->uintConstants[IR::ConstantIndex(operand)]);
         writer.Text("u");
     } else {
-        u32 bits = ir->intConstants[IR::ConstantIndex(operand)];
-        s32 value = 0;
-        std::memcpy(&value, &bits, sizeof(value));
-        if (value == std::numeric_limits<s32>::min()) {
-            writer.Text("bitcast<i32>(2147483648u)");
-        } else {
-            writer.Text("(");
-            if (value < 0) {
-                writer.Text("-");
-                value = -value;
-            }
-            writer.Number(static_cast<u32>(value));
-            writer.Text("i)");
-        }
+        writer.SignedLiteral(std::bit_cast<s32>(ir->intConstants[IR::ConstantIndex(operand)]));
     }
     return true;
 }

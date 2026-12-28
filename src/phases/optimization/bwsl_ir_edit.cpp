@@ -161,7 +161,6 @@ void ApplyInsertions(IR::IRBuilder* builder, CFG* cfg, InstructionInsertions* in
     ir->instructionCount = newCount;
 
     for (u32 s = 0; s < ir->switchCount; s++) {
-        ir->switchInstructionIndices[s] = moved(ir->switchInstructionIndices[s]);
         ir->switchDefaultTargets[s] = target(ir->switchDefaultTargets[s]);
         for (u32 c = ir->switchCaseOffsets[s]; c < ir->switchCaseOffsets[s + 1]; c++) {
             ir->switchCaseTargets[c] = target(ir->switchCaseTargets[c]);

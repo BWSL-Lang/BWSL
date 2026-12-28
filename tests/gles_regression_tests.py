@@ -135,6 +135,14 @@ CASES = {
     "classification_select": ("float4 v=float4(0.0,1.0,-1.0,2.0);bool4 f=isfinite(v);bool4 n=isnormal(v);output.color=float4(all(f)?1.0:0.0,all(n)?1.0:0.0,any(n)?1.0:0.0,isnan(1.0)?1.0:0.0);", [1,0,1,0]),
     "fma": ("float4 r=fma(float4(2.0),float4(3.0),float4(4.0));output.color=r;", [10]*4),
     "float_precision": ("output.color=float4(0.00000013,-0.00000027,123456.789,0.33333334);", [0.00000013,-0.00000027,123456.7890625,0.3333333432674408]),
+    "nested_switch_loop_exit": (
+        "float r=0.0; for(int i=0;i<8;i++){switch(i){case 1,2,4:{switch(i){"
+        "case 1:skip; case 4:break; default:r+=2.0;} r+=5.0;} default:r+=1.0;}"
+        " r+=10.0;} output.color=float4(r);", [39]*4),
+    "switch_signed_min": (
+        "int n=int(input.uv.x)-2147483647-1; float r=0.0;"
+        "switch(n){case -2147483648,2147483647:r=7.0; default:r=8.0;} output.color=float4(r);",
+        [7]*4),
     "switch_loop_break_skip": ("float r=0.0; for(int i=0;i<8;i++){switch(i){case 1:{skip;} case 5:{break;} default:{r+=float(i);}} r+=10.0;} output.color=float4(r);", [49]*4),
     "divergent_branch_derivative": ("float r=input.uv.x; if(input.uv.x < -0.5){for(int i=0;i<3;i++){r+=1.0;}} output.color=float4(ddx(r),ddy(r),0.0,1.0);", [v for _ in range(4) for dx in (-2.5,-2.5,0.5,0.5) for v in (dx,0.0,0.0,1.0)]),
     "divergent_switch_derivative": ("float r=input.uv.x; switch(int((input.uv.x+1.0)*2.0)){case 0:{for(int i=0;i<3;i++){r+=1.0;}} default:{r+=0.0;}} output.color=float4(ddx(r),ddy(r),0.0,1.0);", [v for _ in range(4) for dx in (-2.5,-2.5,0.5,0.5) for v in (dx,0.0,0.0,1.0)]),

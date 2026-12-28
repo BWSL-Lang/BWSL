@@ -814,7 +814,6 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
   }
   if (switchId == program.switchCapacity) {
     const u32 capacity = switchId ? 2 * switchId : 4;
-    GrowTable(program.switchInstructionIndices, switchId, capacity);
     GrowTable(program.switchDefaultTargets, switchId, capacity);
     GrowTable(program.switchCaseOffsets, switchId ? switchId + 1 : 0, capacity + 1);
     program.switchCapacity = capacity;
@@ -831,7 +830,6 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
   builder.EmitInstruction(OP_SWITCH, 0, exprReg);
   program.metadata[switchIdx] = switchId;
   program.switchCount++;
-  program.switchInstructionIndices[switchId] = switchIdx;
   program.switchCaseOffsets[switchId + 1] = end;
   if (!labels.empty())
     memcpy(program.switchCaseValues + caseOffset, labels.data(), labels.size() * sizeof(s32));
