@@ -845,6 +845,12 @@ addOne :: (Scalars x) -> Scalars {
 `addOne(2)` returns the integer `3`. With a floating-point argument,
 `addOne(2.5)` returns `3.5`.
 
+Repeated uses of a constraint must agree on one concrete type. For example,
+`genericAdd` takes two `float2` arguments or two `float3` arguments. To let
+two parameters vary independently, give them different constraints. A
+pointer parameter such as `Scalars^ destination` binds `Scalars` to the type
+of the value it points to.
+
 ### Type-pattern dispatch
 
 Constraint-based functions can dispatch on the resolved concrete type:

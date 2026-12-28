@@ -883,13 +883,10 @@ struct IRLowering {
   void BindPointerParameter(const FunctionCallData &call,
                             const FunctionDeclData &function, u32 index,
                             u16 arg);
-  // When no overload of `call` matched only because an argument is or isn't
-  // a pointer (or points at the wrong type), reports that argument and
-  // returns true.
-  bool ReportPointerArgumentMismatch(const FunctionCallData &call,
-                                     const FunctionDeclData &function,
-                                     const OverloadTypeMask *argMasks,
-                                     u32 argCount);
+  // Report pointer or constrained-argument mismatches at the argument.
+  bool ReportArgumentMismatch(const FunctionCallData &call,
+                              const FunctionDeclData &function,
+                              const OverloadTypeMask *argMasks, u32 argCount);
   // Intrinsics and constructors take values only.
   bool ReportInvalidBuiltinArgument(const FunctionCallData &call,
                                     const u16 *args, u32 argCount, bool allowArray = false);
@@ -1069,10 +1066,9 @@ struct IRLowering {
   // Get type name hash for a CoreType using TypeHashes constants
   static u32 GetCoreTypeNameHash(CoreType type);
 
-  // Try to resolve a generic function call by finding or instantiating a
-  // specialization
-  NodeRef TryResolveGenericFunction(const FunctionCallData &call, u16 *args,
-                                    u32 argCount);
+  OverloadTypeMask ParameterMask(const FunctionDeclData &fn, u32 index,
+                                 const OverloadTypeMask *arguments);
+  NodeRef SpecializeFunction(NodeRef function, const OverloadTypeMask *arguments);
 
   u16 LowerTextureSample(NodeRef ref);
 

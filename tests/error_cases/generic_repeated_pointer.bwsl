@@ -1,0 +1,11 @@
+pipeline GenericArgumentMismatch {
+    constraint Num = float | int;
+    pick :: (Num^ a, Num b) -> int { return 1; }
+
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            int x = 1;
+            int result = pick(^x, 1.0);
+        }
+    }
+}

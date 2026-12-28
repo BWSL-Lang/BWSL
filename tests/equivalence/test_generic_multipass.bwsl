@@ -1,0 +1,18 @@
+pipeline GenericMultipass {
+    resources { output: buffer<int> }
+    constraint Num = float | int;
+
+    write :: (int index, int offset) -> pass_block {
+        pass {
+            use resources { output }
+            apply :: (Num n) -> int { return int(n) + offset; }
+            compute "Main" [4, 1, 1] {
+                uint i = input.global_id.x;
+                resources.output[index + int(i)] = apply(int(i));
+            }
+        }
+    }
+
+    pass "First" = write(0, 10);
+    pass "Second" = write(4, 20);
+}

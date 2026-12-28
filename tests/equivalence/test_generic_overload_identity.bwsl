@@ -1,0 +1,27 @@
+pipeline GenericOverloads {
+    constraint Num = float | int | uint;
+    constraint Other = float | int | uint;
+    resources { output: buffer<int> }
+
+    arity :: (Num n) -> int { return int(n) + 1; }
+    arity :: (Num n, int offset) -> int { return int(n) + offset + 2; }
+
+    pick :: (Num n, float f) -> int { return int(n) + int(f) + 10; }
+    pick :: (Num n, int k) -> int { return int(n) + k + 20; }
+    pick :: (bool condition, Num n) -> int { return condition ? int(n) + 30 : 0; }
+
+    convert :: (Num x, Other y) -> int { return int(x) + int(y); }
+    scale :: (Num x, Num^ p) -> Num { return x + p^; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            int x = int(i);
+            resources.output[i] = arity(x, 5) + 10 * arity(x);
+            resources.output[i + 4u] = pick(x, 1) + 10 * pick(x, 2.0);
+            resources.output[i + 8u] = pick(true, x) + pick(x, 2);
+            resources.output[i + 12u] = scale(x, ^x) + convert(x, 4.0);
+        }
+    }
+}
