@@ -1127,7 +1127,7 @@ inline void IRLowering::LowerReturnValue(NodeRef valueNode, u16 valueReg) {
   inlineReturnCounter++;
 }
 
-inline u16 IRLowering::EnsureBoolCondition(u16 condReg, NodeRef expr) {
+inline u16 IRLowering::EnsureBoolCondition(u16 condReg, NodeRef expr, u16 boolReg) {
   if (condReg == IR::UnusedOperand) return builder.EmitConstantBool(false);
   CoreType condType = GetRegisterType(condReg);
   if (!(mask(condType) & TypeMasks::SCALAR_TYPES) || IsPointerValue(condReg) ||
@@ -1139,7 +1139,7 @@ inline u16 IRLowering::EnsureBoolCondition(u16 condReg, NodeRef expr) {
     return condReg;
   }
 
-  u16 boolReg = AllocateRegister();
+  if (boolReg == IR::UnusedOperand) boolReg = AllocateRegister();
   SetRegisterType(boolReg, CoreType::BOOL);
 
   if (mask(condType) & TypeMasks::FLOAT_TYPES) {

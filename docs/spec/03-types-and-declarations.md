@@ -34,6 +34,11 @@ User-defined nominal types include:
 - `enum` types
 - module-qualified custom types such as `Module::Type`
 
+The scalar constructors `bool`, `int`, `uint`, and `float` take exactly one
+scalar argument. Select a component before converting a vector or matrix
+to a scalar. Explicit conversion from `bool` gives zero for `false` and one
+for `true`. Conversion to `bool` uses the same zero test as a condition.
+
 Matrix constructors accept one numeric scalar (the diagonal), one matrix
 (conversion or resize), exactly one float-vector column per column of the
 result, or exactly `rows * columns` numeric scalars in column order. Integer

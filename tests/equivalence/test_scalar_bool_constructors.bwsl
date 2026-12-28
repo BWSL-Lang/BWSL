@@ -1,0 +1,25 @@
+pipeline ScalarBoolConstructors {
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            int k = int(i) - 2;
+            float f = float(i) - 1.0;
+            bool a = bool(k);
+            bool b = bool(f);
+            bool c = bool(i);
+            bool d = bool(i == 3u);
+            resources.output[i] = int(a) + 2 * int(b) + 4 * int(c) + 8 * int(d);
+
+            bool before = bool(k++);
+            resources.output[i + 4u] = int(float(before)) * 10 + k;
+
+            eval bool fromNeg = bool(-3.5);
+            eval bool fromZero = bool(0u);
+            bool same = bool(fromNeg) && !bool(fromZero) && !bool(-0.0);
+            resources.output[i + 8u] = int(uint(same)) + int(bool(0xffffffffu));
+        }
+    }
+}

@@ -1336,73 +1336,37 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         }
       }
 
-      // Check if this is a scalar type conversion (float(x), int(x), uint(x))
-      bool isScalarConversion = (constructedType == CoreType::FLOAT ||
-                                 constructedType == CoreType::INT ||
-                                 constructedType == CoreType::UINT) &&
-                                argCount == 1;
-
-      if (isScalarConversion) {
-        u16 constant = TryConvertScalarConstant(args[0], constructedType);
-        if (constant != 0xFFFF) return constant;
-        // Scalar type conversion - emit appropriate conversion opcode
-        CoreType srcType = GetRegisterType(args[0]);
-        if (srcType == constructedType) {
-          return args[0];
+      if (constructedType == CoreType::FLOAT || constructedType == CoreType::INT ||
+          constructedType == CoreType::UINT || constructedType == CoreType::BOOL) {
+        if (argCount != 1) {
+          ReportErrorAt(ref, "Error: a scalar constructor requires exactly one argument\n");
+          SetRegisterType(dest, CoreType::INVALID);
+          return dest;
         }
-        OpCode convOp = OP_NOP;
-
-        if (constructedType == CoreType::FLOAT) {
-          if (srcType == CoreType::INT)
-            convOp = OP_I2F;
-          else if (srcType == CoreType::UINT)
-            convOp = OP_U2F;
-          else if (srcType == CoreType::BOOL) {
-            // Bool to float: use select(0.0, 1.0, bool)
-            // This becomes OpSelect in SPIR-V
-            u16 zero = builder.EmitConstant(0.0f);
-            u16 one = builder.EmitConstant(1.0f);
-            builder.EmitInstruction(OP_SELECT, dest, zero, one, args[0]);
-            SetRegisterType(dest, CoreType::FLOAT);
-            return dest;
-          } else
-            convOp = OP_I2F; // Default to I2F
-        } else if (constructedType == CoreType::INT) {
-          if (srcType == CoreType::BOOL) {
-            // Bool to int: use select(0, 1, bool)
-            u16 zero = EmitConstantInt(0);
-            u16 one = EmitConstantInt(1);
-            builder.EmitInstruction(OP_SELECT, dest, zero, one, args[0]);
-            SetRegisterType(dest, CoreType::INT);
-            return dest;
-          }
-          if (srcType == CoreType::FLOAT)
-            convOp = OP_F2I;
-          else if (srcType == CoreType::UINT)
-            convOp = OP_U2I;
-          else
-            convOp = OP_F2I;
-        } else if (constructedType == CoreType::UINT) {
-          if (srcType == CoreType::BOOL) {
-            // Bool to uint: use select(0, 1, bool)
-            u16 zero = EmitConstantUint(0);
-            u16 one = EmitConstantUint(1);
-            builder.EmitInstruction(OP_SELECT, dest, zero, one, args[0]);
-            SetRegisterType(dest, CoreType::UINT);
-            return dest;
-          }
-          if (srcType == CoreType::FLOAT)
-            convOp = OP_F2U;
-          else if (srcType == CoreType::INT)
-            convOp = OP_I2U;
-          else
-            convOp = OP_F2U;
+        const u16 value = args[0];
+        const CoreType sourceType = GetRegisterType(value);
+        if (!(mask(sourceType) & TypeMasks::SCALAR_TYPES) ||
+            GetResourceHandleType(call.arguments[0], value) != CoreType::INVALID) {
+          ReportErrorAt(call.arguments[0], "Error: a scalar constructor requires a bool, int, uint or float value\n");
+          SetRegisterType(dest, CoreType::INVALID);
+          return dest;
         }
+        if (sourceType != CoreType::BOOL && constructedType != CoreType::BOOL)
+          return ConvertRegisterToType(value, constructedType, dest);
 
-        if (convOp != OP_NOP) {
-          builder.EmitInstruction(convOp, dest, args[0]);
-          SetRegisterType(dest, constructedType);
-        }
+        // Booleans require an explicit conversion in either direction.
+        u16 constant = TryConvertScalarConstant(value, constructedType);
+        if (constant != IR::UnusedOperand) return constant;
+        if (constructedType == CoreType::BOOL)
+          return EnsureBoolCondition(value, call.arguments[0], dest);
+
+        const u16 zero = EmitZeroConstant(constructedType);
+        const u16 one = constructedType == CoreType::FLOAT ? builder.EmitConstant(1.0f)
+                      : constructedType == CoreType::INT ? EmitConstantInt(1)
+                                                        : EmitConstantUint(1);
+        builder.EmitInstruction(OP_SELECT, dest, zero, one, value);
+        SetRegisterType(dest, constructedType);
+        return dest;
       } else if (constructedType == CoreType::MAT2 ||
                  constructedType == CoreType::MAT3 ||
                  constructedType == CoreType::MAT4) {

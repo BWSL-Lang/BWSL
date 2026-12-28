@@ -161,6 +161,11 @@ CASES = {
     "pointer_fallback": ("float x=1.0; float^ p = ^x; p^ = 7.0; output.color=float4(x);", [7]*4),
     "boolean_not": ("bool b=input.uv.x<0.0;output.color=float4(!b?1.0:0.0);",
                     [v for _ in range(4) for x in (0,0,1,1) for v in [x]*4]),
+    "scalar_bool_casts": (
+        "int n=int((input.uv.x+1.0)*2.0);"
+        "output.color=float4(float(bool(n)),float(int(bool(n-1))),"
+        "float(uint(bool(float(n)-2.0))),float(bool(uint(n)-3u)));",
+        [float(x != lane) for _ in range(4) for x in range(4) for lane in range(4)]),
     "numeric_not": ("int n=int((input.uv.x+1.0)*2.0);output.color=float4(!n?1.0:0.0,!float(n)?1.0:0.0,!uint(n)?1.0:0.0,1.0);",
                     [v for _ in range(4) for x in (1,0,0,0) for v in (x,x,x,1)]),
     "integer_not": ("int n=int((input.uv.x+1.0)*2.0);output.color=float4(float(~n));",

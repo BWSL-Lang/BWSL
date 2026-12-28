@@ -1,0 +1,7 @@
+pipeline InvalidScalarConstructor {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            float x = float(mat2(1.0));
+        }
+    }
+}
