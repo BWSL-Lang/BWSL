@@ -289,7 +289,11 @@ private:
     bool WriteAdditionalResources(TextWriter& writer);
     u32 UniformTypeSize(CoreType type, u32 structHash);
     bool PrepareUniformLayout(u32 structId);
-    bool PrepareControl();
+    bool PrepareBlocks();
+    bool PreparePhiValues();
+    bool IsReachable(u32 instruction) const {
+        return !structured || control.reachable[cfg->instToBlock[instruction]] != 0;
+    }
     bool ValidateOutputAssignments();
     bool WriteRegion(TextWriter& writer, u32 block, u32 stop, ControlScope scope, u32 depth);
     void WriteLoopBreak(TextWriter& writer, ControlScope scope);

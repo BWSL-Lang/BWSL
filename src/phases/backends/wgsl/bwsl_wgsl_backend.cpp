@@ -979,6 +979,9 @@ bool WGSLBuilder::Prepare() {
     if (ir->registerCount != 0 && ir->registerTypes == nullptr) {
         return Fail("WGSL input is missing register types");
     }
+    // WebGPU derives automatic layouts from statically used resources.
+    // Discover bindings from the same blocks we will actually emit.
+    if (structured && !PrepareBlocks()) return false;
     u32 usedSlots = 0;
     u32 definitionCount = ir->phiCount + ir->undefRegCount;
     u32 inputCapacity = 0;
@@ -987,7 +990,7 @@ bool WGSLBuilder::Prepare() {
     for (u32 instruction = 0; instruction < ir->instructionCount; ++instruction) {
         currentInstruction = instruction;
         u16 opcode = ir->opcodes[instruction];
-        if (opcode == IR::OP_NOP) {
+        if (opcode == IR::OP_NOP || !IsReachable(instruction)) {
             continue;
         }
         if (!structured && returned && opcode != IR::OP_RET) {
@@ -1116,12 +1119,12 @@ bool WGSLBuilder::Prepare() {
         }
         NewValue(reg, type, structType, 0, ValueKind::Value);
     }
-    if ((structured && !PrepareControl()) || !PrepareTrackedPointers()) {
+    if ((structured && !PreparePhiValues()) || !PrepareTrackedPointers()) {
         return false;
     }
     for (u32 instruction = 0; instruction < ir->instructionCount; ++instruction) {
         currentInstruction = instruction;
-        if (structured && !control.reachable[cfg->instToBlock[instruction]]) {
+        if (!IsReachable(instruction)) {
             continue;
         }
         if (!PrepareInstruction(instruction)) {
@@ -1266,7 +1269,7 @@ void WGSLBuilder::PlanExpressions() {
     for (u32 instruction = 0; instruction < ir->instructionCount; ++instruction) {
         currentInstruction = instruction;
         const u16 opcode = ir->opcodes[instruction];
-        if (structured && !control.reachable[cfg->instToBlock[instruction]]) {
+        if (!IsReachable(instruction)) {
             continue;
         }
         const u16 first = ir->GetOperand(instruction, 0);

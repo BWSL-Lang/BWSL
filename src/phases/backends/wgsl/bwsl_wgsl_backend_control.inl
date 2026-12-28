@@ -1,6 +1,6 @@
 // Included by bwsl_wgsl_backend.cpp inside BWSL::WGSL.
 
-bool WGSLBuilder::PrepareControl() {
+bool WGSLBuilder::PrepareBlocks() {
     const u32 blocks = cfg->blockCount;
     if (cfg->firstInst == nullptr || cfg->lastInst == nullptr || cfg->successors == nullptr ||
         cfg->successorCount == nullptr || ir->structureInfo == nullptr || ir->continueInfo == nullptr ||
@@ -69,6 +69,11 @@ bool WGSLBuilder::PrepareControl() {
             }
         }
     }
+    return true;
+}
+
+bool WGSLBuilder::PreparePhiValues() {
+    const u32 blocks = cfg->blockCount;
     // SSA placement can include dead loop phis with undefined incoming values
     // for body-local variables. Retain only phis reached from executable uses.
     u32* registerPhi = static_cast<u32*>(Allocate(ir->registerCount, sizeof(u32)));
@@ -98,7 +103,7 @@ bool WGSLBuilder::PrepareControl() {
         }
     };
     for (u32 instruction = 0; instruction < ir->instructionCount; ++instruction) {
-        if (!control.reachable[cfg->instToBlock[instruction]]) {
+        if (!IsReachable(instruction)) {
             continue;
         }
         const u16 opcode = ir->opcodes[instruction];

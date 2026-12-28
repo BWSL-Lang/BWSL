@@ -56,6 +56,33 @@ UNIFORM_ENUM_ARRAY = '''pipeline EnumUniform {
 }'''
 
 
+# The range of i & 1 excludes 2. Once that branch is folded away, only
+# the result buffer is statically used in the WebGPU pipeline layout.
+UNREACHABLE_BINDINGS = '''pipeline UnreachableBindings {
+    resources {
+        result: buffer<float>
+        extra: buffer<float>
+        scale: float
+        tex: texture2D
+        samp: sampler
+        image: image2D
+    }
+    pass "P" {
+        use resources { result, extra, scale, tex, samp, image }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            float x = float(i) + 2.0;
+            if ((i & 1u) == 2u) {
+                x += resources.scale * resources.extra[i];
+                float4 v = sample_lod(resources.tex, resources.samp, float2(0.5), 0.0);
+                store(resources.image, int2(0), v);
+            }
+            resources.result[i] = x;
+        }
+    }
+}'''
+
+
 def words(values):
     return [struct.unpack("<I", struct.pack("<f", value))[0] for value in values]
 
@@ -70,7 +97,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     sources = {"uniform_layout": UNIFORMS, "uniform_array_matrix": ARRAY_MATRIX,
-               "uniform_enum_array": UNIFORM_ENUM_ARRAY,
+               "uniform_enum_array": UNIFORM_ENUM_ARRAY, "unreachable_bindings": UNREACHABLE_BINDINGS,
                "storage_mat2": (ROOT / "tests/equivalence/test_buffer_mat2_stride.bwsl").read_text()}
     # textureGather reads mip level zero and is valid in every shader stage:
     # https://www.w3.org/TR/WGSL/#texturegather
@@ -135,6 +162,11 @@ def main():
                 data = words([1, 0, 0, 0]) + [0] + words([2, 3, 0]) + [1] + words([4, 0, 0, 7, 0, 0, 0])
                 buffers = [{"group": 1, "binding": 0, "uniform": True, "data": data, "expected": data},
                            {"group": 0, "binding": 1, "data": [0, 0], "expected": words([40, 12])}]
+            elif name == "unreachable_bindings":
+                reflection = json.loads((directory / "source.comp.wgsl.bindings.json").read_text())
+                checks["active_resources"] = [(item["name"], item["group"], item["binding"])
+                                              for item in reflection["resources"]] == [("result", 0, 0)]
+                buffers = [{"group": 0, "binding": 0, "data": [0, 0], "expected": words([2, 3])}]
             elif name == "uniform_array_matrix":
                 weights = words([1, 0, 0, 0, 0.5, 0, 0, 0, 0.25, 0, 0, 0])
                 matrix = words([2, 1, 0, 0, -1, 3, 0, 0])

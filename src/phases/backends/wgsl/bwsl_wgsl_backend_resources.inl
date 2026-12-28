@@ -70,6 +70,7 @@ bool WGSLBuilder::PrepareAdditionalResources() {
     u64 ordinaryMask = 0;
     u32 imageMask = 0;
     for (u32 instruction = 0; instruction < ir->instructionCount; ++instruction) {
+        if (!IsReachable(instruction)) continue;
         const u16 opcode = TextureBaseOpcode(ir->opcodes[instruction]);
         const u16 operand = ir->GetOperand(instruction, 0);
         if (opcode == IR::OP_IMG_STORE) {
