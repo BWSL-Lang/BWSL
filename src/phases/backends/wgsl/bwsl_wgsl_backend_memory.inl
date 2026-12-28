@@ -371,6 +371,25 @@ bool WGSLBuilder::PrepareMemoryInstruction(u32 instruction, bool& handled) {
     }
 }
 
+// Sum enums use a struct with the tag first. Unlike OP_STRUCT_EXTRACT,
+// OP_ENUM_FIELD carries a constant operand indexing the payload alone.
+bool WGSLBuilder::EnumFieldIndex(u16 opcode, u16 operand, u32& field) {
+    if (opcode == IR::OP_ENUM_TAG) {
+        field = 0;
+        return true;
+    }
+    if (!IR::IsIntConstant(operand) || ir->intConstants == nullptr ||
+        IR::IntConstantIndex(operand) >= ir->intCount) {
+        return Fail("WGSL enum payload field index must be constant");
+    }
+    const u32 slot = ir->intConstants[IR::IntConstantIndex(operand)];
+    if (slot > INT32_MAX) {
+        return Fail("WGSL enum payload field index must be nonnegative");
+    }
+    field = slot + 1;
+    return true;
+}
+
 bool WGSLBuilder::PrepareStructInstruction(u32 instruction, bool& handled) {
     handled = true;
     const u16 opcode = ir->opcodes[instruction];
@@ -487,17 +506,12 @@ bool WGSLBuilder::PrepareStructInstruction(u32 instruction, bool& handled) {
             if (!structOf(first, base)) {
                 return false;
             }
-            if (opcode == IR::OP_ENUM_TAG) {
-                return DefineValue(instruction, CoreType::INT, ValueKind::Value, 0, 0);
-            }
-            if (!IR::IsIntConstant(second)) {
-                return Fail("WGSL enum payload field index must be constant");
-            }
             CoreType type = CoreType::INVALID;
             u32 structType = 0;
             u32 arrayLength = 0;
-            const u32 field = 1 + ir->intConstants[IR::IntConstantIndex(second)];
-            return FieldShape(values.structTypes[base], field, type, structType, arrayLength) &&
+            u32 field = 0;
+            return EnumFieldIndex(opcode, second, field) &&
+                   FieldShape(values.structTypes[base], field, type, structType, arrayLength) &&
                    DefineValue(instruction, type, ValueKind::Value, structType, arrayLength);
         }
         case IR::OP_ENUM_CONSTRUCT: {
