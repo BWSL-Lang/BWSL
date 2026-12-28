@@ -906,6 +906,8 @@ enum SDFShape {
 
 Pattern arms must cover all variants or end with a `default` arm. Each
 arm yields an expression or a block that returns a value on every path.
+In an arm block, a final expression supplies the value for paths without
+an explicit `return`.
 
 ## Pointers
 

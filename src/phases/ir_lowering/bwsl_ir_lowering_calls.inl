@@ -518,24 +518,7 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
       // A block ending in a bare expression yields that expression.
       const BlockData &block = ast->GetBlock(arm.body);
       NodeRef savedImplicit = implicitReturnStatement;
-      implicitReturnStatement = NodeRef::Null();
-      if (block.statements.count > 0) {
-        NodeRef last = block.statements[block.statements.count - 1];
-        switch (last.Type()) {
-        case ASTNodeType::LITERAL:
-        case ASTNodeType::IDENTIFIER:
-        case ASTNodeType::BINARY_OP:
-        case ASTNodeType::UNARY_OP:
-        case ASTNodeType::MEMBER_ACCESS:
-        case ASTNodeType::ARRAY_ACCESS:
-        case ASTNodeType::FUNCTION_CALL:
-        case ASTNodeType::TERNARY_EXPRESSION:
-          implicitReturnStatement = last;
-          break;
-        default:
-          break;
-        }
-      }
+      implicitReturnStatement = block.PatternArmResult();
       LowerBlock(arm.body);
       implicitReturnStatement = savedImplicit;
     } else {
