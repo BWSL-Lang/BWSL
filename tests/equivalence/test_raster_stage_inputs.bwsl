@@ -1,0 +1,26 @@
+pipeline StageScope {
+    attributes { }
+    paint :: (int n, int m) -> fragment_function {
+        fragment {
+            int sum = 0;
+            eval for (i in 0..n) { sum += i; }
+            eval if (m > 4) { sum += 10; }
+            int^ local = ^n;
+            local^ += 2;
+            m++;
+            eval int original = n + m;
+            output.color = float4(float(n), float(m), float(sum), float(original));
+        }
+    }
+
+    pass "Main" {
+        vertex {
+            float2[3] positions;
+            positions[0] = float2(-1.0, -1.0);
+            positions[1] = float2( 3.0, -1.0);
+            positions[2] = float2(-1.0,  3.0);
+            output.position = float4(positions[input.vertex_id], 0.0, 1.0);
+        }
+        fragment = paint(3, 5)
+    }
+}

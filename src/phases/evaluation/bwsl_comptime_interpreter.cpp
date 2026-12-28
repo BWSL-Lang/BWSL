@@ -11,6 +11,8 @@ namespace {
 constexpr u32 INVALID_U32 = 0xFFFFFFFFu;
 constexpr u8 BINDING_HAS_VALUE = 0x01;
 constexpr u8 BINDING_SHADOW = 0x02;
+// Stage parameters have a compile-time input and an independent runtime local.
+constexpr u8 BINDING_STAGE_INPUT = 0x04;
 
 struct ComptimeState {
     CompilationContext* context;
@@ -122,18 +124,20 @@ static bool LookupBindingIndex(const ComptimeState* state, u32 nameHash, u32* ou
     return false;
 }
 
+template <bool includeStageInputs>
 static ComptimeLookup EvalLookupHook(void* user, u32 nameHash, LiteralValue* outValue) {
     const auto* state = static_cast<const ComptimeState*>(user);
     u32 index = INVALID_U32;
     if (!LookupBindingIndex(state, nameHash, &index)) return ComptimeLookup::Missing;
     const auto& binding = state->bindings[index];
-    if (!(binding.flags & BINDING_HAS_VALUE)) return ComptimeLookup::Runtime;
+    if (!(binding.flags & BINDING_HAS_VALUE) &&
+        !(includeStageInputs && (binding.flags & BINDING_STAGE_INPUT))) return ComptimeLookup::Runtime;
     if (outValue) *outValue = state->values[binding.valueSlot].value;
     return ComptimeLookup::Value;
 }
 
 static bool LookupBindingValue(ComptimeState* state, u32 nameHash, LiteralValue* outValue) {
-    return EvalLookupHook(state, nameHash, outValue) == ComptimeLookup::Value;
+    return EvalLookupHook<false>(state, nameHash, outValue) == ComptimeLookup::Value;
 }
 
 static u32 AddValue(ComptimeState* state, const LiteralValue& value) {
@@ -143,13 +147,14 @@ static u32 AddValue(ComptimeState* state, const LiteralValue& value) {
     return state->values.count - 1;
 }
 
-static void AddBinding(ComptimeState* state, u32 nameHash, const TypeInfo& typeInfo, const LiteralValue& value) {
+static void AddBinding(ComptimeState* state, u32 nameHash, const TypeInfo& typeInfo,
+                       const LiteralValue& value, u8 flags = BINDING_HAS_VALUE) {
     ComptimeBinding binding{};
     binding.nameHash = nameHash;
     binding.typeInfo = typeInfo;
     binding.valueSlot = AddValue(state, value);
     binding.scopeDepth = state->scopes.count;
-    binding.flags = BINDING_HAS_VALUE;
+    binding.flags = flags;
     state->bindings.Push(state->arena, binding);
 }
 
@@ -308,12 +313,13 @@ static bool EvalUpdateHook(void* user, u32 nameHash, const LiteralValue& value) 
     return UpdateBinding(static_cast<ComptimeState*>(user), nameHash, value);
 }
 
-static bool EvalExpression(ComptimeState* state, NodeRef expr, LiteralValue* outValue) {
+static bool EvalExpression(ComptimeState* state, NodeRef expr, LiteralValue* outValue,
+                           bool includeStageInputs = true) {
     EvalStateSoA evalState;
     CompileTimeEvaluatorSoA::Init(&evalState, state->parser, state->ast,
                                   &state->context->evalCache, state->arena);
     evalState.comptimeUser = state;
-    evalState.lookupComptimeBinding = EvalLookupHook;
+    evalState.lookupComptimeBinding = includeStageInputs ? EvalLookupHook<true> : EvalLookupHook<false>;
     evalState.updateComptimeBinding = EvalUpdateHook;
     evalState.evaluateComptimeFunction = EvalFunctionHook;
     return CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, expr) &&
@@ -495,7 +501,7 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
             }
             if (src.name.nameHash == TypeHashes::FLOAT && src.arguments.count == 1) {
                 LiteralValue argValue;
-                if (EvalExpression(state, src.arguments[0], &argValue)) {
+                if (EvalExpression(state, src.arguments[0], &argValue, false)) {
                     LiteralValue castValue{};
                     castValue.type = LiteralValue::FLOAT;
                     if (argValue.type == LiteralValue::FLOAT) {
@@ -669,7 +675,7 @@ static bool ExecuteAssignmentIfComptime(ComptimeState* state, NodeRef stmt) {
     const IdentifierData& ident = state->ast->GetIdentifier(assign.target);
     u32 index = INVALID_U32;
     if (!LookupBindingIndex(state, ident.name.nameHash, &index)) return false;
-    if (state->bindings[index].flags & BINDING_SHADOW) return false;
+    if (!(state->bindings[index].flags & BINDING_HAS_VALUE)) return false;
 
     LiteralValue value;
     if (!EvalExpression(state, assign.value, &value)) {
@@ -1108,6 +1114,8 @@ static bool ProcessFunction(ComptimeState* state, NodeRef functionRef) {
     if (fn.body.Type() == ASTNodeType::VERTEX_STAGE ||
         fn.body.Type() == ASTNodeType::FRAGMENT_STAGE ||
         fn.body.Type() == ASTNodeType::COMPUTE_STAGE) {
+        // The template does not yet have values for its eval expressions.
+        if (fn.parameters.count) return true;
         ShaderStageData& stage = state->ast->GetShaderStage(fn.body);
         return stage.body.IsNull() || ProcessBlock(state, stage.body);
     }
@@ -1365,13 +1373,7 @@ static bool ValidateNoEvalNodes(ComptimeState* state, NodeRef node) {
     }
 }
 
-} // namespace
-
-bool RunComptimeInterpreter(CompilationContext* context, Parser* parser,
-                            NodeRef root, std::string* outError) {
-    if (!context || !parser || root.IsNull()) return true;
-
-    ComptimeState state{};
+static void InitState(ComptimeState& state, CompilationContext* context, Parser* parser) {
     state.context = context;
     state.parser = parser;
     state.ast = &context->ast;
@@ -1387,6 +1389,81 @@ bool RunComptimeInterpreter(CompilationContext* context, Parser* parser,
     state.emitLists.Init(state.arena, 32);
     state.diagnostics.Init(state.arena, 8);
     InitBudget(&state.budget);
+}
+
+} // namespace
+
+bool StageInstance::Expand(CompilationContext* context, Parser* parser, NodeRef pipeline,
+                           NodeRef function, NodeRef stage) const {
+    if (stage.IsNull()) return false;
+    ComptimeState state{};
+    InitState(state, context, parser);
+    state.currentPipeline = pipeline;
+    AST& ast = *state.ast;
+    const auto& fn = ast.GetFunction(function);
+    const NodeRef body = ast.GetShaderStage(stage).body;
+    if (body.IsNull()) return false;
+
+    // Read-only inputs can fold directly to literals. A write to a shadowing
+    // local with the same spelling only makes this test more conservative.
+    // Switch arms currently bypass the interpreter, so they need locals too.
+    const u8 initial = firstSwitch == ast.switches.count ? BINDING_HAS_VALUE : BINDING_STAGE_INPUT;
+    for (u32 i = 0; i < fn.parameters.count; ++i) {
+        const auto& [name, type] = fn.parameters[i];
+        AddBinding(&state, name.nameHash, TypeInfoFromTypeName(type), arguments[i], initial);
+    }
+    auto requireLocal = [&](NodeRef target) {
+        while (target.Type() == ASTNodeType::MEMBER_ACCESS || target.Type() == ASTNodeType::ARRAY_ACCESS) {
+            target = target.Type() == ASTNodeType::MEMBER_ACCESS
+                ? ast.GetMemberAccess(target).object : ast.GetArrayAccess(target).array;
+        }
+        u32 index;
+        if (target.Type() == ASTNodeType::IDENTIFIER &&
+            LookupBindingIndex(&state, ast.GetIdentifier(target).name.nameHash, &index)) {
+            state.bindings[index].flags = BINDING_STAGE_INPUT;
+        }
+    };
+    for (u32 i = firstAssignment; i < ast.assignments.count; ++i) {
+        requireLocal(ast.assignments[i].target);
+    }
+    for (u32 i = firstUnaryOp; i < ast.unaryOps.count; ++i) {
+        const auto& op = ast.unaryOps[i];
+        if (op.op == UnaryOpType::ADDRESS_OF || op.op == UnaryOpType::PRE_INCREMENT ||
+            op.op == UnaryOpType::POST_INCREMENT || op.op == UnaryOpType::PRE_DECREMENT ||
+            op.op == UnaryOpType::POST_DECREMENT) requireLocal(op.operand);
+    }
+
+    // Explicit eval expressions see the original inputs. Ordinary statements
+    // get independent local copies of any input they can modify.
+    if (!ProcessBlock(&state, body) || !ValidateNoEvalNodes(&state, body)) return false;
+    auto& block = ast.GetBlock(body);
+    ArenaArray<NodeRef> statements{};
+    for (u32 i = 0; i < fn.parameters.count; ++i) {
+        if (!(state.bindings[i].flags & BINDING_STAGE_INPUT)) continue;
+        if (!statements.count) statements.Init(state.arena, fn.parameters.count + block.statements.count);
+        const auto& [name, type] = fn.parameters[i];
+        u32 line = ast.GetLine(function), col = ast.GetColumn(function);
+        if (i < fn.parameterPositions.count && fn.parameterPositions[i].namePosition) {
+            AST::UnpackPosition(fn.parameterPositions[i].namePosition, line, col);
+        }
+        NodeRef value = MakeLiteralNode(&ast, arguments[i], line, col);
+        NodeRef local = ASTFactory::MakeVariableDecl(&ast, name, type, value, false, line, col);
+        statements.Push(state.arena, local);
+    }
+    if (!statements.count) return true;
+    for (u32 i = 0; i < block.statements.count; ++i) {
+        statements.Push(state.arena, block.statements[i]);
+    }
+    block.statements = statements;
+    return true;
+}
+
+bool RunComptimeInterpreter(CompilationContext* context, Parser* parser,
+                            NodeRef root, std::string* outError) {
+    if (!context || !parser || root.IsNull()) return true;
+
+    ComptimeState state{};
+    InitState(state, context, parser);
 
     bool ok = true;
     if (root.Type() == ASTNodeType::PIPELINE) {

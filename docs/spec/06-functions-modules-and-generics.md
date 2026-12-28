@@ -157,6 +157,12 @@ requires numeric conversion. A tie between equally good matches is an error.
 Conversions take effect before the body is evaluated, so a `float` parameter
 with argument `3` yields `1.5` when divided by `2`.
 
+Each stage call has its own parameter bindings. Nested declarations and
+loop iterators can shadow a parameter. An `eval` expression in the stage
+uses the input value supplied to that call. Runtime statements can modify
+the local copy, including through a pointer. These runtime writes have no
+effect on compile-time evaluation.
+
 ## Pass-Block-Returning Functions
 
 Functions returning `pass_block` return a complete reusable pass body. Their
