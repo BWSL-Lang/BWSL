@@ -134,6 +134,8 @@ Current parser rules include:
 - compute passes may not include `vertex` or `fragment`
 - compute passes may not use `use attributes`
 - only one compute block is allowed per pass
+- a pass may declare each graphics stage once, whether inline, inherited or
+  selected by an expression. A depth-only `fragment = null` occupies that slot.
 
 ## Pass Blocks
 

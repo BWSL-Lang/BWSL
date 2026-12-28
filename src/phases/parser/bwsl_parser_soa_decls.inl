@@ -1573,6 +1573,8 @@ void Parser::ParsePassBlockBindingList(ArenaArray<PassBlockBindingData>& binding
 }
 
 void Parser::ParsePassBody(NodeRef pass) {
+    // A depth-only "fragment = null" still declares the fragment slot.
+    bool hasVertex = false, hasFragment = false, hasCompute = false;
     while (!Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
         ProgressGuard _pg_(this);
         if (Match(TokenType::USE)) {
@@ -1678,57 +1680,48 @@ void Parser::ParsePassBody(NodeRef pass) {
                     varData.evalValue = constValue;
                 }
             }
-        } else if (Match(TokenType::VERTEX)) {
-            if (!ast->GetPass(pass).computeShader.IsNull()) {
+        } else if (Match(TokenType::VERTEX) || Match(TokenType::FRAGMENT)) {
+            const bool fragment = stream->GetType(previous) == TokenType::FRAGMENT;
+            const auto stageType = fragment ? ASTNodeType::FRAGMENT_STAGE : ASTNodeType::VERTEX_STAGE;
+            bool& seen = fragment ? hasFragment : hasVertex;
+            const bool reject = hasCompute || seen;
+            if (hasCompute)
                 Error("Compute passes cannot include vertex/fragment stages");
-                Advance();
+            else if (seen)
+                Error(fragment ? "Only one fragment stage is allowed per pass"
+                               : "Only one vertex stage is allowed per pass");
+
+            NodeRef stage;
+            if (Match(TokenType::ASSIGN)) {
+                if (fragment && Match(TokenType::NULL_TOKEN))
+                    stage = NodeRef::Null();
+                else if (Check(TokenType::STRING))
+                    stage = ParseShaderStageInheritance(stageType);
+                else
+                    stage = ParseShaderStageExpression(stageType);
+            } else if (reject) {
+                if (Check(TokenType::LEFT_BRACE)) SkipBracedDeclaration(true);
+            } else {
+                stage = ParseShaderStage(stageType);
+            }
+            if (reject) {
+                panicMode = false;
                 continue;
             }
-            if (Match(TokenType::ASSIGN)) {
-                if (Check(TokenType::STRING)) {
-                    // Pass inheritance: vertex = "PassName".vertex
-                    NodeRef inheritedStage = ParseShaderStageInheritance(ASTNodeType::VERTEX_STAGE);
-                    ast->GetPass(pass).vertexShader = inheritedStage;
-                } else {
-                    // Expression assignment: vertex = funcCall() or vertex = cond ? f1() : f2()
-                    NodeRef exprStage = ParseShaderStageExpression(ASTNodeType::VERTEX_STAGE);
-                    ast->GetPass(pass).vertexShader = exprStage;
-                }
-            } else {
-                ast->GetPass(pass).vertexShader = ParseShaderStage(ASTNodeType::VERTEX_STAGE);
-            }
-        } else if (Match(TokenType::FRAGMENT)) {
-            if (!ast->GetPass(pass).computeShader.IsNull()) {
-                Error("Compute passes cannot include vertex/fragment stages");
-                Advance();
-                continue;
-            }
-            if (Match(TokenType::ASSIGN)) {
-                if (Match(TokenType::NULL_TOKEN)) {
-                    ast->GetPass(pass).fragmentShader = NodeRef::Null();
-                } else if (Check(TokenType::STRING)) {
-                    // Pass inheritance: fragment = "PassName".fragment
-                    NodeRef inheritedStage = ParseShaderStageInheritance(ASTNodeType::FRAGMENT_STAGE);
-                    ast->GetPass(pass).fragmentShader = inheritedStage;
-                } else {
-                    // Expression assignment: fragment = funcCall() or fragment = cond ? f1() : f2()
-                    NodeRef exprStage = ParseShaderStageExpression(ASTNodeType::FRAGMENT_STAGE);
-                    ast->GetPass(pass).fragmentShader = exprStage;
-                }
-            } else {
-                ast->GetPass(pass).fragmentShader = ParseShaderStage(ASTNodeType::FRAGMENT_STAGE);
-            }
+            seen = true;
+            if (fragment) ast->GetPass(pass).fragmentShader = stage;
+            else ast->GetPass(pass).vertexShader = stage;
         } else if (Match(TokenType::COMPUTE)) {
-            if (!ast->GetPass(pass).vertexShader.IsNull() || !ast->GetPass(pass).fragmentShader.IsNull()) {
-                Error("Compute passes cannot include vertex/fragment stages");
-                Advance();
+            if (hasVertex || hasFragment || hasCompute) {
+                Error(hasCompute ? "Only one compute block is allowed per pass"
+                                 : "Compute passes cannot include vertex/fragment stages");
+                SkipBracedDeclaration(true);
+                panicMode = false;
                 continue;
             }
+            hasCompute = true;
             if (ast->GetPass(pass).usedAttributes.count > 0) {
                 Error("Compute passes cannot use attributes");
-            }
-            if (!ast->GetPass(pass).computeShader.IsNull()) {
-                Error("Only one compute block is allowed per pass");
             }
             NodeRef computeStage = ParseComputeStage();
             if (computeStage.IsValid()) {

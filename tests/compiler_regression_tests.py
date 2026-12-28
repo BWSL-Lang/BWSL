@@ -90,6 +90,36 @@ pipeline P { import Shared }""", [(3, "resources", "module"), (4, "variants", "m
                       for line, keyword, owner in expected]
             check(f"duplicate_blocks_{label}", result.returncode != 0 and actual == wanted, result.stdout)
 
+        vertex = "vertex { output.position = float4(1.0); }"
+        fragment = "fragment { output.color = float4(1.0); }"
+        compute = 'compute "K" [1,1,1] { if (true) { uint n = 7u; } }'
+        stage_errors = {
+            "vertex": "Only one vertex stage is allowed per pass",
+            "fragment": "Only one fragment stage is allowed per pass",
+            "compute": "Only one compute block is allowed per pass",
+            "mixed": "Compute passes cannot include vertex/fragment stages",
+        }
+        for label, first, second, error in [
+            ("vertex", vertex, vertex, "vertex"),
+            ("fragment", fragment, fragment, "fragment"),
+            ("inherit", vertex, 'vertex = "Base".vertex', "vertex"),
+            ("expression", fragment, "fragment = true ? red() : green()", "fragment"),
+            ("null_first", "fragment = null", fragment, "fragment"),
+            ("null_second", fragment, "fragment = null", "fragment"),
+            ("compute", compute, compute, "compute"),
+            ("after_compute", compute, vertex, "mixed"),
+            ("before_compute", vertex, compute, "mixed"),
+            ("null_compute", "fragment = null", compute, "mixed"),
+        ]:
+            text = ('pipeline P {\n    pass "P" {\n        ' + first +
+                    '\n        ' + second + '\n    }\n    resources {}\n    resources {}\n}')
+            source = _write_lf(root / f"stage_{label}.bwsl", text)
+            result = _run([compiler, source, "-check", "-errors-json"], root)
+            actual = [(d["line"], d["column"], d["message"])
+                      for d in json.loads(result.stdout)["diagnostics"]]
+            wanted = [(4, 9, stage_errors[error]), (7, 5, "Only one resources block is allowed per pipeline")]
+            check(f"stage_conflict_{label}", result.returncode != 0 and actual == wanted, result.stdout)
+
         for spelling in ("bool", "bool3", "mat2", "mat3", "mat4", "double", "uint64",
                          "texture2D", "sampler", "void", "Unknown"):
             source = _write_lf(root / f"attribute_{spelling}.bwsl",
