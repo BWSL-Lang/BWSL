@@ -1023,7 +1023,7 @@ struct IRLowering {
   // Helper functions
   //==========================================================================
 
-  u16 EnsureBoolCondition(u16 condReg);
+  u16 EnsureBoolCondition(u16 condReg, NodeRef expr = NodeRef::Null());
 
   // True when `ref` can be evaluated unconditionally: no side effects, no
   // loads that a guard could be protecting (array indexing, dereference),
@@ -1031,6 +1031,7 @@ struct IRLowering {
   // the node count still allowed and is decremented as nodes are visited.
   bool IsSpeculatableExpression(NodeRef ref, u32* budget) const;
   bool IsNonzeroLiteral(NodeRef ref) const;
+  bool CheckTernaryArms(NodeRef ref, u16 trueReg, u16 falseReg);
   u16 LowerTernaryBranches(NodeRef ref, u16 condReg, u16 trueReg, u16 falseReg);
 
   u16 CombineLoopCondition(u16 condReg);

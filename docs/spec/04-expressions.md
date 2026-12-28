@@ -110,8 +110,16 @@ Scalar `&&` and `||` evaluate the left operand first and short-circuit:
 when the left is false. A scalar `condition ? a : b` evaluates its condition
 once and then evaluates only the selected arm. Numeric scalar conditions use
 zero as false and nonzero as true. Side effects in an unselected operand or
-arm do not occur. Boolean-vector operations remain component-wise operations;
-they do not provide scalar short-circuiting.
+arm do not occur. Both signs of floating-point zero count as false.
+
+Boolean scalars and vectors support equality and logical operations.
+Use an explicit conversion for arithmetic. Vector `!`, `&&`, and `||`
+operate component-wise on boolean vectors of matching width and evaluate
+all operands. A boolean vector mask in `mask ? a : b` evaluates both
+arms. They must have the same type. Each lane comes from the matching
+lane of `a` or `b`. This applies to vectors, each column of a matrix,
+or each vector field of a struct. Each selected vector must have the
+same width as the mask. Statements such as `if` require a scalar condition.
 
 ## Operand Evaluation
 
