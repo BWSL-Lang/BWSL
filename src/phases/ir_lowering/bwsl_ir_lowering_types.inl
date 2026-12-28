@@ -1646,46 +1646,6 @@ inline CoreType IRLowering::GetScalarComponentType(CoreType type) {
   }
 }
 
-inline CoreType IRLowering::GetVectorType(CoreType scalarType, int componentCount) {
-  switch (scalarType) {
-  case CoreType::FLOAT:
-    if (componentCount == 2)
-      return CoreType::FLOAT2;
-    if (componentCount == 3)
-      return CoreType::FLOAT3;
-    if (componentCount == 4)
-      return CoreType::FLOAT4;
-    break;
-  case CoreType::INT:
-    if (componentCount == 2)
-      return CoreType::INT2;
-    if (componentCount == 3)
-      return CoreType::INT3;
-    if (componentCount == 4)
-      return CoreType::INT4;
-    break;
-  case CoreType::UINT:
-    if (componentCount == 2)
-      return CoreType::UINT2;
-    if (componentCount == 3)
-      return CoreType::UINT3;
-    if (componentCount == 4)
-      return CoreType::UINT4;
-    break;
-  case CoreType::BOOL:
-    if (componentCount == 2)
-      return CoreType::BOOL2;
-    if (componentCount == 3)
-      return CoreType::BOOL3;
-    if (componentCount == 4)
-      return CoreType::BOOL4;
-    break;
-  default:
-    break;
-  }
-  return scalarType; // Fallback to scalar
-}
-
 inline CoreType IRLowering::InferExpressionType(NodeRef ref) {
   if (ref.IsNull())
     return CoreType::INT; // Default

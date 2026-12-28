@@ -499,12 +499,14 @@ static void AppendName(std::vector<uint32_t>& out, uint32_t type, uint32_t membe
     }
 }
 
-static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words) {
+static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words,
+                                            std::vector<uint32_t>& typedCasts) {
     if (words.size() < 5) return words;
     Module m{words, {}, {}, {}, {}, {}};
     std::unordered_map<uint32_t, uint32_t> padTypes; // struct id -> a 32-bit scalar declared before it
     std::vector<uint32_t> uniformPointers;
     uint32_t floatType = 0, intType = 0;
+    std::unordered_set<uint32_t> vectorCasts;
     uint32_t unorderedTests = 0;
     for (size_t offset = 5; offset < words.size();) {
         uint16_t op = uint16_t(words[offset] & 0xffffu);
@@ -516,6 +518,17 @@ static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words) 
         if (hasResult && hasType) {
             m.resultTypes[words[offset + 2]] = words[offset + 1];
             if (op == spv::OpConstant) m.defs[words[offset + 2]] = offset;
+        }
+        // DXC 1.7 can drop the inner conversion of floatN(uintN(v)),
+        // including both signedness changes and float-to-integer truncation.
+        // Materialize only the intermediate results of nested vector casts.
+        if (count == 4 && (op == spv::OpBitcast || op == spv::OpConvertFToS ||
+                           op == spv::OpConvertFToU || op == spv::OpConvertSToF ||
+                           op == spv::OpConvertUToF) &&
+            TypeOp(m, words[offset + 1]) == spv::OpTypeVector) {
+            if (vectorCasts.count(words[offset + 3]))
+                typedCasts.push_back(words[offset + 3]);
+            vectorCasts.insert(words[offset + 2]);
         }
         if (op == spv::OpFUnordNotEqual && count == 5) ++unorderedTests;
         if (op == spv::OpTypeFloat && words[offset + 2] == 32 && !floatType) floatType = words[offset + 1];
@@ -725,10 +738,19 @@ std::string CompileToMSL(const std::vector<uint32_t>& spirv) {
 #endif
 }
 
-std::string CompileToHLSL(const std::vector<uint32_t>& spirv, int shaderModel) {
-#ifdef SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS
-    auto words = hlsl_rewrite::RewriteForHLSL(spirv);
-    spirv_cross::CompilerHLSL compiler(words);
+namespace {
+class HLSLCompiler : public spirv_cross::CompilerHLSL {
+public:
+    HLSLCompiler(const std::vector<uint32_t>& words, const std::vector<uint32_t>& typedCasts)
+        : spirv_cross::CompilerHLSL(words) {
+        forced_temporaries.insert(typedCasts.begin(), typedCasts.end());
+    }
+};
+
+std::string CompileHLSLImpl(const std::vector<uint32_t>& spirv, int shaderModel) {
+    std::vector<uint32_t> typedCasts;
+    auto words = hlsl_rewrite::RewriteForHLSL(spirv, typedCasts);
+    HLSLCompiler compiler(words, typedCasts);
     spirv_cross::CompilerHLSL::Options hlslOpts;
     auto numWorkgroups = compiler.remap_num_workgroups_builtin();
     if (numWorkgroups) {
@@ -740,21 +762,15 @@ std::string CompileToHLSL(const std::vector<uint32_t>& spirv, int shaderModel) {
     compiler.set_hlsl_options(hlslOpts);
     EnableLineDirectives(compiler, words);
     return CollapseLineDirectives(compiler.compile());
+}
+} // namespace
+
+std::string CompileToHLSL(const std::vector<uint32_t>& spirv, int shaderModel) {
+#ifdef SPIRV_CROSS_EXCEPTIONS_TO_ASSERTIONS
+    return CompileHLSLImpl(spirv, shaderModel);
 #else
     try {
-        auto words = hlsl_rewrite::RewriteForHLSL(spirv);
-        spirv_cross::CompilerHLSL compiler(words);
-        spirv_cross::CompilerHLSL::Options hlslOpts;
-        auto numWorkgroups = compiler.remap_num_workgroups_builtin();
-        if (numWorkgroups) {
-            compiler.set_name(numWorkgroups, "bwsl_num_workgroups");
-            compiler.set_decoration(numWorkgroups, spv::DecorationDescriptorSet, 3);
-            compiler.set_decoration(numWorkgroups, spv::DecorationBinding, 0);
-        }
-        hlslOpts.shader_model = numWorkgroups && shaderModel < 51 ? 51 : shaderModel;
-        compiler.set_hlsl_options(hlslOpts);
-        EnableLineDirectives(compiler, words);
-        return CollapseLineDirectives(compiler.compile());
+        return CompileHLSLImpl(spirv, shaderModel);
     } catch (const spirv_cross::CompilerError& e) {
         return std::string("error: ") + e.what();
     } catch (const std::exception& e) {

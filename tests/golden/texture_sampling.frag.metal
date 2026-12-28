@@ -17,8 +17,8 @@ fragment main0_out main0(main0_in in [[stage_in]], texture2d<float> t_albedo [[t
 {
     main0_out out = {};
     float2 _36 = in.v_texcoord * float2(2.0);
-    float3 _70 = float3(in.v_texcoord, 0.0);
-    out.m_9 = ((((((float4(in.v_texcoord, fwidth(in.v_texcoord.x), 1.0) + t_albedo.sample(t_albedoSmplr, _36)) + t_albedo.sample(t_albedoSmplr, (in.v_texcoord + float2(0.5)), level(-1.0))) + t_albedo.sample(t_albedoSmplr, abs(_36 - float2(1.0)), gradient2d(dfdx(in.v_texcoord), dfdy(in.v_texcoord)))) + t_environment.sample(t_environmentSmplr, float3(0.0, 0.0, 1.0))) + t_environment.sample(t_environmentSmplr, fast::normalize(float3((in.v_texcoord.x * 2.0) - 1.0, (in.v_texcoord.y * 2.0) - 1.0, 1.0)), level(2.0))) + t_volume.sample(t_volumeSmplr, float3(in.v_texcoord, 0.5))) + t_layers.sample(t_layersSmplr, _70.xy, uint(rint(_70.z)));
+    float3 _68 = float3(in.v_texcoord, 0.0);
+    out.m_9 = ((((((float4(in.v_texcoord, fwidth(in.v_texcoord.x), 1.0) + t_albedo.sample(t_albedoSmplr, _36)) + t_albedo.sample(t_albedoSmplr, (in.v_texcoord + float2(0.5)), level(-1.0))) + t_albedo.sample(t_albedoSmplr, abs(_36 - float2(1.0)), gradient2d(dfdx(in.v_texcoord), dfdy(in.v_texcoord)))) + t_environment.sample(t_environmentSmplr, float3(0.0, 0.0, 1.0))) + t_environment.sample(t_environmentSmplr, fast::normalize(float3((in.v_texcoord.x * 2.0) - 1.0, (in.v_texcoord.y * 2.0) - 1.0, 1.0)), level(2.0))) + t_volume.sample(t_volumeSmplr, float3(in.v_texcoord, 0.5))) + t_layers.sample(t_layersSmplr, _68.xy, uint(rint(_68.z)));
     return out;
 }
 

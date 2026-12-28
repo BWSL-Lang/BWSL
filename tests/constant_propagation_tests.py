@@ -28,6 +28,14 @@ OP_IS_NAN = 156
 OP_F_ORD_NOT_EQUAL = 182
 OP_F_UNORD_NOT_EQUAL = 183
 OP_CONSTANT_COMPOSITE = 44
+OP_TYPE_VECTOR = 23
+OP_COMPOSITE_CONSTRUCT = 80
+OP_COMPOSITE_EXTRACT = 81
+OP_CONVERT_F_TO_U = 109
+OP_CONVERT_F_TO_S = 110
+OP_CONVERT_S_TO_F = 111
+OP_CONVERT_U_TO_F = 112
+OP_BITCAST = 124
 OP_IMAGE_SAMPLE_IMPLICIT_LOD = 87
 OP_IMAGE_SAMPLE_EXPLICIT_LOD = 88
 OP_IMAGE_FETCH = 95
@@ -57,6 +65,30 @@ def run_constant_propagation_tests(compiler: Path) -> tuple[int, int]:
         def fragment_ops(self, body, declarations=""):
             target = self.compile(shader(body, declarations), "-all")
             return [op for op, _ in instructions(target / "constprop.frag.spv")], target
+
+        def test_vector_casts_keep_vector_operands(self):
+            cases = (
+                ("float4(int4(float4(input.uv, input.uv) * 4.0))",
+                 [(OP_CONVERT_F_TO_S, 4), (OP_CONVERT_S_TO_F, 4)]),
+                ("float4(uint2(int2(input.uv)), int2(uint2(input.uv)))",
+                 [(OP_CONVERT_F_TO_S, 2), (OP_CONVERT_F_TO_U, 2),
+                  (OP_BITCAST, 2), (OP_BITCAST, 2),
+                  (OP_CONVERT_U_TO_F, 2), (OP_CONVERT_S_TO_F, 2)]),
+            )
+            for expression, expected in cases:
+                for flags in ([], ["--optimizations", "off"]):
+                    with self.subTest(expression=expression, flags=flags):
+                        target = self.compile(shader(f"output.color = {expression};"), "-all", *flags)
+                        module = list(instructions(target / "constprop.frag.spv"))
+                        widths = {args[0]: args[2] for op, args in module if op == OP_TYPE_VECTOR}
+                        casts = {OP_CONVERT_F_TO_S, OP_CONVERT_F_TO_U, OP_CONVERT_S_TO_F,
+                                 OP_CONVERT_U_TO_F, OP_BITCAST}
+                        self.assertCountEqual([(op, widths.get(args[0], 1)) for op, args in module
+                                               if op in casts], expected)
+                        self.assertNotIn(OP_COMPOSITE_EXTRACT, [op for op, _ in module])
+                        # The two input vectors assemble into one four-lane result.
+                        self.assertIn((4, 2), [(widths.get(args[0]), len(args) - 2)
+                                              for op, args in module if op == OP_COMPOSITE_CONSTRUCT])
 
         def test_constant_texture_offsets(self):
             fixture = Path(__file__).parent / "equivalence" / "test_raster_texture_offsets.bwsl"

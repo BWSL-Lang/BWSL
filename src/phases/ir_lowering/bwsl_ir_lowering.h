@@ -1203,10 +1203,6 @@ struct IRLowering {
   // For non-vector types, returns the type itself
   CoreType GetScalarComponentType(CoreType type);
 
-  // Get a vector type from scalar type and component count
-  // e.g., (FLOAT, 3) -> FLOAT3, (UINT, 2) -> UINT2
-  CoreType GetVectorType(CoreType scalarType, int componentCount);
-
   // Infer the type of an expression from the AST without lowering it
   // Used for determining loop iterator types before the loop header
   CoreType InferExpressionType(NodeRef ref);
