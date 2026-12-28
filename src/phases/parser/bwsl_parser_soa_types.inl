@@ -931,6 +931,23 @@ NodeRef Parser::ParseEnumVariant() {
     return variant;
 }
 
+// A statement such as logValue(x); starts with the same tokens as a
+// payload arm. Only a colon after the binding list starts an arm.
+bool Parser::StartsEnumPattern() {
+    if (!Check(TokenType::IDENTIFIER) && !Check(TokenType::DEFAULT)) return false;
+    TokenRef token = PeekNext();
+    if (stream->GetType(token) == TokenType::COLON) return true;
+    if (stream->GetType(token) != TokenType::LEFT_PAREN) return false;
+    while (++token < stream->Count()) {
+        TokenType kind = static_cast<TokenType>(stream->GetType(token));
+        if (kind == TokenType::RIGHT_PAREN)
+            return token + 1 < stream->Count() && stream->GetType(token + 1) == TokenType::COLON;
+        if (kind != TokenType::IDENTIFIER && kind != TokenType::UNDERSCORE &&
+            kind != TokenType::COMMA) return false;
+    }
+    return false;
+}
+
 NodeRef Parser::ParseEnumMethod() {
     SourceLocation loc = getLocation(stream->GetOffset(current));
     u32 line = loc.line;
@@ -995,19 +1012,7 @@ NodeRef Parser::ParseEnumMethod() {
     // Parse method body
     Consume(TokenType::LEFT_BRACE, "Expected '{' before method body");
 
-    // Method body can be either:
-    // 1. Pattern match arms (for matching on self)
-    // 2. Regular statements with return
-    bool isPatternMatchBody = false;
-    if (Check(TokenType::IDENTIFIER)) {
-        TokenRef next = PeekNext();
-        TokenType nextType = static_cast<TokenType>(stream->GetType(next));
-        if (nextType == TokenType::COLON || nextType == TokenType::LEFT_PAREN) {
-            isPatternMatchBody = true;
-        }
-    }
-
-    if (isPatternMatchBody) {
+    if (StartsEnumPattern()) {
         // Parse as implicit pattern match on self
         NodeRef selfRef = ASTFactory::MakeIdentifier(ast, "self", line, col);
         NodeRef body = ParsePatternMatch(selfRef);
@@ -1247,6 +1252,7 @@ NodeRef Parser::ParseStructMethod(u32 ownerStructTypeHash, bool isCompileTime) {
     if (body.IsValid() && ast->GetEndLine(body) != 0) {
         MarkNodeEndAtPreviousToken(method);
     }
+    ValidateFunctionReturns(method);
     return method;
 }
 

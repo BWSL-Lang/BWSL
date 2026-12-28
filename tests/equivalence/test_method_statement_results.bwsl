@@ -1,0 +1,31 @@
+pipeline MethodStatementResults {
+    resources { output: buffer<uint> }
+
+    writeValue :: (uint x) -> void { resources.output[0] = x; }
+
+    enum Mode : uint {
+        Dim = 17u, Bright = 23u,
+        emitValue :: () -> void {
+            writeValue(self);
+        }
+        next :: () -> uint { default: 42u }
+    }
+
+    struct Box {
+        uint value;
+        reset :: () -> void { self.value = 7u; }
+    };
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            Mode mode = Mode::Bright;
+            mode.emitValue();
+            Box box = Box(1u);
+            box.reset();
+            barrier();
+            resources.output[1] = mode.next();
+            resources.output[2] = box.value;
+        }
+    }
+}

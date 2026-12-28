@@ -1,0 +1,10 @@
+pipeline InvalidCallResult {
+    resources { output: buffer<uint> }
+    struct S { uint x; get :: () -> void { return self.x; } };
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            S x = S(1u); x.get();
+        }
+    }
+}

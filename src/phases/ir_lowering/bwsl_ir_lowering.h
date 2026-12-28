@@ -534,7 +534,7 @@ struct IRLowering {
     ~LowerDepthGuard() { --d; }
   };
 
-  u16 LowerExpression(NodeRef ref);
+  u16 LowerExpression(NodeRef ref, bool discardResult = false);
   u16 LowerNonArrayExpression(NodeRef ref);
   bool IsArrayValue(u16 reg) const {
     return IR::LocalArrayIndex(&program, reg) < program.localArrayCount ||

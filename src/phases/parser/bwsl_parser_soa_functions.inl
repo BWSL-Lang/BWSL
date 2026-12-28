@@ -1126,18 +1126,7 @@ NodeRef Parser::ParseFunction(bool isEval) {
                 const EnumData* enumData = SymbolTable::ResolveEnumDataByHash(
                     &symbolTable, SymbolTable::ResolveTypeAliasHash(&symbolTable, fn.parameters[p].second.nameHash));
                 if (!enumData) continue;
-                bool startsArm = Check(TokenType::DEFAULT) &&
-                    stream->GetType(PeekNext()) == static_cast<u8>(TokenType::COLON);
-                if (Check(TokenType::IDENTIFIER)) {
-                    TokenType nextType = static_cast<TokenType>(stream->GetType(PeekNext()));
-                    if (nextType == TokenType::COLON || nextType == TokenType::LEFT_PAREN) {
-                        u32 variantHash = Utils::HashStr(std::string(stream->GetValue(current)).c_str());
-                        for (u32 v = 0; v < enumData->variants.count; ++v) {
-                            startsArm |= enumData->variants[v].name.nameHash == variantHash;
-                        }
-                    }
-                }
-                if (startsArm) {
+                if (StartsEnumPattern()) {
                     enumScrutinee = ASTFactory::MakeIdentifier(ast, fn.parameters[p].first, line, col);
                     patternEnum = enumData;
                 }
