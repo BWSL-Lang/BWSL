@@ -58,6 +58,7 @@ struct VariableData {
     bool isMutableEval;
     bool hasEvalValue;
     StorageClass storageClass;
+    bool isPassParameter;
     LiteralValue evalValue;
     NodeRef constExpr;
     NodeRef constDecl; // Array constants retain their AST declaration for lowering.

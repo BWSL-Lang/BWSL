@@ -267,13 +267,15 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
     switch (node.Type()) {
         case ASTNodeType::IDENTIFIER: {
             const IdentifierData& src = ast->GetIdentifier(node);
-            // Check if this identifier should be substituted
-            for (u32 i = 0; i < subCount; i++) {
-                if (subs[i].nameHash == src.name.nameHash) {
-                    return MakeLiteralNodeFromValue(subs[i].value, line, col);
+            // Resolve shadowing at parse time. A local declaration, helper
+            // parameter or pattern binding can reuse a pass parameter's name.
+            if (src.isPassParameter) {
+                for (u32 i = 0; i < subCount; i++) {
+                    if (subs[i].nameHash == src.name.nameHash)
+                        return MakeLiteralNodeFromValue(subs[i].value, line, col);
                 }
             }
-            if (passBlockRemapActive && remapBareVariants) {
+            if (!src.requiresLocalBinding && passBlockRemapActive && remapBareVariants) {
                 for (const PassBlockNameRemap& remap : passBlockVariantRemaps) {
                     if (remap.localHash == src.name.nameHash) {
                         NodeRef cloned = ASTFactory::MakeIdentifier(ast, remap.targetName, line, col);
@@ -283,7 +285,7 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
                 }
             }
             LiteralValue variantValue;
-            if (allowBareVariantLookup &&
+            if (!src.requiresLocalBinding && allowBareVariantLookup &&
                 LookupActiveVariantBinding(src.name.nameHash, &variantValue)) {
                 return MakeLiteralNodeFromValue(variantValue, line, col);
             }
@@ -475,6 +477,40 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
                 }
             }
             return newIf;
+        }
+
+        case ASTNodeType::TYPE_PATTERN_MATCH: {
+            // Binding a pass precedes generic specialization. Keep all arms
+            // so that different calls in this instance can select different ones.
+            const auto arms = ast->GetTypePatternMatch(node).arms;
+            NodeRef match = ASTFactory::MakeTypePatternMatch(ast, line, col);
+            for (u32 i = 0; i < arms.count; ++i) {
+                const NodeRef ref = arms[i];
+                const auto arm = ast->GetTypePatternArm(ref);
+                NodeRef body = CloneNodeWithParams(arm.body, subs, subCount);
+                NodeRef copy = ASTFactory::MakeTypePatternArm(ast, arm.matchType, arm.isDefault, body,
+                                                            ast->GetLine(ref), ast->GetColumn(ref));
+                ast->GetTypePatternMatch(match).arms.Push(arena, copy);
+                if (arm.isDefault) ast->GetTypePatternMatch(match).defaultArm = copy;
+            }
+            return match;
+        }
+
+        case ASTNodeType::PATTERN_MATCH: {
+            const auto src = ast->GetPatternMatch(node);
+            NodeRef match = ASTFactory::MakePatternMatch(ast, src.scrutinee, line, col);
+            for (u32 i = 0; i < src.arms.count; ++i) {
+                const NodeRef ref = src.arms[i];
+                const auto arm = ast->GetPatternMatch(ref);
+                NodeRef body = CloneNodeWithParams(arm.body, subs, subCount);
+                NodeRef copy = ASTFactory::MakePatternMatchArm(ast, arm.variantName, arm.isDefault,
+                                                             ast->GetLine(ref), ast->GetColumn(ref));
+                ast->GetPatternMatch(copy).bindings = arm.bindings;
+                ast->GetPatternMatch(copy).body = body;
+                ast->GetPatternMatch(match).arms.Push(arena, copy);
+                if (arm.isDefault) ast->GetPatternMatch(match).defaultArm = copy;
+            }
+            return match;
         }
 
         case ASTNodeType::SWITCH: {
