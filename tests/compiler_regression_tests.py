@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from local_debug_names_tests import instructions
+
 
 def _write_lf(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -254,7 +256,25 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         res = _run([compiler, src, "-spv", "-gles", "-validation", "strict", "-o", out], root)
         check("struct_over_32_fields", res.returncode == 0, res.stdout)
 
-        from local_debug_names_tests import instructions
+
+        # Vulkan requires flat integer fragment inputs. Check both ends of
+        # the link and make sure the neighboring float keeps its default.
+        stem = "test_raster_integer_varyings"
+        fixture = Path(__file__).resolve().parent / "equivalence" / f"{stem}.bwsl"
+        out = root / stem
+        result = _run([compiler, fixture, "-spv", "-gles-direct", "-o", out], root)
+        for stage, direction in (("vert", "out"), ("frag", "in")):
+            spv = out / f"{stem}.{stage}.spv"
+            gles = out / f"{stem}.{stage}"
+            ops = list(instructions(spv)) if spv.is_file() else []
+            # OpDecorate (71) takes the target ID, then Flat (14) or Location (30).
+            flat = {a[0] for op, a in ops if op == 71 and a[1] == 14}
+            slots = {a[2] for op, a in ops if op == 71 and a[1] == 30 and a[0] in flat}
+            text = gles.read_text(encoding="utf-8") if gles.is_file() else ""
+            check(f"flat_integer_varyings_{stage}",
+                  result.returncode == 0 and slots == {0, 1} and
+                  f"flat {direction} ivec2 v_pair;" in text and f"flat {direction} uint v_id;" in text and
+                  f"flat {direction} float v_factor;" not in text, result.stdout or text)
 
         # Check both signednesses and all-ones keys after several table
         # growths. Synthesized SPIR-V constants must also be interned.
