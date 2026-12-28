@@ -1,0 +1,23 @@
+pipeline ScopedPipelineArrays {
+    resources { output: buffer<int> }
+    const int[2] table = {10, 20};
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int value = 0;
+            if (i == 0u) {
+                int table = table[1];
+                table += 3;
+                value = table;
+            } else {
+                int[3] table = {table[0], table[1], 40};
+                table[2] += table[i];
+                value = table[2] + int(table.length);
+            }
+            resources.output[2u * i] = value;
+            resources.output[2u * i + 1u] = table[i];
+        }
+    }
+}

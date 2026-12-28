@@ -1,0 +1,9 @@
+pipeline InvalidGrid {
+    pass "P" {
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int[2][3] grid;
+            int n = grid[1][2][0];
+        }
+    }
+}

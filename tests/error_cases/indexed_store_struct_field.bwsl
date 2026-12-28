@@ -1,0 +1,10 @@
+pipeline InvalidStore {
+    struct Box { float[2] values; };
+    pass "P" {
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            Box[2] boxes;
+            boxes[i].values[i] = true;
+        }
+    }
+}

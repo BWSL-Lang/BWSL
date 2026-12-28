@@ -97,8 +97,6 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   symbols = symTable;
   ast = astData;
   sourceBase = srcBase;
-  initializedVariables.clear();
-  constVariables.clear();
   constantVectors.clear();
   builder.pool = pool;
   builder.program = &program;
@@ -292,14 +290,12 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
 
   // Clear maps
   nodeRegisters.clear();
-  variableRegisters.clear();
-  constVariables.clear();
+  localBindings.clear();
+  bindingChanges.clear();
   constantVectors.clear();
-  arrayBaseRegisters.clear();
   structArrayValueRegs.clear();
   localArrayDimensions.clear();
   structTypeMap.clear();
-  variableStructTypes.clear();
   enumReceiverTypes.clear();
   pointerProblems.clear();
   unboundPointers = {};
@@ -475,7 +471,7 @@ inline void IRLowering::LowerGlobalArrayConstants(NodeRef stageBody,
   }
 
   auto lowerBinding = [&](u32 hash) {
-    if (hash == 0 || variableRegisters.find(hash) != variableRegisters.end()) return;
+    if (hash == 0 || FindBinding(hash)) return;
     Symbol *sym = SymbolTable::LookupByHash(
         const_cast<SymbolTableData *>(symbols), hash);
     if (!sym || sym->kind != SymbolKind::VARIABLE) return;
@@ -552,19 +548,8 @@ inline void IRLowering::LowerBlock(NodeRef blockRef) {
   bool guardInlineReturns =
       (inlineDepth > 0 && inlineReturnFlagReg != 0xFFFF);
 
-  // Save variable-register map so that inner-scope redeclarations
-  // (`{ float x = …; }` inside an outer `int x`) don't overwrite the
-  // outer binding. Without this, references to `x` after the inner
-  // block resolve to the inner (now-dead) slot and get the wrong
-  // type. The parser's symbol table does scope-stack pops; the
-  // lowering flat-map didn't.
-  auto savedVariableRegisters = variableRegisters;
-  auto savedVariableStructTypes = variableStructTypes;
-
+  BindingScope locals(*this);
   LowerStatements(block, 0, guardInlineReturns);
-
-  variableRegisters = std::move(savedVariableRegisters);
-  variableStructTypes = std::move(savedVariableStructTypes);
 }
 
 

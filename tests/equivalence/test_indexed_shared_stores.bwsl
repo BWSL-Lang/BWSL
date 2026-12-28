@@ -1,0 +1,19 @@
+pipeline IndexedSharedStores {
+    resources { output: buffer<float> }
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            shared float[2] values;
+            shared float2[2] points;
+            uint i = input.local_id.x;
+            values[i] = i + 2u;
+            points[i] = float2(3.0, 4.0);
+            points[i][i] = int(i) + 7;
+            barrier();
+            uint other = 1u - i;
+            resources.output[3u * i] = values[other];
+            resources.output[3u * i + 1u] = points[other].x;
+            resources.output[3u * i + 2u] = points[other].y;
+        }
+    }
+}
