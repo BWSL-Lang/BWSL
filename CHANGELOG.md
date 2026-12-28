@@ -386,6 +386,9 @@
   The same shader clones about 94,000.
 
 ### Tooling
+- `bwslc --list-optimizations` prints a JSON catalog of optimization keys,
+  descriptions, HTML examples and group membership for editor integration.
+  Pass the flag by itself.
 - `--optimizations <list>` chooses which optimizations run, in bwslc and in
   the WASM module's flags. The list holds at most one group (`off`,
   `default`, `amd`, `nvidia`, `intel`) and optimization names, each enabled
