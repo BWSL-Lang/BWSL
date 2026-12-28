@@ -158,6 +158,59 @@ static void CompileVertexDraws(const std::filesystem::path& dir) {
     }
 }
 
+static void CompileComputeDispatches(const std::filesystem::path& dir) {
+    using namespace BWSL;
+    std::ofstream(dir / "Work.bwsl") << R"(pipeline Work {
+        resources { values: buffer<uint> result: buffer<uint> spare: float }
+        pass "Run" {
+            use resources { result, spare, values }
+            compute "Main" [4,2,2] {
+                uint3 p = input.global_id;
+                uint i = p.x + 8u * (p.y + 2u * p.z);
+                resources.result[i] = 3u * resources.values[i] + i;
+            }
+        }
+        pass "Empty" {}
+        pass "Invalid" { compute "Main" [1,1,1] { int invalid = true; } }
+    })";
+    RenderConfig render;
+    auto& pass = render.passes.emplace_back();
+    pass.descriptor.pipelineName = "Work";
+    pass.name = "Run";
+    BWSLCompilerServiceCore service;
+    service.Initialize(render, 32 * 1024 * 1024, dir.string());
+    service.PrecompileCommonVariants();
+    assert(!service.GetOrCompileVariant("Work", "Empty", 0));
+    assert(!service.GetOrCompileVariant("Work", "Invalid", 0));
+
+    for (bool optimized : {true, false}) {
+        CompilationConfig config;
+        if (!optimized) {
+            config.optimizations.enabled = 0;
+            config.vertexPulling.mode = VertexInputMode::UnifiedWithOffsets;
+            config.vertexPulling.baseBufferBinding = 5;
+        }
+        const u16 mask = optimized ? 0 : 7;
+        const auto* v = service.GetOrCompileVariant("Work", "Run", mask, config);
+        assert(v && !v->computeSpirv.empty() && v->vertexSpirv.empty() && v->fragmentSpirv.empty());
+        assert(v == service.GetOrCompileVariant("Work", "Run", mask, config));
+        assert(v->workgroupSizeX == 4 && v->workgroupSizeY == 2 && v->workgroupSizeZ == 2);
+        assert(v->attributeBindings.empty() && v->resources.size() == 2);
+        const DescriptorSlots expected{{1, 0}, {1, 1}};
+        assert(ReadDescriptorSlots(v->computeSpirv) == expected);
+        for (const auto& resource : v->resources) {
+            assert(resource.stages == SymbolTable::ShaderStageToBit(ShaderStage::Compute));
+            assert(resource.set == 1 && resource.binding < 2);
+            assert(resource.name == (resource.binding ? "result" : "values"));
+            assert(resource.access == (resource.binding ? ResourceAccessMode::WriteOnly
+                                                        : ResourceAccessMode::ReadOnly));
+        }
+        std::ofstream file(dir / (optimized ? "compute-on.spv" : "compute-off.spv"), std::ios::binary);
+        file.write(reinterpret_cast<const char*>(v->computeSpirv.data()), v->computeSpirv.size() * sizeof(u32));
+        assert(file.good());
+    }
+}
+
 static void CheckVariantCache(const std::filesystem::path& dir) {
     using namespace BWSL;
     const std::string prefix(128, 'p');
@@ -243,6 +296,7 @@ int main(int argc, char** argv) {
     CheckVariantCache(dir);
     CheckSparseVertexInputs(dir);
     CompileVertexDraws(dir);
+    CompileComputeDispatches(dir);
     std::ofstream(dir / "Good.bwsl") << "pipeline Good { pass \"Main\" { vertex { output.position=float4(1.0); } fragment { output.color=float4(2.0); } } }";
     std::ofstream(dir / "Bad.bwsl") << "pipeline Bad { pass \"Main\" { vertex { int[2] a; output.position=float4(a[1+2]); } } }";
     std::ofstream(dir / "UnknownName.bwsl") << "pipeline UnknownName { unused :: () -> float { return missingName; } pass \"Main\" { vertex { output.position=float4(1.0); } } }";

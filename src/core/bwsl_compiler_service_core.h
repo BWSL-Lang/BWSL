@@ -174,10 +174,15 @@ struct CompiledVariant {
     // Compiled SPIR-V binary (platform-agnostic intermediate)
     std::vector<u32> vertexSpirv;
     std::vector<u32> fragmentSpirv;
+    std::vector<u32> computeSpirv;
+    u32 workgroupSizeX = 0;
+    u32 workgroupSizeY = 0;
+    u32 workgroupSizeZ = 0;
     
     // Generated source code (after spirv-cross, if requested)
     std::string vertexSource;        // MSL/HLSL/GLSL depending on target
     std::string fragmentSource;
+    std::string computeSource;
     
     // Reflection data for resource binding
     struct ResourceBinding {
@@ -337,13 +342,19 @@ public:
             // Get pass names from render config
             for (const auto& pass : renderConfig->passes) {
                 if (pass.descriptor.pipelineName == pipelineName) {
-                    for (u8 mask : commonMasks) {
+                    const NodeRef passRef = FindPass(shaderSet, pass.name);
+                    if (passRef.IsNull()) continue;
+                    auto compile = [&](u16 mask) {
                         CompilationConfig variantConfig = config;
                         variantConfig.vertexPulling.attributeMask = mask;
                         const auto key = MakeVariantKey(pipelineName, pass.name, mask, variantConfig);
                         if (!shaderSet.variants.contains(key))
                             CompileVariant(shaderSet, pass.name, variantConfig, key);
-                    }
+                    };
+                    if (!shaderSet.cachedContext->ast.GetPass(passRef).computeShader.IsNull())
+                        compile(0);
+                    else
+                        for (u8 mask : commonMasks) compile(mask);
                 }
             }
         }
@@ -533,6 +544,7 @@ private:
         }
         if (!namesValid) return false;
         shaderSet.cachedParser->ResolveShaderStages(shaderSet.cachedContext->root);
+        if (shaderSet.cachedParser->hadError) return false;
 
         AST& ast = shaderSet.cachedContext->ast;
         if (ast.pipelines.count > 0) {
@@ -554,32 +566,27 @@ private:
         return true;
     }
     
+    NodeRef FindPass(PipelineShaderSet& shaderSet, const std::string& passName) {
+        if (!EnsureASTCached(shaderSet)) return NodeRef::Null();
+        const AST& ast = shaderSet.cachedContext->ast;
+        if (!ast.pipelines.count) return NodeRef::Null();
+        const auto& passes = ast.pipelines[0].passes;
+        const u32 nameHash = Utils::HashStr(passName.c_str());
+        for (u32 i = 0; i < passes.count; ++i) {
+            if (ast.GetPass(passes[i]).name.nameHash == nameHash) return passes[i];
+        }
+        return NodeRef::Null();
+    }
+
     CompiledVariant* CompileVariant(PipelineShaderSet& shaderSet, const std::string& passName,
                                     const CompilationConfig& config, const std::string& variantKey) {
-        if (!EnsureASTCached(shaderSet)) return nullptr;
-
-        // Find the pass in AST
+        const NodeRef targetPassRef = FindPass(shaderSet, passName);
+        if (targetPassRef.IsNull()) return nullptr;
         AST& ast = shaderSet.cachedContext->ast;
-        if (ast.pipelines.count == 0) {
-            return nullptr;
-        }
-        
         const PipelineData& pipeline = ast.pipelines[0];
-        NodeRef targetPassRef;
-        
-        for (u32 i = 0; i < pipeline.passes.count; i++) {
-            const PassData& pass = ast.GetPass(pipeline.passes[i]);
-            if (pass.name.nameHash == Utils::HashStr(passName.c_str())) {
-                targetPassRef = pipeline.passes[i];
-                break;
-            }
-        }
-        
-        if (targetPassRef.IsNull()) {
-            return nullptr;
-        }
-        
         const PassData& targetPass = ast.GetPass(targetPassRef);
+        if (targetPass.vertexShader.IsNull() && targetPass.fragmentShader.IsNull() &&
+            targetPass.computeShader.IsNull()) return nullptr;
         
         // Publish only after every requested stage and its reflection succeed.
         CompiledVariant variant;
@@ -593,9 +600,11 @@ private:
         VertexPullingConfig layout = config.vertexPulling;
         IRAnalysis vertexAnalysis{};
         IRAnalysis fragmentAnalysis{};
+        IRAnalysis computeAnalysis{};
         std::vector<ExplicitSamplerUse> reflectionSamplerUses;
         bool hasVertexAnalysis = false;
         bool hasFragmentAnalysis = false;
+        bool hasComputeAnalysis = false;
         IR::PassVaryingContext passVaryings;
         std::vector<GLReservedName> glNames;
         GLNames::CollectPipelineNames(ast, pipeline,
@@ -604,7 +613,7 @@ private:
 
         // Compile vertex shader if present
         if (!targetPass.vertexShader.IsNull()) {
-            if (!CompileShaderStage(shaderSet, targetPass.vertexShader, 
+            if (!CompileShaderStage(shaderSet, targetPassRef, targetPass.vertexShader,
                                     ShaderStage::Vertex, config, layout, variant.vertexSpirv,
                                     &vertexAnalysis, &reflectionSamplerUses, &passVaryings)) {
                 return nullptr;
@@ -616,7 +625,7 @@ private:
         if (!targetPass.fragmentShader.IsNull()) {
             CompilationConfig fragConfig = config;
             fragConfig.stage = ShaderStage::Fragment;
-            if (!CompileShaderStage(shaderSet, targetPass.fragmentShader,
+            if (!CompileShaderStage(shaderSet, targetPassRef, targetPass.fragmentShader,
                                     ShaderStage::Fragment, fragConfig, layout, variant.fragmentSpirv,
                                     &fragmentAnalysis, &reflectionSamplerUses, &passVaryings)) {
                 return nullptr;
@@ -624,18 +633,36 @@ private:
             hasFragmentAnalysis = true;
         }
 
-        // Populate attribute bindings for reflection
-        PopulateAttributeBindings(variant, layout, vertexAnalysis);
+        if (!targetPass.computeShader.IsNull()) {
+            // A compute pass has no vertex streams. Neither a graphics mask
+            // nor unified vertex buffers can reserve its resource bindings.
+            CompilationConfig computeConfig = config;
+            computeConfig.stage = ShaderStage::Compute;
+            computeConfig.vertexPulling = {};
+            layout = {};
+            if (!CompileShaderStage(shaderSet, targetPassRef, targetPass.computeShader,
+                                    ShaderStage::Compute, computeConfig, layout, variant.computeSpirv,
+                                    &computeAnalysis, &reflectionSamplerUses)) {
+                return nullptr;
+            }
+            const auto& stage = ast.GetShaderStage(targetPass.computeShader);
+            variant.workgroupSizeX = stage.workgroupSizeX;
+            variant.workgroupSizeY = stage.workgroupSizeY;
+            variant.workgroupSizeZ = stage.workgroupSizeZ;
+            hasComputeAnalysis = true;
+        }
+
+        if (hasVertexAnalysis) PopulateAttributeBindings(variant, layout, vertexAnalysis);
         PopulateResourceBindings(shaderSet, pipeline, targetPass, layout, variant,
                                  hasVertexAnalysis ? &vertexAnalysis : nullptr,
                                  hasFragmentAnalysis ? &fragmentAnalysis : nullptr,
-                                 nullptr,
+                                 hasComputeAnalysis ? &computeAnalysis : nullptr,
                                  reflectionSamplerUses.empty() ? nullptr : &reflectionSamplerUses);
         
         return &shaderSet.variants.try_emplace(variantKey, std::move(variant)).first->second;
     }
     
-    bool CompileShaderStage(PipelineShaderSet& shaderSet, NodeRef stageRef,
+    bool CompileShaderStage(PipelineShaderSet& shaderSet, NodeRef passRef, NodeRef stageRef,
                            ShaderStage stage, const CompilationConfig& config,
                            VertexPullingConfig& layout, std::vector<u32>& outSpirv,
                            IRAnalysis* outAnalysis = nullptr,
@@ -659,28 +686,13 @@ private:
         lowering.optimizations = config.optimizations;
         lowering.currentPassVaryings = passVaryings;
 
-        const PassData* owningPass = nullptr;
-        if (ast.pipelines.count > 0) {
-            const PipelineData& pipeline = ast.pipelines[0];
-            for (u32 i = 0; i < pipeline.passes.count; i++) {
-                const PassData& pass = ast.GetPass(pipeline.passes[i]);
-                if (pass.vertexShader == stageRef ||
-                    pass.fragmentShader == stageRef ||
-                    pass.computeShader == stageRef) {
-                    owningPass = &pass;
-                    lowering.currentPipeline = NodeRef(ASTNodeType::PIPELINE, 0);
-                    lowering.currentPass = pipeline.passes[i];
-                    break;
-                }
-            }
-        }
+        const auto& pass = ast.GetPass(passRef);
+        lowering.currentPipeline = NodeRef(ASTNodeType::PIPELINE, 0);
+        lowering.currentPass = passRef;
+        lowering.currentPassData = &pass;
+        lowering.LowerGlobalArrayConstants(shaderStage.body, pass);
+        lowering.LowerPassConstants(pass);
 
-        if (owningPass) {
-            lowering.currentPassData = owningPass;
-            lowering.LowerGlobalArrayConstants(shaderStage.body, *owningPass);
-            lowering.LowerPassConstants(*owningPass);
-        }
-        
         // Lower the shader body
         lowering.LowerStageBody(shaderStage.body);
         if (lowering.hadError) return false;
@@ -742,6 +754,9 @@ private:
         SPIRVBuilder builder;
         builder.Initialize(&spirvArena, &lowering.program, stage,
                           &shaderSet.cachedParser->symbolTable, &cfgBuilder.cfg);
+        if (stage == ShaderStage::Compute)
+            builder.SetComputeWorkgroupSize(shaderStage.workgroupSizeX, shaderStage.workgroupSizeY,
+                                            shaderStage.workgroupSizeZ);
         builder.SetOptimizations(config.optimizations);
         // Every backend but raw SPIR-V goes through SPIRV-Cross, as in bwslc.
         builder.SetPhiVariables(config.targetBackend != TargetBackend::SPIRV &&
@@ -780,7 +795,8 @@ private:
 
         // Validate SPIR-V if enabled
         if (config.validateSpirv) {
-            std::string stageName = (stage == ShaderStage::Vertex) ? "vertex" : "fragment";
+            std::string stageName = stage == ShaderStage::Vertex ? "vertex" :
+                                    stage == ShaderStage::Fragment ? "fragment" : "compute";
             std::string validationError = ValidateSpirvBinary(outSpirv, stageName);
             if (!validationError.empty()) {
                 fprintf(stderr, "BWSL Compiler Error: SPIR-V validation failed for %s shader:\n%s\n",
