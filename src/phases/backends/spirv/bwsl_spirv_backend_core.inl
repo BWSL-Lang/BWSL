@@ -116,14 +116,13 @@ void SPIRVBuilder::Initialize(BWSL_Arena *arena, IR::IRProgram *ir,
       (u32 *)arena->Allocate(currentFunctionCapacity * sizeof(u32), 64);
   currentFunctionSize = 0;
 
-  // Initialize block management
-  blockCount = 0;
-  blockCapacity = cfg ? std::max(4u, cfg->blockCount) : 4u;
-  blockLabels = (u32 *)arena->Allocate(blockCapacity * sizeof(u32), 64);
-  blockIRIndices = (u32 *)arena->Allocate(blockCapacity * sizeof(u32), 64);
-  blockMergePoints = (u32 *)arena->Allocate(blockCapacity * sizeof(u32), 64);
-  memset(blockLabels, 0, blockCapacity * sizeof(u32));
-  memset(blockMergePoints, 0, blockCapacity * sizeof(u32));
+  // Zero means no SPIR-V ID has been requested for this block yet.
+  otherLabels = {};
+  blockLabels = nullptr;
+  if (cfg && cfg->blockCount) {
+    blockLabels = (u32 *)arena->Allocate(cfg->blockCount * sizeof(u32), 64);
+    memset(blockLabels, 0, cfg->blockCount * sizeof(u32));
+  }
 
   // Initialize interface variables
   inputCount = outputCount = 0;

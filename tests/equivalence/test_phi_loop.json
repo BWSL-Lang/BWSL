@@ -3,5 +3,6 @@
     "output_binding": 0,
     "output_size": 16,
     "output_type": "float",
-    "tolerance": 0.0
+    "tolerance": 0.0,
+    "expected_values": [0, 4, 1.5, 7.5]
 }

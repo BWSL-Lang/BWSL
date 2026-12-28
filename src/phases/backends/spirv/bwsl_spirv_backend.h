@@ -167,11 +167,8 @@ struct SPIRVBuilder {
     u32 currentFunctionCapacity;
     
     // ============= Block Management =============
-    alignas(64) u32* blockLabels;        // Label IDs for basic blocks
-    alignas(64) u32* blockIRIndices;    // Maps IR instruction index -> block
-    alignas(64) u32* blockMergePoints;  // Structured control flow merge points
-    u32 blockCount;
-    u32 blockCapacity;
+    u32* blockLabels;             // Lazily allocated SPIR-V ID per CFG block
+    U32Map otherLabels;           // Instruction targets without a CFG block
 
     // ============= Branch Condition Override =============
     // Used to pre-convert branch conditions to bool before OpSelectionMerge
@@ -453,7 +450,8 @@ struct SPIRVBuilder {
     spv::Op IRToSpvOp(IR::OpCode op);
     
     // Control flow
-    u32 GetOrCreateBlockLabel(u32 ir_idx);
+    u32 BlockLabel(u32 block);
+    u32 TargetLabel(u32 instruction);
     void EmitBranch(u32 ir_idx);
     bool DropsPhiEdge(u32 branchInst, u32 targetInst) const;
     bool TakesConstantEdge(u32 branchInst, u32* targetInst) const;
