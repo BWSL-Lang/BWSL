@@ -1,0 +1,34 @@
+// Occupy every user location. The last two use IR slots 16 and 17.
+// Check their relative values regardless of which vertex supplies flat data.
+pipeline RasterVaryingLimit {
+    pass "P" {
+        vertex {
+            float2[3] points = {float2(-1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
+            output.position = float4(points[input.vertex_id], 0.0, 1.0);
+            output.v0 = 0.0;
+            output.v1 = 1.0;
+            output.v2 = 2.0;
+            output.v3 = 3.0;
+            output.v4 = 4.0;
+            output.v5 = 5.0;
+            output.v6 = 6.0;
+            output.v7 = 7.0;
+            output.v8 = 8.0;
+            output.v9 = 9.0;
+            output.v10 = 10.0;
+            output.v11 = 11.0;
+            output.v12 = 12.0;
+            output.v13 = 13.0;
+            @flat output.v14 = int(input.vertex_id) - 3;
+            @flat output.v15 = input.vertex_id + 7u;
+            output.v0 = 0.25;
+        }
+        fragment {
+            float sum = input.v1 + input.v2 + input.v3 + input.v4 + input.v5
+                      + input.v6 + input.v7 + input.v8 + input.v9 + input.v10
+                      + input.v11 + input.v12 + input.v13;
+            int delta = int(input.v15) - input.v14;
+            output.color = float4(input.v0, sum, float(delta), 1.0);
+        }
+    }
+}

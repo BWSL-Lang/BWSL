@@ -306,6 +306,8 @@ cannot read or write `output.*` or read interpolated inputs.
 
 Named varyings are formed implicitly by writing a field on `output` in the
 vertex stage and reading the matching field from `input` in the fragment stage.
+A pass supports up to 16 distinct varying names. Writing a name again reuses
+its location. The built-in vertex position consumes no varying location.
 
 The current implementation builds the varying set dynamically from actual
 vertex-stage writes.

@@ -4327,9 +4327,6 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
         // Create varying context for this pass - shared between vertex and fragment
         // Vertex shader populates it, fragment shader uses it to resolve input.xxx
         PassVaryingContext passVaryings;
-        passVaryings.diagnosticStream = &diagnostics;
-        passVaryings.diagnosticPassName = passName;
-        passVaryings.diagnosticStageName = "vertex";
         passVaryings.reservedGLNames = &glReservedNames;
         IRAnalysis vertexReflectionAnalysis{};
         IRAnalysis fragmentReflectionAnalysis{};

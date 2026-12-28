@@ -120,7 +120,7 @@ struct IRAnalysis {
     u32 uniformTypeHashes[32];    // Struct type hash for CUSTOM uniform types, 0 otherwise
     u8 attributeTypes[16];        // CoreType for each attribute
     u8 outputTypes[32];           // CoreType for each output slot
-    u8 inputTypes[16];            // CoreType for each fragment input
+    u8 inputTypes[32];            // Indexed by IR slot, including VARYING0 offset
     u8 outputInterpolations[32];   // InterpolationMode per output slot
     u8 inputInterpolations[32];    // InterpolationMode per input slot
     u8 outputSamplings[32];        // InterpolationSampling per output slot
@@ -185,6 +185,11 @@ namespace OutputSlot {
     constexpr u8 VARYING1 = 3;
     constexpr u8 VARYING2 = 4;
     constexpr u8 VARYING3 = 5;
+    constexpr u8 VARYING_COUNT = 16;
+    constexpr u8 VARYING_END = VARYING0 + VARYING_COUNT;
+    constexpr bool IsVarying(u32 slot) {
+        return slot >= VARYING0 && slot < VARYING_END;
+    }
     // Fragment depth
     constexpr u8 DEPTH    = 16;      // output.depth -> BuiltIn FragDepth
 
@@ -198,7 +203,7 @@ namespace OutputSlot {
 }
 
 // Built-in input slot definitions (for vertex shader built-ins)
-// High values (0x80+) distinguish from fragment varyings (0-15)
+// High values (0x80+) distinguish from fragment varying slots
 namespace BuiltinInputSlot {
     constexpr u32 VERTEX_ID              = 0x80;   // input.vertex_id -> BuiltIn VertexIndex
     constexpr u32 INSTANCE_ID            = 0x81;   // input.instance_id -> BuiltIn InstanceIndex

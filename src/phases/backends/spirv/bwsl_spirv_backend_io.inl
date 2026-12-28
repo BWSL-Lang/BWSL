@@ -50,17 +50,15 @@ u32 SPIRVBuilder::CreateInterfaceVariable(CoreType type,
 }
 
 // Names a varying "v_<source name>" when the driver supplied one, otherwise
-// "varying<fallbackIndex>". Both stages derive the name from the same slot,
-// so the vertex output and fragment input always match.
-void SPIRVBuilder::EmitVaryingName(u32 varId, u32 varyingSlot,
-                                   u32 fallbackIndex) {
-  const char *sourceName = varyingSlot < 16 ? varyingNames[varyingSlot] : nullptr;
+// "varying<location>". Both stages use the same location.
+void SPIRVBuilder::EmitVaryingName(u32 varId, u32 location) {
+  const char *sourceName = varyingNames[location];
   if (sourceName && sourceName[0]) {
     EmitGLName(varId, GLNameKind::VARYING, ArenaString::MakeHashOnly(sourceName));
     return;
   }
   char varyingName[16];
-  snprintf(varyingName, sizeof(varyingName), "varying%u", fallbackIndex);
+  snprintf(varyingName, sizeof(varyingName), "varying%u", location);
   EmitName(varId, varyingName);
 }
 
@@ -154,11 +152,7 @@ void SPIRVBuilder::DeclareInputOutput() {
     }
 
     // --- Outputs: User varyings (if used) ---
-    // Support up to 16 varyings (VARYING0 through VARYING0+15) to match
-    // fragment shader
-    u32 locationCounter = 0;
-    for (u8 slot = OutputSlot::VARYING0; slot <= OutputSlot::VARYING0 + 15;
-         slot++) {
+    for (u8 slot = OutputSlot::VARYING0; slot < OutputSlot::VARYING_END; slot++) {
       if (!(analysis.usedOutputMask & (1 << slot)))
         continue;
 
@@ -168,17 +162,17 @@ void SPIRVBuilder::DeclareInputOutput() {
         type = GetFallbackOutputType(slot);
       }
 
+      const u32 location = slot - OutputSlot::VARYING0;
       u32 var_id = CreateInterfaceVariable(type, spv::StorageClassOutput,
-                                           locationCounter, spv::BuiltInMax);
+                                           location, spv::BuiltInMax);
       EmitInterpolationDecoration(
           *this, var_id,
           static_cast<InterpolationMode>(analysis.outputInterpolations[slot]),
           static_cast<InterpolationSampling>(analysis.outputSamplings[slot]));
 
       // GLSL ES 300 matches varyings by name, not location
-      EmitVaryingName(var_id, slot - OutputSlot::VARYING0, locationCounter);
+      EmitVaryingName(var_id, location);
 
-      locationCounter++;
       outputIds[outputCount] = var_id;
       // Store the slot ID for OP_STORE_OUTPUT lookup
       outputLocations[outputCount] = slot;
@@ -198,8 +192,7 @@ void SPIRVBuilder::DeclareInputOutput() {
     // Slots are VARYING0+index, so location = slot - VARYING0 to match vertex
     // output IMPORTANT: Location must match vertex shader even if some varyings
     // are unused
-    for (u8 slot = OutputSlot::VARYING0; slot <= OutputSlot::VARYING0 + 15;
-         slot++) {
+    for (u8 slot = OutputSlot::VARYING0; slot < OutputSlot::VARYING_END; slot++) {
       if (!(analysis.usedInputMask & (1 << slot)))
         continue;
 
@@ -220,7 +213,7 @@ void SPIRVBuilder::DeclareInputOutput() {
           static_cast<InterpolationSampling>(analysis.inputSamplings[slot]));
 
       // GLSL ES 300 matches varyings by name, not location
-      EmitVaryingName(var_id, location, location);
+      EmitVaryingName(var_id, location);
 
       inputIds[inputCount] = var_id;
       inputLocations[inputCount] =

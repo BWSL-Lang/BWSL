@@ -126,8 +126,8 @@ struct ConstantPropagationData {
     mutable bool sawUnknownRange;  // An evaluation read a range not known yet
     // What the stage stores to each varying, by varying index: the hull of
     // its stores' ranges, for ir->varyingBoundsOut.
-    ValueRange varyingRanges[16 * 4];
-    u8 varyingCounts[16];       // Components stored, 0 for a varying not stored
+    ValueRange varyingRanges[OutputSlot::VARYING_COUNT * 4];
+    u8 varyingCounts[OutputSlot::VARYING_COUNT];       // Components stored, 0 for a varying not stored
     OptimizationSet optimizations;
     ConstantError error;
 };

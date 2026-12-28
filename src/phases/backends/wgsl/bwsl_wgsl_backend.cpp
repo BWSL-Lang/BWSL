@@ -901,8 +901,7 @@ bool WGSLBuilder::PrepareInput(u32 instruction, u16 slot, CoreType type, bool at
     } else if (slot == BuiltinInputSlot::FRAG_COORD && stage == ShaderStage::Fragment) {
         builtin = InterfaceBuiltin::Position;
         expected = CoreType::FLOAT4;
-    } else if (stage == ShaderStage::Fragment && slot >= OutputSlot::VARYING0 &&
-               slot < OutputSlot::VARYING0 + 16) {
+    } else if (stage == ShaderStage::Fragment && OutputSlot::IsVarying(slot)) {
         location = slot - OutputSlot::VARYING0;
         if (!InterfaceInterpolation(type, ir->inputInterpolations[slot], ir->inputSamplings[slot],
                                     interpolation, sampling)) {
@@ -931,8 +930,7 @@ bool WGSLBuilder::PrepareOutput(u32 instruction, u16 slot, CoreType type) {
             return Fail("WGSL vertex position must be float4");
         }
         builtin = InterfaceBuiltin::Position;
-    } else if (stage == ShaderStage::Vertex && slot >= OutputSlot::VARYING0 &&
-               slot < OutputSlot::VARYING0 + 16) {
+    } else if (stage == ShaderStage::Vertex && OutputSlot::IsVarying(slot)) {
         location = slot - OutputSlot::VARYING0;
         if (!InterfaceInterpolation(type, ir->outputInterpolations[slot], ir->outputSamplings[slot],
                                     interpolation, sampling)) {
