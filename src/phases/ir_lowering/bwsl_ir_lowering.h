@@ -865,6 +865,7 @@ struct IRLowering {
   // std140 alignment rules
   u32 GetTypeAlignment(CoreType type);
 
+  void CaptureTargetIndices(NodeRef target);
   void LowerAssignment(NodeRef ref);
   void StoreLValue(NodeRef target, u16 valueReg,
                    InterpolationMode interpolation = InterpolationMode::Default,
@@ -897,6 +898,9 @@ struct IRLowering {
   const EnumData *ResolveEnumQualifier(NodeRef object) const;
 
   u16 LowerFunctionCall(NodeRef ref);
+  bool MayWriteLocals(NodeRef expr, u32 depth = 0) const;
+  u32 LastEffectfulOperand(const ArenaArray<NodeRef> &operands) const;
+  u16 CaptureOperand(u16 value);
   u16 CopyArgumentValue(u16 source);
   bool GetArrayValue(u16 reg, StructArrayValueInfo *out) const;
   const ArenaArray<u32> *ArrayDimensions(u16 reg) const;

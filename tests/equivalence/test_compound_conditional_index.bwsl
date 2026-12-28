@@ -1,0 +1,23 @@
+pipeline ConditionalIndex {
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint cursor = 0u;
+            int[6] values = {10, 20, 30, 40, 50, 60};
+            values[i == 0u ? cursor++ : 2u] += 5;
+            int before = values[i == 0u ? cursor++ : 2u]++;
+            int after = --values[i == 0u ? cursor++ : 2u];
+
+            uint base = i * 6u;
+            resources.output[base] = int(cursor);
+            resources.output[base + 1u] = before;
+            resources.output[base + 2u] = after;
+            resources.output[base + 3u] = values[0];
+            resources.output[base + 4u] = values[1];
+            resources.output[base + 5u] = values[2];
+        }
+    }
+}

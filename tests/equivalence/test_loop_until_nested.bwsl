@@ -1,0 +1,31 @@
+pipeline NestedUntil {
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int sum = 0;
+            int checks = 0;
+            int outside = 0;
+            loop (3) {
+                int inside = 0;
+                loop (6) {
+                    inside++;
+                    skip if (inside < 3);
+                    sum += inside;
+                } until (inside >= 2 && ++checks >= 2);
+                outside++;
+            } until (outside == 1 + int(i));
+
+            int numeric = 0;
+            loop (3) { numeric++; } until (numeric);
+            loop (-1) { numeric += 10; }
+            uint base = i * 4u;
+            resources.output[base] = sum;
+            resources.output[base + 1u] = checks;
+            resources.output[base + 2u] = outside;
+            resources.output[base + 3u] = numeric;
+        }
+    }
+}

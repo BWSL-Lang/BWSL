@@ -986,8 +986,10 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
         return;
       }
       std::vector<u16> elementRegs(elementCount);
+      const u32 lastEffect = LastEffectfulOperand(initBlock.statements);
       for (u32 i = 0; i < elementCount; i++) {
         u16 elementReg = LowerExpression(initBlock.statements[i]);
+        if (i < lastEffect) elementReg = CaptureOperand(elementReg);
         if (!CheckStoreShape(initBlock.statements[i], elementReg,
                              arrayElementType, arrayElementStructHash)) {
           return;
@@ -1130,11 +1132,36 @@ inline u16 IRLowering::LowerModuleArrayConstant(const VariableData &data,
   return IR::UnusedOperand;
 }
 
+// A read-modify-write must load and store through the same coordinates.
+// A cached variable register alone is insufficient because the RHS or a
+// later subscript can change that variable before the store.
+inline void IRLowering::CaptureTargetIndices(NodeRef target) {
+  std::vector<NodeRef> indices;
+  while (target.Type() == ASTNodeType::ARRAY_ACCESS ||
+         target.Type() == ASTNodeType::MEMBER_ACCESS) {
+    if (target.Type() == ASTNodeType::MEMBER_ACCESS) {
+      target = ast->GetMemberAccess(target).object;
+    } else {
+      const auto &access = ast->GetArrayAccess(target);
+      indices.push_back(access.index);
+      target = access.array;
+    }
+  }
+  for (auto it = indices.rbegin(); it != indices.rend(); ++it) {
+    u16 reg = LowerIndexExpression(*it);
+    if (IR::IsRegister(reg) && program.registerNameHashes[reg] != 0)
+      reg = CopyArgumentValue(reg);
+    // Also cache branch-based expressions such as a ternary with i++.
+    nodeRegisters[it->packed] = reg;
+  }
+}
+
 inline void IRLowering::LowerAssignment(NodeRef ref) {
   const AssignmentData &assign = ast->GetAssignment(ref);
   if (assign.isCompound && assign.value.Type() == ASTNodeType::BINARY_OP) {
     // Resolve a compound assignment's lvalue exactly once. AST cloning may
     // give the desugared binary operand a different node from the target.
+    CaptureTargetIndices(assign.target);
     u16 oldValue = LowerExpression(assign.target);
     nodeRegisters[ast->GetBinaryOp(assign.value).left.packed] = oldValue;
   }

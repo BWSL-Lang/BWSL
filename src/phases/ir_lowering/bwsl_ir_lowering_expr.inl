@@ -102,7 +102,10 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
         SetRegisterType(dest, type);
         return dest;
     }
+    const bool falseMayWrite = MayWriteLocals(tern.falseExpr);
+    if (falseMayWrite || MayWriteLocals(tern.trueExpr)) condReg = CaptureOperand(condReg);
     u16 trueReg = LowerNonArrayExpression(tern.trueExpr);
+    if (falseMayWrite) trueReg = CaptureOperand(trueReg);
     u16 falseReg = LowerNonArrayExpression(tern.falseExpr);
     CoreType resultType = GetRegisterType(trueReg);
 
@@ -650,6 +653,10 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
     }
     return pointer;
   }
+
+  if (unop.op == UnaryOpType::PRE_INCREMENT || unop.op == UnaryOpType::POST_INCREMENT ||
+      unop.op == UnaryOpType::PRE_DECREMENT || unop.op == UnaryOpType::POST_DECREMENT)
+    CaptureTargetIndices(unop.operand);
 
   u16 operand = unop.op == UnaryOpType::DEREFERENCE
                     ? LowerExpression(unop.operand) : LowerNonArrayExpression(unop.operand);
@@ -1260,6 +1267,86 @@ inline bool IRLowering::IsSpeculatableExpression(NodeRef ref, u32* budget) const
     }
 }
 
+// A later operand can change a named register through a pointer, a method
+// or an increment. Loads and arithmetic alone do not modify local state.
+// Stop at a bounded depth and conservatively capture on deeper trees.
+inline bool IRLowering::MayWriteLocals(NodeRef ref, u32 depth) const {
+  if (depth >= 64) return true;
+  auto visit = [&](NodeRef child) { return MayWriteLocals(child, depth + 1); };
+  switch (ref.Type()) {
+  case ASTNodeType::IDENTIFIER:
+  case ASTNodeType::LITERAL:
+    return false;
+  case ASTNodeType::MEMBER_ACCESS:
+    return visit(ast->GetMemberAccess(ref).object);
+  case ASTNodeType::ARRAY_ACCESS: {
+    const auto &access = ast->GetArrayAccess(ref);
+    return visit(access.array) || visit(access.index);
+  }
+  case ASTNodeType::BINARY_OP: {
+    const auto &op = ast->GetBinaryOp(ref);
+    return visit(op.left) || visit(op.right);
+  }
+  case ASTNodeType::UNARY_OP: {
+    const auto &op = ast->GetUnaryOp(ref);
+    return op.op == UnaryOpType::PRE_INCREMENT || op.op == UnaryOpType::POST_INCREMENT ||
+           op.op == UnaryOpType::PRE_DECREMENT || op.op == UnaryOpType::POST_DECREMENT ||
+           visit(op.operand);
+  }
+  case ASTNodeType::TERNARY_EXPRESSION: {
+    const auto &tern = ast->GetTernaryExpression(ref);
+    return visit(tern.condition) || visit(tern.trueExpr) || visit(tern.falseExpr);
+  }
+  case ASTNodeType::FUNCTION_CALL: {
+    const auto &call = ast->GetFunctionCall(ref);
+    // A method can mutate its receiver. Free functions have access to
+    // caller locals only through pointers. Also inspect argument evaluation
+    // itself, even for constructors and pure intrinsics.
+    if (call.flags & FunctionCallFlags::IS_METHOD_CALL) return true;
+    for (u32 i = 0; i < call.arguments.count; ++i) {
+      NodeRef arg = call.arguments[i];
+      if (arg.Type() == ASTNodeType::UNARY_OP &&
+          ast->GetUnaryOp(arg).op == UnaryOpType::ADDRESS_OF)
+        return true;
+      if (arg.Type() == ASTNodeType::IDENTIFIER) {
+        const auto *binding = FindBinding(ast->GetIdentifier(arg).name.nameHash);
+        if (binding && IsPointerValue(binding->reg)) return true;
+      }
+      if (visit(arg)) return true;
+    }
+    return false;
+  }
+  default:
+    return true;
+  }
+}
+
+// A single backward scan keeps long argument and initializer lists linear.
+inline u32 IRLowering::LastEffectfulOperand(const ArenaArray<NodeRef> &operands) const {
+  for (u32 i = operands.count; i > 1; --i)
+    if (MayWriteLocals(operands[i - 1])) return i - 1;
+  return 0;
+}
+
+// A plain identifier denotes a mutable register until SSA conversion.
+// Save its current value before lowering a later operand with side effects.
+// Computed temporaries are already values. A pointer retains its identity.
+inline u16 IRLowering::CaptureOperand(u16 value) {
+  if (!IR::IsRegister(value) || value >= program.registerCount) return value;
+  const bool array = IsArrayValue(value);
+  if (!array && (!program.registerNameHashes[value] ||
+                 (program.registerStorageInfo[value] & IRProgram::STORAGE_IS_PTR)))
+    return value;
+  u16 copy = CopyArgumentValue(value);
+  if (array) {
+    if (const auto *dims = ArrayDimensions(value))
+      localArrayDimensions[copy] = *dims;
+  }
+  if (auto it = enumReceiverTypes.find(value); it != enumReceiverTypes.end())
+    enumReceiverTypes[copy] = it->second;
+  return copy;
+}
+
 inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
   const BinaryOpData &binop = ast->GetBinaryOp(ref);
   u16 left = LowerNonArrayExpression(binop.left);
@@ -1296,6 +1383,8 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
     nodeRegisters = std::move(dominatingNodes);
     return selected;
   }
+  if (IR::IsRegister(left) && program.registerNameHashes[left] && MayWriteLocals(binop.right))
+    left = CaptureOperand(left);
   u16 right = LowerNonArrayExpression(binop.right);
   u16 dest = AllocateRegister();
 
