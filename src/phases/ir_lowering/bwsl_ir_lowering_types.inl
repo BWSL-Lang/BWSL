@@ -981,8 +981,8 @@ inline u16 IRLowering::EmitConstantInt(u32 value) {
 
 // Fold only pure integer ASTs. In particular, do not infer constants from a
 // mutable local's current register: a later loop iteration may change it.
-inline bool TryFoldArrayIndex(AST* ast, NodeRef ref, s64* value, bool* isUnsigned,
-                              u32 depth = 0) {
+inline bool IRLowering::TryFoldArrayIndex(NodeRef ref, s64* value, bool* isUnsigned,
+                                           u32 depth) {
   if (!ref.IsValid() || depth > 128) return false;
   if (ref.Type() == ASTNodeType::LITERAL) {
     const LiteralValue& literal = ast->GetLiteral(ref).value;
@@ -997,7 +997,7 @@ inline bool TryFoldArrayIndex(AST* ast, NodeRef ref, s64* value, bool* isUnsigne
     const UnaryOpData& op = ast->GetUnaryOp(ref);
     if (op.op != UnaryOpType::NEGATE && op.op != UnaryOpType::NOT &&
         op.op != UnaryOpType::BITWISE_NOT) return false;
-    if (!TryFoldArrayIndex(ast, op.operand, value, isUnsigned, depth + 1)) return false;
+    if (!TryFoldArrayIndex(op.operand, value, isUnsigned, depth + 1)) return false;
     if (op.op == UnaryOpType::NOT) { *value = !*value; *isUnsigned = false; }
     else if (op.op == UnaryOpType::BITWISE_NOT)
       *value = *isUnsigned ? static_cast<s64>(~static_cast<u32>(*value))
@@ -1007,11 +1007,13 @@ inline bool TryFoldArrayIndex(AST* ast, NodeRef ref, s64* value, bool* isUnsigne
     return true;
   }
   if (ref.Type() == ASTNodeType::FUNCTION_CALL) {
-    const FunctionCallData& call = ast->GetFunctionCall(ref);
-    bool toUint = call.name.nameHash == Utils::HashStr("uint");
-    if ((!toUint && call.name.nameHash != Utils::HashStr("int")) ||
-        call.arguments.count != 1 ||
-        !TryFoldArrayIndex(ast, call.arguments[0], value, isUnsigned, depth + 1)) return false;
+    // A user function may have the name int or uint. Only fold a cast
+    // resolved as a built-in in this invocation of the expression.
+    const auto entry = nodeRegisters.Lookup(ref.packed);
+    if (!entry.integerCast) return false;
+    const auto& call = ast->GetFunctionCall(ref);
+    const bool toUint = GetRegisterType(entry.reg) == CoreType::UINT;
+    if (!TryFoldArrayIndex(call.arguments[0], value, isUnsigned, depth + 1)) return false;
     *isUnsigned = toUint;
     *value = toUint ? static_cast<s64>(static_cast<u32>(*value))
                     : static_cast<s64>(static_cast<s32>(*value));
@@ -1020,18 +1022,18 @@ inline bool TryFoldArrayIndex(AST* ast, NodeRef ref, s64* value, bool* isUnsigne
   if (ref.Type() == ASTNodeType::TERNARY_EXPRESSION) {
     const TernaryExprData& ternary = ast->GetTernaryExpression(ref);
     s64 condition; bool conditionUnsigned;
-    if (!TryFoldArrayIndex(ast, ternary.condition, &condition, &conditionUnsigned, depth + 1)) return false;
-    return TryFoldArrayIndex(ast, condition ? ternary.trueExpr : ternary.falseExpr,
+    if (!TryFoldArrayIndex(ternary.condition, &condition, &conditionUnsigned, depth + 1)) return false;
+    return TryFoldArrayIndex(condition ? ternary.trueExpr : ternary.falseExpr,
                              value, isUnsigned, depth + 1);
   }
   if (ref.Type() != ASTNodeType::BINARY_OP) return false;
   const BinaryOpData& op = ast->GetBinaryOp(ref);
   s64 left, right; bool leftUnsigned, rightUnsigned;
-  if (!TryFoldArrayIndex(ast, op.left, &left, &leftUnsigned, depth + 1)) return false;
+  if (!TryFoldArrayIndex(op.left, &left, &leftUnsigned, depth + 1)) return false;
   if ((op.op == BinaryOpType::AND && !left) || (op.op == BinaryOpType::OR && left)) {
     *value = left != 0; *isUnsigned = false; return true;
   }
-  if (!TryFoldArrayIndex(ast, op.right, &right, &rightUnsigned, depth + 1)) return false;
+  if (!TryFoldArrayIndex(op.right, &right, &rightUnsigned, depth + 1)) return false;
   // Match the left operand's signedness, as in ordinary binary lowering.
   if (leftUnsigned != rightUnsigned)
     right = leftUnsigned ? static_cast<s64>(static_cast<u32>(right))
@@ -1223,7 +1225,7 @@ inline bool IRLowering::TryGetConstIndex(u16 indexReg, NodeRef indexExpr,
         return true;
     }
     bool isUnsigned;
-    return !indexExpr.IsNull() && TryFoldArrayIndex(ast, indexExpr, value, &isUnsigned);
+    return !indexExpr.IsNull() && TryFoldArrayIndex(indexExpr, value, &isUnsigned);
 }
 
 // Reports an error when a constant index is negative or >= length. Returns

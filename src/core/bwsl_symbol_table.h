@@ -93,6 +93,24 @@ inline OverloadTypeMask MakeOverloadMaskFromTypeHash(u32 typeHash) {
     return OVERLOAD_CUSTOM_MASK | static_cast<OverloadTypeMask>(typeHash);
 }
 
+template <typename Resolve>
+inline OverloadTypeMask FunctionParameterMask(const AST* ast, const FunctionDeclData& fn,
+                                             u32 index, const OverloadTypeMask* arguments,
+                                             Resolve resolve) {
+    OverloadTypeMask types = 0;
+    if (fn.genericIndex != UINT32_MAX) {
+        const auto& param = ast->genericSignatures[fn.genericIndex].parameters[index];
+        types = param.allowedTypes;
+        // A repeated constraint denotes one concrete type. Value and pointer
+        // occurrences share the type, but each keeps its own pointer qualifier.
+        if (types && param.first != index)
+            types = arguments[param.first] & ~OVERLOAD_POINTER_MASK;
+    }
+    if (!types)
+        types = resolve(fn.parameters[index].second.nameHash);
+    return IsPointerParameter(fn, index) ? types | OVERLOAD_POINTER_MASK : types;
+}
+
 inline bool OverloadMaskMatches(OverloadTypeMask paramMask, OverloadTypeMask argMask) {
     // A pointer only matches a pointer parameter, and a value only a value one.
     if ((paramMask ^ argMask) & OVERLOAD_POINTER_MASK) return false;
@@ -453,7 +471,7 @@ namespace SymbolTable {
         return nullptr;
     }
 
-    inline u32 FindModuleByHash(SymbolTableData* table, u32 hash);
+    inline u32 FindModuleByHash(const SymbolTableData* table, u32 hash);
 
     inline const EnumData* ResolveModuleEnumData(const SymbolTableData* table, u32 moduleHash,
                                                  u32 enumHash) {
@@ -635,10 +653,10 @@ namespace SymbolTable {
         return nullptr;
     }
 
-    inline u32 FindModuleByHash(SymbolTableData* table, u32 hash) {
+    inline u32 FindModuleByHash(const SymbolTableData* table, u32 hash) {
         u32 slot = hash & (SymbolTableData::MODULE_HASH_TABLE_SIZE - 1);
         
-        SymbolTableData::ModuleHashEntry* entry = &table->moduleHashTable[slot];
+        const SymbolTableData::ModuleHashEntry* entry = &table->moduleHashTable[slot];
         
         // Check main slot
         if (entry->nameHash == hash && entry->moduleIndex != 0xFFFFFFFF) {
@@ -659,6 +677,70 @@ namespace SymbolTable {
         }
         
         return INVALID_INDEX;
+    }
+
+    struct FunctionSelection {
+        NodeRef function;
+        u32 moduleIndex = UINT32_MAX;
+    };
+
+    // The evaluator and IR lowering must search the same lexical scopes.
+    // Prefer a concrete overload before instantiating a matching template.
+    template <typename Matches>
+    inline FunctionSelection FindVisibleFunction(const AST& ast, const SymbolTableData* symbols,
+        const FunctionCallData& call, u32 targetModuleIndex, u32 inlineModuleIndex,
+        NodeRef currentPipeline, NodeRef currentPass, Matches matchesSignature) {
+        FunctionSelection selected, generic;
+        auto search = [&](const ArenaArray<NodeRef>& functions, u32 nameHash, u32 owner) {
+            if (selected.function.IsValid()) return;
+            for (u32 i = 0; i < functions.count; ++i) {
+                NodeRef candidate = functions[i];
+                if (candidate.Type() != ASTNodeType::FUNCTION) continue;
+                const auto& fn = ast.GetFunction(candidate);
+                if (fn.name.nameHash != nameHash || !matchesSignature(fn, candidate)) continue;
+                if (fn.genericIndex != UINT32_MAX) {
+                    if (generic.function.IsNull()) {
+                        generic.function = candidate;
+                        generic.moduleIndex = owner;
+                    }
+                    continue;
+                }
+                selected.function = candidate;
+                selected.moduleIndex = owner;
+                return;
+            }
+        };
+
+        if (targetModuleIndex < ast.modules.count) {
+            search(ast.modules[targetModuleIndex].functions, call.name.nameHash, targetModuleIndex);
+        }
+        if (selected.function.IsNull() && call.moduleQualifiedHash) {
+            for (u32 m = 0; m < ast.modules.count && selected.function.IsNull(); ++m)
+                search(ast.modules[m].functions, call.moduleQualifiedHash, m);
+        }
+
+        if (call.moduleObject.IsNull() && targetModuleIndex == UINT32_MAX) {
+            auto searchUsingList = [&](const ArenaArray<ArenaString>& imports) {
+                for (u32 i = 0; i < imports.count && selected.function.IsNull(); ++i) {
+                    u32 index = FindModuleByHash(symbols, imports[i].nameHash);
+                    if (index < ast.modules.count)
+                        search(ast.modules[index].functions, call.name.nameHash, index);
+                }
+            };
+            if (inlineModuleIndex < ast.modules.count) {
+                const auto& module = ast.modules[inlineModuleIndex];
+                search(module.functions, call.name.nameHash, inlineModuleIndex);
+                searchUsingList(module.usingImports);
+            } else if (currentPipeline.IsValid()) {
+                searchUsingList(ast.GetPipeline(currentPipeline).usingImports);
+            }
+            if (currentPass.IsValid())
+                search(ast.GetPass(currentPass).functions, call.name.nameHash, UINT32_MAX);
+            if (currentPipeline.IsValid())
+                search(ast.GetPipeline(currentPipeline).functions, call.name.nameHash, UINT32_MAX);
+        }
+
+        return selected.function.IsValid() ? selected : generic;
     }
 
     inline void CurrentAliasOwner(const SymbolTableData* table, NamespaceKind* ownerKind,

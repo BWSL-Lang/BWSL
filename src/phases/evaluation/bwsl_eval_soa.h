@@ -16,6 +16,8 @@ enum class ComptimeLookup : u8 { Missing, Runtime, Value };
 // SoA-specific eval state
 struct EvalStateSoA {
     Parser* parser;
+    NodeRef pipeline;
+    NodeRef owner; // pass or module, if any
     AST* ast;
     static constexpr u32 MAX_DEPTH = 2048;
     u32 depth;

@@ -171,7 +171,11 @@ NodeRef Parser::ParsePostfix() {
                 const ArenaString& moduleName = ast->GetIdentifier(expr).name;
 
                 // Get the qualified member name
-                Consume(TokenType::IDENTIFIER, "Expected identifier after '::'");
+                // Module functions can use a type name, just like pipeline functions.
+                if (CheckMask(TokenMasks::CORE_TYPES) && stream->GetType(PeekNext()) == TokenType::LEFT_PAREN)
+                    Advance();
+                else
+                    Consume(TokenType::IDENTIFIER, "Expected identifier after '::'");
                 TokenRef memberToken = previous;
                 std::string memberName(stream->GetValue(previous));
                 ArenaString memberArena = ArenaString::MakeHashOnly(memberName);

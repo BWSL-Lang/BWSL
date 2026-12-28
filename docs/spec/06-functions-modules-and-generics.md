@@ -149,6 +149,11 @@ precedence. Otherwise the ordinary constructor rules apply. For example,
 `double :: (int x) -> int` can be called as `double(3)`. The reserved 64-bit
 type name `double` provides no fallback constructor for `double(3, 4)`.
 
+The same precedence applies to calls inside constant expressions and
+subscripts. For example, given `int :: (uint x) -> int { return 1; }`,
+`values[int(3u)]` selects element 1. A module can expose a type-named
+function through a qualified call such as `Casts::int(3u)`.
+
 ## Stage-Returning Functions
 
 The language currently allows helpers that return stage blocks:

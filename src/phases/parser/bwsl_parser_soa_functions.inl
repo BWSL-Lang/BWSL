@@ -903,6 +903,11 @@ NodeRef Parser::ParseFunction(bool isEval) {
         return NodeRef::Null();
     }
     std::string functionName(stream->GetValue(previous));
+    if (TokenMasks::matches(TokenMasks::CORE_TYPES, stream->GetType(previous))) {
+        const u32 name = Utils::HashStr(functionName.c_str());
+        // Imported module declarations may not be in the document scan.
+        if (!constructorDeclarations.Find(name)) constructorDeclarations.Set(arena, name, 1);
+    }
     if (StdLib::IntrinsicLookup::Find(Utils::HashStr(functionName.c_str()))) {
         ErrorAtPrevious("Function name '" + functionName +
                         "' is reserved for a built-in intrinsic; rename the function");

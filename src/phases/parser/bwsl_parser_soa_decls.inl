@@ -89,6 +89,7 @@ NodeRef Parser::ParseDocument() {
 }
 
 void Parser::SkipBracedDeclaration(bool keywordAlreadyConsumed) {
+    const bool pipeline = !keywordAlreadyConsumed && Check(TokenType::PIPELINE);
     if (!keywordAlreadyConsumed && !Check(TokenType::EOF_TOKEN)) {
         Advance();
     }
@@ -111,6 +112,12 @@ void Parser::SkipBracedDeclaration(bool keywordAlreadyConsumed) {
         } else if (Match(TokenType::RIGHT_BRACE)) {
             depth--;
         } else {
+            if (pipeline && Check(TokenType::DOUBLE_COLON) &&
+                TokenMasks::matches(TokenMasks::CORE_TYPES, stream->GetType(previous)) &&
+                stream->GetType(PeekNext()) == TokenType::LEFT_PAREN) {
+                const auto name = ArenaString::MakeHashOnly(std::string(stream->GetValue(previous)));
+                constructorDeclarations.Set(arena, name.nameHash, previous + 1);
+            }
             Advance();
         }
     }

@@ -1,0 +1,31 @@
+module Casts {
+    uint :: (int x) -> int { return x + 5; }
+    float2 :: (int x) -> int { return x + 6; }
+}
+
+pipeline ConstructorOverloadScope {
+    import Casts
+    using Casts
+    resources { output: buffer<int> }
+    constraint Number = int | uint;
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            const int a = int(7u);
+            const int b = uint(4);
+            const int c = float(3u);
+            const int d = int2(8u);
+            resources.output[0] = a;
+            resources.output[1] = b;
+            resources.output[2] = c;
+            resources.output[3] = d;
+            resources.output[4] = Casts::float2(7);
+            resources.output[5] = Casts::uint(8);
+        }
+        float :: (uint x) -> int { return 23; }
+    }
+
+    int :: (uint x) -> int { return 11; }
+    int2 :: (Number x) -> int { return 31; }
+}

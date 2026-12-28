@@ -192,6 +192,10 @@ static bool IsVectorConstructor(u32 nameHash, LiteralValue::Type* outType = null
 
 void CompileTimeEvaluatorSoA::Init(EvalStateSoA* state, Parser* parser, AST* ast) {
     state->parser = parser;
+    state->pipeline = parser ? parser->currentPipeline : NodeRef::Null();
+    state->owner = parser ? parser->currentPass : NodeRef::Null();
+    if (parser && parser->symbolTable.inModuleScope)
+        state->owner = NodeRef(ASTNodeType::MODULE, parser->symbolTable.currentModuleIndex);
     state->ast = ast;
     state->depth = 0;
     state->hasError = false;
@@ -394,8 +398,11 @@ bool CompileTimeEvaluatorSoA::CanEvaluateNode(EvalStateSoA* state, NodeRef node)
             // Only certain intrinsics can be evaluated at compile time
             const FunctionCallData& func = state->ast->GetFunctionCall(node);
 
-            if (IsScalarConstructor(func.name.nameHash)) {
-                if (func.arguments.count != 1) return false;
+            if (func.moduleObject.IsValid() || func.moduleQualifiedHash ||
+                (func.flags & (FunctionCallFlags::IS_METHOD_CALL | FunctionCallFlags::IS_MODULE_FUNCTION)))
+                return false;
+
+            if (IsScalarConstructor(func.name.nameHash) && func.arguments.count == 1) {
                 return CanEvaluateNode(state, func.arguments[0]);
             }
 
@@ -815,6 +822,38 @@ bool CompileTimeEvaluatorSoA::StoreLanes(LiteralValue* vector, const u8* indices
     return true;
 }
 
+// Type-named helpers can be visible through a using declaration, a pass,
+// or a pipeline. The parser's local symbol scopes have already ended when
+// the interpreter expands a stage. Consult the same declarations as lowering.
+static const FunctionDeclData* FindConstructorOverload(EvalStateSoA* state, const FunctionCallData& call,
+                                                       const LiteralValue* args, u32 count) {
+    AST& ast = *state->ast;
+    auto& symbols = state->parser->symbolTable;
+    OverloadTypeMask local[4];
+    std::vector<OverloadTypeMask> extra;
+    if (count > std::size(local)) extra.resize(count);
+    auto* masks = extra.empty() ? local : extra.data();
+    for (u32 i = 0; i < count; ++i)
+        masks[i] = MakeOverloadMask(MakeTypeInfoForConstant(args[i]));
+
+    auto matches = [&](const FunctionDeclData& fn, NodeRef) {
+        if (fn.parameters.count != count) return false;
+        for (u32 j = 0; j < count; ++j) {
+            const auto param = FunctionParameterMask(&ast, fn, j, masks, [&](u32 hash) {
+                return MakeOverloadMaskFromTypeHash(SymbolTable::ResolveTypeAliasHash(&symbols, hash));
+            });
+            if (!OverloadMaskMatches(param, masks[j])) return false;
+        }
+        return true;
+    };
+    const auto owner = state->owner;
+    const auto module = owner.Type() == ASTNodeType::MODULE ? owner.Index() : UINT32_MAX;
+    const auto pass = owner.Type() == ASTNodeType::PASS ? owner : NodeRef::Null();
+    const auto selected = SymbolTable::FindVisibleFunction(ast, &symbols, call, UINT32_MAX,
+                                                           module, state->pipeline, pass, matches);
+    return selected.function.IsValid() ? &ast.GetFunction(selected.function) : nullptr;
+}
+
 bool CompileTimeEvaluatorSoA::EvaluateFunctionCall(EvalStateSoA* state, NodeRef node, LiteralValue* outValue) {
     const FunctionCallData& func = state->ast->GetFunctionCall(node);
 
@@ -839,8 +878,22 @@ bool CompileTimeEvaluatorSoA::EvaluateFunctionCall(EvalStateSoA* state, NodeRef 
     // Handle common intrinsics
     u32 nameHash = func.name.nameHash;
 
-    LiteralValue::Type scalarType;
-    if (IsScalarConstructor(nameHash, &scalarType)) {
+    LiteralValue::Type scalarType, vecType;
+    const bool scalarCtor = IsScalarConstructor(nameHash, &scalarType);
+    const bool vectorCtor = IsVectorConstructor(nameHash, &vecType);
+    // As in IR lowering, an exact user overload wins over a constructor.
+    // The argument values give us the types even after parser scopes pop.
+    if ((scalarCtor || vectorCtor) && state->parser) {
+        const u32 last = state->parser->constructorDeclarations.Find(nameHash);
+        if (last) {
+            if (!state->comptimeUser && state->parser->current < last) return false;
+            if (const auto* selected = FindConstructorOverload(state, func, args, argCount))
+                return selected->isEval && state->evaluateComptimeFunction &&
+                       state->evaluateComptimeFunction(state->comptimeUser, node, args, argCount, outValue);
+        }
+    }
+
+    if (scalarCtor) {
         if (argCount != 1) {
             SetError(state, "Scalar constructor requires exactly one argument");
             return false;
@@ -882,8 +935,7 @@ bool CompileTimeEvaluatorSoA::EvaluateFunctionCall(EvalStateSoA* state, NodeRef 
     }
 
     // Materialize numeric vector constructors without losing unsigned lanes.
-    LiteralValue::Type vecType;
-    if (IsVectorConstructor(nameHash, &vecType)) {
+    if (vectorCtor) {
         outValue->type = vecType;
         u8 expectedComponents = 0;
         bool isFloat = (vecType == LiteralValue::FLOAT2 || vecType == LiteralValue::FLOAT3 || vecType == LiteralValue::FLOAT4);
