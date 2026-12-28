@@ -330,6 +330,7 @@ private:
     bool FieldShape(u32 structHash, u32 field, CoreType& type, u32& structType, u32& arrayLength);
     bool PrepareRegisters();
     bool PrepareMemoryInstruction(u32 instruction, bool& handled);
+    bool EnumFieldIndex(u16 opcode, u16 operand, u32& field);
     bool PrepareStructInstruction(u32 instruction, bool& handled);
     bool WriteFullType(TextWriter& writer, CoreType type, u32 structType, u32 arrayLength);
     bool WriteValueType(TextWriter& writer, u32 valueId);

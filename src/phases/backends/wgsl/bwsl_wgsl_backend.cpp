@@ -2230,7 +2230,8 @@ bool WGSLBuilder::WriteExpression(TextWriter& writer, u32 instruction, u32 value
     }
     if (uniforms.count != 0 && values.resourceIds[valueId] != InvalidId &&
         (opcode == IR::OP_LOAD_UNIFORM || opcode == IR::OP_STRUCT_EXTRACT ||
-         opcode == IR::OP_STRUCT_ARRAY_EXTRACT || opcode == IR::OP_STORAGE_LOAD || opcode == IR::OP_ARRAY_LOAD)) {
+         opcode == IR::OP_STRUCT_ARRAY_EXTRACT || opcode == IR::OP_STORAGE_LOAD || opcode == IR::OP_ARRAY_LOAD ||
+         opcode == IR::OP_ENUM_TAG || opcode == IR::OP_ENUM_FIELD)) {
         return WriteUniformLoad(writer, valueId);
     }
     {
