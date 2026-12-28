@@ -90,11 +90,13 @@ struct LocalPointerPlan {
             if (dest >= limit || base >= limit || !reachable(i)) continue;
             if (copy && !isPointer(base)) continue;
             if (op == OP_STORAGE_INDEX) {
-                const bool local = ir->registerStorageInfo
-                    ? (ir->registerStorageInfo[base] & IRProgram::STORAGE_IS_LOCAL_ARRAY) != 0
-                    : ir->localArrayCount && std::find(ir->localArrayRegisters,
-                          ir->localArrayRegisters + ir->localArrayCount, base) != ir->localArrayRegisters + ir->localArrayCount;
-                if (!local) continue;
+                if (ir->registerStorageInfo) {
+                    if (!(ir->registerStorageInfo[base] & IRProgram::STORAGE_IS_LOCAL_ARRAY)) continue;
+                } else {
+                    if (!ir->localArrayCount) continue;
+                    auto* end = ir->localArrayRegisters + ir->localArrayCount;
+                    if (std::find(ir->localArrayRegisters, end, base) == end) continue;
+                }
             }
             if (!targets) {
                 targets = static_cast<List<u32>*>(allocate(limit, sizeof(List<u32>)));
@@ -139,10 +141,6 @@ struct LocalPointerPlan {
             const Path& path = paths.data[i - 1];
             if (path.capture && path.parent != NoParent && paths.data[path.parent].indices)
                 paths.data[path.parent].capture = true;
-        }
-        for (u32 i = 0; i < paths.count; ++i) {
-            Path& path = paths.data[i];
-            if (path.parent != NoParent && paths.data[path.parent].capture) path.capture = true;
         }
         return true;
     }

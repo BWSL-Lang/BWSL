@@ -2974,10 +2974,12 @@ bool WGSLBuilder::WriteModule(TextWriter& writer) {
     for (u32 reg = 0; reg < pointerPlan.registers; ++reg) {
         if (!(registerFlags[reg] & RegisterTracked)) continue;
         const u32 tracked = registerToValue[reg];
-        writer.Indent();
-        writer.Text("var ");
-        WriteValueName(writer, tracked);
-        writer.Text(": u32;\n");
+        if (pointerPlan.Targets(reg).size() > 1) {
+            writer.Indent();
+            writer.Text("var ");
+            WriteValueName(writer, tracked);
+            writer.Text(": u32;\n");
+        }
         const u32 indices = pointerPlan.IndexCount(reg);
         for (u32 slot = 0; slot < indices; ++slot) {
             writer.Indent();

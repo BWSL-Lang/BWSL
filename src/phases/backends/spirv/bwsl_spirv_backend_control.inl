@@ -9,19 +9,21 @@ void SPIRVBuilder::PlanLocalPointers() {
   localPointerTagVars.assign(idCapacity, 0);
   localPointerIndexOffsets.assign(idCapacity + 1, 0);
   localPointerIndexVars.clear();
+  size_t requested = 0;
   const auto allocate = [&](size_t count, size_t size) {
-    return arena->Allocate(count * size, alignof(u64));
+    requested = count * size;
+    return arena->Allocate(requested, alignof(u64));
   };
   const auto isPointer = [&](u16 reg) {
     const u32 storage = ir->registerStorageInfo ? ir->registerStorageInfo[reg] : 0;
     return (storage & IR::IRProgram::STORAGE_IS_PTR) && !(storage & IR::IRProgram::STORAGE_IS_LOCAL_ARRAY);
   };
   if (!pointerPlan.Build(ir, allocate, [](u32) { return true; }, isPointer))
-    throw Memory::ArenaExhausted(arena->capacity, 0, false);
+    throw Memory::ArenaExhausted(arena->capacity, requested, false);
   if (!pointerPlan.registers) return;
   for (u32 r = 0; r < idCapacity; ++r) {
     const u32 count = pointerPlan.IndexCount(r);
-    if (pointerPlan.Targets(r).size() > 1 || count) localPointerTagVars[r] = AllocateId();
+    if (pointerPlan.Targets(r).size() > 1) localPointerTagVars[r] = AllocateId();
     for (u32 j = 0; j < count; ++j) localPointerIndexVars.push_back(AllocateId());
     localPointerIndexOffsets[r + 1] = static_cast<u32>(localPointerIndexVars.size());
   }

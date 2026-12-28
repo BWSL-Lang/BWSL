@@ -12,6 +12,13 @@ u32 SPIRVBuilder::LocalPointerValueType(u16 reg) {
   return GetTypeId(type);
 }
 
+// Single-target pointers need only their indices. Materialize the address
+// where it is used, without a runtime tag or read/modify/write selection.
+u32 SPIRVBuilder::LocalPointerAddress(u16 reg) {
+  if (HasPointerState(reg)) return LocalPointerTarget(pointerPlan.Targets(reg).front(), reg, 0);
+  return GetSpirvId(reg);
+}
+
 u32 SPIRVBuilder::LocalPointerTag(u16 reg) {
   if (localPointerTagVars[reg]) {
     u32 value = AllocateId();
@@ -29,13 +36,13 @@ void SPIRVBuilder::CaptureLocalPointer(u32 instruction) {
   const u16 op = ir->opcodes[instruction];
   const bool copy = op == IR::OP_STORE_REG || op == IR::OP_LOAD_REG;
   const bool indexed = IR::LocalPointerPlan::IsIndex(op);
-  const auto &targets = pointerPlan.Targets(dest);
-  u32 tag;
-  if (copy) {
-    tag = LocalPointerTag(base);
-  } else {
-    tag = GetIntConstantId(targets.front() + 1, true);
-    if (targets.size() > 1) {
+  if (localPointerTagVars[dest]) {
+    u32 tag;
+    if (copy) {
+      tag = LocalPointerTag(base);
+    } else {
+      const auto targets = pointerPlan.Targets(dest);
+      tag = GetIntConstantId(targets.front() + 1, true);
       const u32 parentTag = LocalPointerTag(base);
       for (size_t j = 1; j < targets.size(); ++j) {
         const u32 id = targets[j], match = AllocateId(), result = AllocateId();
@@ -45,8 +52,8 @@ void SPIRVBuilder::CaptureLocalPointer(u32 instruction) {
         tag = result;
       }
     }
+    Emit(spv::OpStore, localPointerTagVars[dest], tag);
   }
-  Emit(spv::OpStore, localPointerTagVars[dest], tag);
   u32 out = localPointerIndexOffsets[dest];
   if (indexed) {
     const u16 index = ir->GetOperand(instruction, 1);
@@ -59,11 +66,9 @@ void SPIRVBuilder::CaptureLocalPointer(u32 instruction) {
     Emit(spv::OpStore, localPointerIndexVars[out++], value);
   }
   for (u32 slot = localPointerIndexOffsets[base]; out < localPointerIndexOffsets[dest + 1]; ++slot) {
-    u32 value = GetIntConstantId(0, true);
-    if (slot < localPointerIndexOffsets[base + 1]) {
-      value = AllocateId();
-      Emit(spv::OpLoad, GetTypeId(CoreType::UINT), value, localPointerIndexVars[slot]);
-    }
+    if (slot >= localPointerIndexOffsets[base + 1]) break;
+    const u32 value = AllocateId();
+    Emit(spv::OpLoad, GetTypeId(CoreType::UINT), value, localPointerIndexVars[slot]);
     Emit(spv::OpStore, localPointerIndexVars[out++], value);
   }
 }
@@ -83,7 +88,13 @@ u32 SPIRVBuilder::LocalPointerTarget(u32 path, u16 pointer, u32 selected) {
       // in range. Other arrays may be shorter, including at inner levels.
       const u32 index = AllocateId();
       Emit(spv::OpLoad, GetTypeId(CoreType::UINT), index, localPointerIndexVars[slot++]);
-      indices.push_back(SelectLocalValue(GetTypeId(CoreType::UINT), selected, index, GetIntConstantId(0, true)));
+      if (selected) {
+        const u32 safe = AllocateId();
+        Emit(spv::OpSelect, GetTypeId(CoreType::UINT), safe, selected, index, GetIntConstantId(0, true));
+        indices.push_back(safe);
+      } else {
+        indices.push_back(index);
+      }
     }
     path = step.parent;
     if (path == INVALID_INDEX) {
@@ -236,6 +247,10 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
   }
 
   case IR::OP_LOAD_REG: {
+    if (HasPointerState(ir->destinations[ir_idx])) {
+      CaptureLocalPointer(ir_idx);
+      break;
+    }
     // Copy register to register
     u16 src_reg = ir->GetOperand(ir_idx, 0);
     u32 src_id = GetSpirvId(src_reg);
@@ -360,7 +375,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     // just aliases without emitting another definition.
     u16 dest_reg = ir->destinations[ir_idx];
     u16 src_reg = ir->GetOperand(ir_idx, 0);
-    if (dest_reg < localPointerTagVars.size() && localPointerTagVars[dest_reg]) {
+    if (HasPointerState(dest_reg)) {
       CaptureLocalPointer(ir_idx);
       break;
     }
@@ -4377,7 +4392,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
 
     if (ir->registerStorageInfo && base_reg < ir->registerCount &&
         (ir->registerStorageInfo[base_reg] & IR::IRProgram::STORAGE_IS_LOCAL_ARRAY)) {
-      if (localPointerTagVars[dest_reg]) {
+      if (HasPointerState(dest_reg)) {
         CaptureLocalPointer(ir_idx);
         break;
       }
@@ -4745,29 +4760,8 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
   }
 
   case IR::OP_LOCAL_LOAD: {
-    // Load from local pointer - OpLoad
-    // Storage metadata supplies the pointee type, not the selected address.
-    u16 ptr_reg = ir->GetOperand(ir_idx, 0);
-    u32 storageInfo = 0;
-    if (ir->registerStorageInfo && ptr_reg < ir->registerCount) {
-      storageInfo = ir->registerStorageInfo[ptr_reg];
-    }
-    CoreType pointeeType = static_cast<CoreType>((storageInfo >> 8) & 0xFF);
-    if (pointeeType == CoreType::INVALID || pointeeType == CoreType::VOID) {
-      pointeeType = CoreType::FLOAT; // Fallback
-    }
-    u32 var_id = GetSpirvId(ptr_reg);
-    u32 result_type_id = GetTypeId(pointeeType);
-    // For struct pointees, resolve the struct type id from the hash stored on
-    // the pointer register. Without this, loading from a struct pointer emits
-    // OpLoad with result type 0 and fails SPIR-V validation.
-    if (pointeeType == CoreType::CUSTOM && ir->registerStructTypes &&
-        ptr_reg < ir->registerCount) {
-      u32 structHash = ir->registerStructTypes[ptr_reg];
-      if (structHash != 0) {
-        result_type_id = GetStructTypeId(structHash);
-      }
-    }
+    const u16 ptr_reg = ir->GetOperand(ir_idx, 0);
+    const u32 result_type_id = LocalPointerValueType(ptr_reg);
     if (localPointerTagVars[ptr_reg]) {
       u32 tag = LocalPointerTag(ptr_reg), value = 0;
       for (u32 path : pointerPlan.Targets(ptr_reg)) {
@@ -4780,17 +4774,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       Emit(spv::OpCopyObject, result_type_id, dest, value);
       break;
     }
-    Emit(spv::OpLoad, result_type_id, dest, var_id);
-    // Track the loaded register's struct type so subsequent OpCompositeExtract
-    // on it emits with the correct member type.
-    if (pointeeType == CoreType::CUSTOM && ir->registerStructTypes &&
-        ptr_reg < ir->registerCount && dest < idCapacity) {
-      u32 structHash = ir->registerStructTypes[ptr_reg];
-      if (structHash != 0) {
-        // Propagation happens at IR level already, but make sure the loaded
-        // register's type is propagated for backends that rely on it.
-      }
-    }
+    Emit(spv::OpLoad, result_type_id, dest, LocalPointerAddress(ptr_reg));
     break;
   }
 
@@ -4801,7 +4785,6 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u16 ptr_reg = ir->GetOperand(ir_idx, 0);
     u16 val_reg = ir->GetOperand(ir_idx, 1);
 
-    u32 var_id = GetSpirvId(ptr_reg);
     u32 val_id = GetSpirvId(val_reg);
     if (localPointerTagVars[ptr_reg]) {
       u32 tag = LocalPointerTag(ptr_reg), type = LocalPointerValueType(ptr_reg);
@@ -4814,7 +4797,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       }
       break;
     }
-    Emit(spv::OpStore, var_id, val_id);
+    Emit(spv::OpStore, LocalPointerAddress(ptr_reg), val_id);
     break;
   }
 
@@ -4831,12 +4814,12 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     // The base register is address-taken, so every write to it is already
     // stored into its OpVariable (see writesAddressTaken): the access chain
     // works on the variable in place, without a snapshot copy.
-    if (localPointerTagVars[dest_reg]) {
+    if (HasPointerState(dest_reg)) {
       CaptureLocalPointer(ir_idx);
       break;
     }
     bool nestedPointer = base_reg < idCapacity && !pointerPlan.Targets(base_reg).empty();
-    u32 var_id = nestedPointer ? GetSpirvId(base_reg)
+    u32 var_id = nestedPointer ? LocalPointerAddress(base_reg)
                               : (base_reg < idCapacity ? localVarIds[base_reg] : 0);
     if (var_id == 0) {
       fprintf(stderr,
@@ -4892,7 +4875,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
 
   case IR::OP_LOCAL_INDEX_PTR: {
     // dest = &base[index], for a local array or an array field.
-    if (localPointerTagVars[resultReg]) {
+    if (HasPointerState(resultReg)) {
       CaptureLocalPointer(ir_idx);
       break;
     }
@@ -4901,7 +4884,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u32 element_type_id = LocalPointerValueType(resultReg);
     Emit(spv::OpAccessChain,
          GetPointerTypeId(element_type_id, spv::StorageClassFunction), dest,
-         GetSpirvId(base_reg), GetSpirvId(index_reg));
+         LocalPointerAddress(base_reg), GetSpirvId(index_reg));
     break;
   }
 

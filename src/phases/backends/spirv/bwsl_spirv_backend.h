@@ -441,6 +441,11 @@ struct SPIRVBuilder {
     }
     u32 TranslateArrayStoreSequence(u32 first, u32 end);
     u32 LocalPointerValueType(u16 reg);
+    bool HasPointerState(u16 reg) const {
+        return reg < localPointerTagVars.size() &&
+               (localPointerTagVars[reg] || localPointerIndexOffsets[reg] != localPointerIndexOffsets[reg + 1]);
+    }
+    u32 LocalPointerAddress(u16 reg);
     u32 LocalPointerTag(u16 reg);
     void PlanLocalPointers();
     void CaptureLocalPointer(u32 instruction);

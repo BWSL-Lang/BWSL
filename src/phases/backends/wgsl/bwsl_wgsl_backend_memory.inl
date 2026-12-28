@@ -577,8 +577,9 @@ bool WGSLBuilder::WriteReference(TextWriter& writer, u32 valueId) {
     }
     const Accessor accessor = static_cast<Accessor>(values.accessors[valueId]);
     if (kind == ValueKind::Reference && accessor == Accessor::Tracked) {
-        // Inside a switch on the tag: the case's target, with the index
-        // the pointer kept when it was assigned.
+        // A single target needs only its captured indices, without dispatch.
+        const auto targets = pointerPlan.Targets(valueOrigins.registers[valueId]);
+        if (targets.size() == 1) return WritePointerPath(writer, valueId, targets.front(), 0);
         const u32 target = dispatchTarget;
         if (valueId != dispatchNode || target == InvalidId) {
             return Fail("WGSL tracked pointer is used outside its target dispatch");
@@ -909,9 +910,9 @@ bool WGSLBuilder::WriteMemoryInstruction(TextWriter& writer, u32 instruction, bo
                             opcode == IR::OP_STORAGE_LOAD || opcode == IR::OP_ARRAY_LOAD ? first :
                             opcode == IR::OP_ARRAY_STORE ? destination : 0xFFFF;
         const u32 reference = pointer != 0xFFFF ? valueOf(pointer) : InvalidId;
-        if (reference != InvalidId && TrackedNode(reference) != InvalidId) {
+        const u32 tracked = TrackedNode(reference);
+        if (tracked != InvalidId && pointerPlan.Targets(valueOrigins.registers[tracked]).size() > 1)
             return WriteTrackedAccess(writer, instruction, reference);
-        }
     }
     if (opcode >= IR::OP_ATOMIC_ADD && opcode <= IR::OP_ATOMIC_CMP_XCHG) {
         return WriteAtomicInstruction(writer, instruction);
@@ -1075,8 +1076,8 @@ bool WGSLBuilder::WritePointerAssignment(TextWriter& writer, u32 instruction) {
     const bool copy = IsCopy(op);
     const auto targets = pointerPlan.Targets(copy ? base : dest);
     if (targets.empty()) return Fail("WGSL tracked pointer has no targets");
-    writer.Indent();
     if (!copy && targets.size() > 1) {
+        writer.Indent();
         // Project the parent's current choice to the corresponding child.
         // A later reassignment of the parent cannot change this address.
         writer.Text("switch (");
@@ -1101,10 +1102,11 @@ bool WGSLBuilder::WritePointerAssignment(TextWriter& writer, u32 instruction) {
         --writer.indentation;
         writer.Indent();
         writer.Text("}\n");
-    } else {
+    } else if (pointerPlan.Targets(dest).size() > 1) {
+        writer.Indent();
         WriteValueName(writer, tracked);
         writer.Text(" = ");
-        if (copy && (registerFlags[base] & RegisterTracked)) {
+        if (targets.size() > 1) {
             WriteValueName(writer, parent);
         } else {
             writer.Number(targets.front());

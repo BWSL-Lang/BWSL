@@ -454,7 +454,7 @@ void SPIRVBuilder::EmitDebugValue(u16 reg, u32 irIdx) {
   // A pointer is a tag in its own variable, not a value; and a value whose
   // id a later instruction defines (a phi's operand) isn't one yet.
   if (ir->registerStorageInfo && (ir->registerStorageInfo[reg] & IR::IRProgram::STORAGE_IS_PTR)) return;
-  if (reg < localPointerTagVars.size() && localPointerTagVars[reg] != 0) return;
+  if (HasPointerState(reg)) return;
   if (hasPreAllocatedId && hasPreAllocatedId[reg]) return;
   u32 value = spirvIds[reg];
   if (value == 0 || IsUndefRegister(reg)) return;

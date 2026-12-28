@@ -1,0 +1,33 @@
+pipeline ReceiverFieldAlias {
+    struct Cell { int value; }
+    resources { output: buffer<int> }
+
+    increment :: (int^ field) -> void { field^ += 1; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            Cell[2] cells = {Cell(2), Cell(7)};
+            Cell local = Cell(3);
+            Cell^ p = ^local;
+            if (i == 1u) { p = ^cells[i]; }
+            int^ q = ^cells[0].value;
+            if (i == 1u) { q = ^p^.value; }
+            increment(^p^.value);
+
+            int^ saved = q;
+            p = ^cells[0];
+            q = ^local.value;
+            saved^ += 5;
+            p^.value += 10;
+            q^ += 20;
+
+            uint base = i * 4u;
+            resources.output[base] = cells[0].value;
+            resources.output[base + 1u] = cells[1].value;
+            resources.output[base + 2u] = local.value;
+            resources.output[base + 3u] = saved^;
+        }
+    }
+}
