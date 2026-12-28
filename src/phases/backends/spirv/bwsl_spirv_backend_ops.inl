@@ -4537,15 +4537,15 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       }
     }
 
-    u32 true_label = GetOrCreateBlockLabel(true_target);
-    u32 false_label = GetOrCreateBlockLabel(false_target);
+    u32 true_label = TargetLabel(true_target);
+    u32 false_label = TargetLabel(false_target);
     Emit(spv::OpBranchConditional, condition, true_label, false_label);
     break;
   }
 
   case IR::OP_JUMP: {
     u32 target = ir->metadata[ir_idx]; // Target instruction index in metadata
-    u32 label = GetOrCreateBlockLabel(target);
+    u32 label = TargetLabel(target);
     Emit(spv::OpBranch, label);
     break;
   }
@@ -4555,7 +4555,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u32 switchId = ir->metadata[ir_idx];
     u32 selector = GetSpirvId(ir->GetOperand(ir_idx, 0));
     u32 default_target = ir->GetSwitchDefaultTarget(switchId);
-    u32 default_label = GetOrCreateBlockLabel(default_target);
+    u32 default_label = TargetLabel(default_target);
 
     // Get case count
     u32 caseCount = ir->GetSwitchCaseCount(switchId);
@@ -4574,7 +4574,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     for (u32 i = 0; i < caseCount; i++) {
       u32 caseValue = ir->GetSwitchCaseValue(switchId, i);
       u32 caseTarget = ir->GetSwitchCaseTarget(switchId, i);
-      u32 caseLabel = GetOrCreateBlockLabel(caseTarget);
+      u32 caseLabel = TargetLabel(caseTarget);
 
       currentFunction[currentFunctionSize++] = caseValue;
       currentFunction[currentFunctionSize++] = caseLabel;

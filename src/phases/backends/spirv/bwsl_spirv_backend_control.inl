@@ -67,35 +67,26 @@ u32 SPIRVBuilder::TranslateArrayStoreSequence(u32 first, u32 end) {
   return count;
 }
 
-u32 SPIRVBuilder::GetOrCreateBlockLabel(u32 ir_idx) {
-  // Check if we already have a label for this IR index
-  for (u32 i = 0; i < blockCount; i++) {
-    if (blockIRIndices[i] == ir_idx) {
-      return blockLabels[i];
-    }
+u32 SPIRVBuilder::BlockLabel(u32 block) {
+  // Allocate on first reference so forward branches and phi operands
+  // keep exactly the same ID order as the instruction-based lookup.
+  u32 &label = blockLabels[block];
+  if (!label) label = AllocateId();
+  return label;
+}
+
+u32 SPIRVBuilder::TargetLabel(u32 instruction) {
+  if (blockLabels && instruction < ir->instructionCount) {
+    u32 block = cfg->instToBlock[instruction];
+    if (block < cfg->blockCount && cfg->firstInst[block] == instruction)
+      return BlockLabel(block);
   }
-
-  if (blockCount == blockCapacity) {
-    u32 newCapacity = blockCapacity * 2;
-    auto grow = [&](u32*& values) {
-      u32* replacement = (u32*)arena->Allocate(newCapacity * sizeof(u32), 64);
-      memcpy(replacement, values, blockCount * sizeof(u32));
-      memset(replacement + blockCount, 0, (newCapacity - blockCount) * sizeof(u32));
-      values = replacement;
-    };
-    grow(blockLabels);
-    grow(blockIRIndices);
-    grow(blockMergePoints);
-    blockCapacity = newCapacity;
-  }
-
-  // Create new label
-  u32 label_id = AllocateId();
-  blockLabels[blockCount] = label_id;
-  blockIRIndices[blockCount] = ir_idx;
-  blockCount++;
-
-  return label_id;
+  // With no CFG, or a target outside the set of block starts, preserve
+  // instruction identity instead of aliasing the enclosing block.
+  if (u32 label = otherLabels.Find(instruction)) return label;
+  u32 label = AllocateId();
+  otherLabels.Set(arena, instruction, label);
+  return label;
 }
 
 // True when jumping straight to `targetInst` would drop an edge a phi reads:
@@ -244,7 +235,7 @@ void SPIRVBuilder::EmitBranch(u32 ir_idx) {
 
   u32 constantTarget;
   if (TakesConstantEdge(ir_idx, &constantTarget)) {
-    Emit(spv::OpBranch, GetOrCreateBlockLabel(constantTarget));
+    Emit(spv::OpBranch, TargetLabel(constantTarget));
     return;
   }
 
@@ -257,7 +248,7 @@ void SPIRVBuilder::EmitBranch(u32 ir_idx) {
 
     if (true_target == false_target) {
       // Empty if-block: just emit unconditional branch, skip merge
-      u32 label = GetOrCreateBlockLabel(true_target);
+      u32 label = TargetLabel(true_target);
       Emit(spv::OpBranch, label);
       return;
     }
@@ -336,7 +327,7 @@ void SPIRVBuilder::EmitStructuredControlFlow(u32 ir_idx) {
   u32 mergeInst = structInfo & IR::IRProgram::STRUCT_TARGET_MASK;
 
   // Get the merge block label
-  u32 mergeLabel = GetOrCreateBlockLabel(mergeInst);
+  u32 mergeLabel = TargetLabel(mergeInst);
 
   switch (structType) {
   case IR::IRProgram::STRUCT_IF_HEADER: {
@@ -356,7 +347,7 @@ void SPIRVBuilder::EmitStructuredControlFlow(u32 ir_idx) {
     // Get continue target from IR
     u32 continueInst = ir->continueInfo[ir_idx];
     u32 continueLabel = (continueInst != 0xFFFFFFFF)
-                            ? GetOrCreateBlockLabel(continueInst)
+                            ? TargetLabel(continueInst)
                             : mergeLabel;
 
     Emit(spv::OpLoopMerge, mergeLabel, continueLabel,
@@ -555,13 +546,8 @@ void SPIRVBuilder::EmitPhiNodes(u32 blockIndex) {
       if (!isLive(op) && !isBackEdgeOnly(op)) continue;
       u32 sourceBlockIdx = ir->GetPhiOperandBlock(phi_idx, op);
 
-      // Get the block label - the source block's first instruction determines
-      // its label
-      u32 sourceBlockFirstInst = cfg->firstInst[sourceBlockIdx];
-      u32 block_label = GetOrCreateBlockLabel(sourceBlockFirstInst);
-
       currentFunction[currentFunctionSize++] = values[op];
-      currentFunction[currentFunctionSize++] = block_label;
+      currentFunction[currentFunctionSize++] = BlockLabel(sourceBlockIdx);
     }
   }
 }
@@ -1266,7 +1252,7 @@ void SPIRVBuilder::EmitFunctionBody() {
 
   if (!cfg || cfg->blockCount == 0) {
     // Fallback for trivial shaders without CFG
-    u32 entry_label = GetOrCreateBlockLabel(0);
+    u32 entry_label = TargetLabel(0);
     Emit(spv::OpLabel, entry_label);
 
     // Emit all local pointer OpVariables at the start of the function
@@ -1299,7 +1285,7 @@ void SPIRVBuilder::EmitFunctionBody() {
     u32 lastInst = cfg->lastInst[blockIdx];
 
     // Emit block label
-    u32 labelId = GetOrCreateBlockLabel(firstInst);
+    u32 labelId = BlockLabel(blockIdx);
     Emit(spv::OpLabel, labelId);
     ResetDebugLocation();  // Line information ends with each block
 
@@ -1312,7 +1298,7 @@ void SPIRVBuilder::EmitFunctionBody() {
         DropBlockBody(firstInst, lastInst);
         if (blockEmission[blockIdx] == BlockEmission::BACK_EDGE) {
             u32 header = backEdgeTargets[blockIdx];
-            Emit(spv::OpBranch, GetOrCreateBlockLabel(cfg->firstInst[header]));
+            Emit(spv::OpBranch, BlockLabel(header));
         } else {
             Emit(spv::OpUnreachable);
         }
@@ -1365,17 +1351,13 @@ void SPIRVBuilder::EmitFunctionBody() {
       if (succCount > 0) {
         u32 succBlockIdx = cfg->GetAnySuccessor(blockIdx, 0);
         if (succBlockIdx != NO_BLOCK && succBlockIdx < cfg->blockCount) {
-          u32 succFirstInst = cfg->firstInst[succBlockIdx];
-          u32 succLabel = GetOrCreateBlockLabel(succFirstInst);
-          Emit(spv::OpBranch, succLabel);
+          Emit(spv::OpBranch, BlockLabel(succBlockIdx));
         } else {
           Emit(spv::OpReturn);
         }
       } else if (blockIdx + 1 < cfg->blockCount) {
         // Fallback: branch to next block in order
-        u32 nextBlockFirstInst = cfg->firstInst[blockIdx + 1];
-        u32 nextLabel = GetOrCreateBlockLabel(nextBlockFirstInst);
-        Emit(spv::OpBranch, nextLabel);
+        Emit(spv::OpBranch, BlockLabel(blockIdx + 1));
       } else {
         // Last block with no terminator - emit return
         Emit(spv::OpReturn);
