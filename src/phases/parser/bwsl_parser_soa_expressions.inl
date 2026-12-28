@@ -769,7 +769,7 @@ NodeRef Parser::ParseMemberAccess(NodeRef object) {
             case SpecialIdentifier::RESOURCES:
                 if (inShaderStage) {
                     bool parsingModuleTemplate = currentPipeline.IsNull() && currentModule.IsValid();
-                    if (PipelineDeclaresResources() && !LookupPipelineResourceDecl(memberName)) {
+                    if (PipelineDeclaresResources() && !ast->FindResourceDecl(currentPipeline, memberName.nameHash)) {
                         ErrorAtPrevious("Resource not declared in pipeline resources block");
                         break;
                     }

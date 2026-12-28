@@ -551,10 +551,8 @@ private:
     bool MatchMask(TokenMask mask);
     bool CheckMask(TokenMask mask);
     bool PipelineDeclaresResources() const;
-    const ResourceDeclData* LookupPipelineResourceDecl(const ArenaString& resourceName) const;
     const AttributeDeclData* LookupPipelineAttributeDecl(const ArenaString& attrName) const;
     const AttributeDeclData* LookupModuleAttributeDecl(NodeRef module, const ArenaString& attrName) const;
-    const ResourceDeclData* LookupModuleResourceDecl(NodeRef module, const ArenaString& resourceName) const;
     bool ValidateAssignmentTarget(NodeRef target);
 
     //----------------- Shader stage expression resolution ------------------------//

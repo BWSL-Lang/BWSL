@@ -724,9 +724,7 @@ NodeRef Parser::ExpandPassBlockInstance(NodeRef passRef, NodeRef pipeline) {
     const ArenaArray<NodeRef>& sourceAttributes = sourceModuleData
         ? sourceModuleData->attributes
         : pipelineData.attributes;
-    const ArenaArray<NodeRef>& sourceResources = sourceModuleData
-        ? sourceModuleData->resources
-        : pipelineData.resources;
+    const NodeRef resourceOwner = sourceModuleData ? sourceModule : pipeline;
     const ArenaArray<PipelineVariantDeclData>& sourceVariants = sourceModuleData
         ? sourceModuleData->variantDecls
         : pipelineData.variantDecls;
@@ -736,15 +734,6 @@ NodeRef Parser::ExpandPassBlockInstance(NodeRef passRef, NodeRef pipeline) {
         for (u32 i = 0; i < attrs.count; i++) {
             const AttributeDeclData& attr = ast->GetAttributeDecl(attrs[i]);
             if (attr.name.nameHash == name.nameHash) return &attr;
-        }
-        return nullptr;
-    };
-
-    auto findResource = [&](const ArenaArray<NodeRef>& resources,
-                            const ArenaString& name) -> const ResourceDeclData* {
-        for (u32 i = 0; i < resources.count; i++) {
-            const ResourceDeclData& resource = ast->GetResourceDecl(resources[i]);
-            if (resource.name.nameHash == name.nameHash) return &resource;
         }
         return nullptr;
     };
@@ -922,8 +911,8 @@ NodeRef Parser::ExpandPassBlockInstance(NodeRef passRef, NodeRef pipeline) {
 
     for (u32 i = 0; i < instancePass.resourceBindings.count; i++) {
         const PassBlockBindingData& binding = instancePass.resourceBindings[i];
-        const ResourceDeclData* local = findResource(sourceResources, binding.localName);
-        const ResourceDeclData* target = findResource(pipelineData.resources, binding.targetName);
+        const ResourceDeclData* local = ast->FindResourceDecl(resourceOwner, binding.localName.nameHash);
+        const ResourceDeclData* target = ast->FindResourceDecl(pipeline, binding.targetName.nameHash);
         if (!local) {
             Error("Unknown pass_block resource mapping source");
             mappingsOk = false;
@@ -957,7 +946,7 @@ NodeRef Parser::ExpandPassBlockInstance(NodeRef passRef, NodeRef pipeline) {
             mappingsOk = false;
             continue;
         }
-        const ResourceDeclData* resource = findResource(sourceResources, localName);
+        const ResourceDeclData* resource = ast->FindResourceDecl(resourceOwner, localName.nameHash);
         if (!resource) {
             Error("Unknown pass_block resource");
             mappingsOk = false;
@@ -1217,6 +1206,8 @@ NodeRef Parser::SpecializePipelineForVariants(NodeRef pipeline,
     for (u32 i = 0; i < srcPipeline.attributes.count; i++) {
         dstPipeline.attributes.Push(arena, srcPipeline.attributes[i]);
     }
+    // Specializations share immutable resource declaration nodes.
+    dstPipeline.resourceDeclsByName = srcPipeline.resourceDeclsByName;
     for (u32 i = 0; i < srcPipeline.resources.count; i++) {
         dstPipeline.resources.Push(arena, srcPipeline.resources[i]);
     }
