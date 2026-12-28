@@ -858,17 +858,18 @@ void Parser::ValidateEnumPattern(NodeRef body, const EnumData& patternEnum) {
 }
 
 void Parser::ValidateFunctionReturns(NodeRef function) {
-    const FunctionDeclData& parsedFunction = ast->GetFunction(function);
-    if (parsedFunction.body.Type() == ASTNodeType::BLOCK &&
-        parsedFunction.returnType == CoreType::VOID &&
-        (AnalyzeFunctionExits(ast, parsedFunction.body) & FunctionReturnsValue)) {
-        Error("Void function cannot return a value");
-    }
-    if (parsedFunction.body.Type() == ASTNodeType::BLOCK &&
-        parsedFunction.returnType != CoreType::VOID && parsedFunction.returnType != CoreType::INVALID &&
-        (AnalyzeFunctionExits(ast, parsedFunction.body) &
-         (FunctionFallsThrough | FunctionReturnsWithoutValue))) {
-        Error("Non-void function must return a value on every reachable path");
+    const auto& decl = ast->GetFunction(function);
+    ValidateReturnBlock(decl.returnType, decl.body, previous);
+}
+
+void Parser::ValidateReturnBlock(CoreType returnType, NodeRef body, TokenRef diagnosticToken) {
+    if (body.Type() != ASTNodeType::BLOCK || returnType == CoreType::INVALID) return;
+    const u32 exits = AnalyzeFunctionExits(ast, body);
+    if (returnType == CoreType::VOID) {
+        if (exits & FunctionReturnsValue)
+            ErrorAt(diagnosticToken, "Void function cannot return a value");
+    } else if (exits & (FunctionFallsThrough | FunctionReturnsWithoutValue)) {
+        ErrorAt(diagnosticToken, "Non-void function must return a value on every reachable path");
     }
 }
 
@@ -1139,7 +1140,7 @@ NodeRef Parser::ParseFunction(bool isEval) {
             ValidateEnumPattern(body, *patternEnum);
             if (body.IsValid() && ast->GetEndLine(body) != 0) MarkNodeEndAtPreviousToken(function);
         } else if (isTypePatternBody) {
-            NodeRef body = ParseTypePatternMatch();
+            NodeRef body = ParseTypePatternMatch(function);
             ast->GetFunction(function).body = body;
             if (Consume(TokenType::RIGHT_BRACE, "Expected '}' after type pattern match")) {
                 MarkNodeEndAtPreviousToken(body);

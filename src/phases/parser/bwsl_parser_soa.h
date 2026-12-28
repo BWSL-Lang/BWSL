@@ -465,6 +465,7 @@ private:
     void RegisterBuiltinStructTypes();
     NodeRef ParseStructMethodSignature(u32 ownerStructTypeHash, bool isCompileTime);
     void ValidateFunctionReturns(NodeRef function);
+    void ValidateReturnBlock(CoreType returnType, NodeRef body, TokenRef diagnosticToken);
     void ValidateEnumPattern(NodeRef body, const EnumData& patternEnum);
     NodeRef ParseModule();
     NodeRef ParseEvalStatement();
@@ -483,7 +484,7 @@ private:
     bool StartsEnumPattern();
     NodeRef ParseEnumMethod();
     NodeRef ParsePatternMatch(NodeRef scrutinee);
-    NodeRef ParseTypePatternMatch();
+    NodeRef ParseTypePatternMatch(NodeRef function);
     NodeRef ParseSubmodule();
     void ParseModuleBody(NodeRef module, const ArenaString& moduleNameArena,
                          const std::string& moduleName);

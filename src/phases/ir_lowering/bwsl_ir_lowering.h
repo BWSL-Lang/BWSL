@@ -1068,7 +1068,7 @@ struct IRLowering {
 
   OverloadTypeMask ParameterMask(const FunctionDeclData &fn, u32 index,
                                  const OverloadTypeMask *arguments);
-  NodeRef SpecializeFunction(NodeRef function, const OverloadTypeMask *arguments);
+  NodeRef SpecializeFunction(NodeRef function, const OverloadTypeMask *arguments, NodeRef call);
 
   bool CheckTextureArguments(NodeRef ref, const FunctionCallData &call, u16 *args,
                              const StdLib::IntrinsicData &data, bool &explicitSampler);

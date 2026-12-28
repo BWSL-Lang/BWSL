@@ -115,6 +115,35 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             check(name, result.returncode != 0 and len(errors) == 1 and
                   errors[0].get("line") == body_line and expected in errors[0]["message"], result.stdout)
 
+        pattern = """pipeline Pattern {
+    constraint V = float2 | float3;
+    pick :: (V v) -> float {
+        BODY
+    }
+    pass "P" { compute "C" [1,1,1] {
+        float result = pick(float3(1.0));
+    } }
+}"""
+        for name, arm, message in (
+            ("duplicate", "float2: 1.0 float2: 2.0", "Duplicate type pattern arm"),
+            ("defaults", "default: 1.0 default: 2.0", "Duplicate default arm"),
+            ("impossible", "int: 1.0", "cannot match any parameter constraint"),
+            ("empty", "float2: {} float3: 1.0", "return a value on every reachable path"),
+            ("bare", "default: { return; }", "return a value on every reachable path"),
+            ("partial", "float3: { if (v.x > 0.0) { return 1.0; } }",
+             "return a value on every reachable path"),
+        ):
+            check_lowering_error(f"type_pattern_{name}", pattern, arm, message)
+        invocation = "float result = pick(float3(1.0));"
+        check_lowering_error("type_pattern_missing",
+                             pattern.replace("BODY", "float2: 2.0").replace(invocation, "BODY"),
+                             invocation, "no matching type pattern in 'pick' for float3")
+        void_pattern = pattern.replace("-> float", "-> void").replace("float result = ", "")
+        check_lowering_error("type_pattern_void_block", void_pattern,
+                             "default: { return 1.0; }", "cannot return a value")
+        check_lowering_error("type_pattern_void_expression", void_pattern,
+                             "default: 1.0", "cannot return a value")
+
         # Invalid interface values used to reach a backend or silently
         # disappear. Check their source locations even with validation off.
         for stage, cases in (

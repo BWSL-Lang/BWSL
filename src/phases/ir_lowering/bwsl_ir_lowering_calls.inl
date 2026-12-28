@@ -2054,8 +2054,10 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
       inlineModuleIndex, currentPipeline, currentPass, matchesSignature);
   NodeRef funcRef = selected.function;
   const u32 foundModuleIndex = selected.moduleIndex;
-  if (funcRef.IsValid() && ast->GetFunction(funcRef).genericIndex != UINT32_MAX)
-    funcRef = SpecializeFunction(funcRef, argMasks);
+  if (funcRef.IsValid() && ast->GetFunction(funcRef).genericIndex != UINT32_MAX) {
+    funcRef = SpecializeFunction(funcRef, argMasks, ref);
+    if (funcRef.IsNull()) return InvalidValue();
+  }
 
   if (funcRef.IsNull() && (rejectedCandidate.IsValid() || firstArity != UINT32_MAX)) {
     // A real constructor can still accept this argument list, even if a
@@ -2254,6 +2256,10 @@ inline u16 IRLowering::InlineResolvedFunction(
     }
   } else if (func.body.Type() == ASTNodeType::BLOCK) {
     LowerBlock(func.body);
+  } else if (func.returnType == CoreType::VOID) {
+    const CoreType type = GetRegisterType(LowerExpression(func.body, ExpressionUse::Statement));
+    if (type != CoreType::VOID && type != CoreType::INVALID)
+      ReportErrorAt(func.body, "Error: void function cannot return a value\n");
   } else {
     // Single expression body
     StoreInlineReturn(func.body, LowerExpression(func.body));
@@ -2286,7 +2292,7 @@ inline u16 IRLowering::InlineResolvedFunction(
 }
 
 inline NodeRef IRLowering::SpecializeFunction(
-    NodeRef function, const OverloadTypeMask *arguments) {
+    NodeRef function, const OverloadTypeMask *arguments, NodeRef call) {
   const auto &decl = ast->GetFunction(function);
   auto &signature = ast->genericSignatures[decl.genericIndex];
   const auto &params = signature.parameters;
@@ -2310,16 +2316,44 @@ inline NodeRef IRLowering::SpecializeFunction(
   }
 
   std::vector<ASTClone::TypeSubstitution> substitutions;
+  TypeMask boundTypes = 0;
   for (u32 i = 0; i < params.count; ++i) {
     if (!params[i].allowedTypes || params[i].first != i) continue;
     const auto type = concreteType(i);
+    boundTypes |= mask(type);
     ArenaString name{};
     name.nameHash = GetCoreTypeNameHash(type);
     substitutions.push_back({decl.parameters[i].second.nameHash, name, type});
   }
+
+  // Select before cloning so an uncovered call cannot create a bodyless
+  // cached instance. With several bindings the first concrete arm wins.
+  NodeRef body = decl.body;
+  if (body.Type() == ASTNodeType::TYPE_PATTERN_MATCH) {
+    const auto &pattern = ast->GetTypePatternMatch(body);
+    NodeRef chosen = pattern.defaultArm;
+    for (u32 i = 0; i < pattern.arms.count; ++i) {
+      NodeRef armRef = pattern.arms[i];
+      const auto &arm = ast->GetTypePatternArm(armRef);
+      if (!arm.isDefault && (boundTypes & mask(arm.matchType))) {
+        chosen = armRef;
+        break;
+      }
+    }
+    if (chosen.IsNull()) {
+      std::string message = "Error: no matching type pattern in '" + decl.name.ToString() + "' for ";
+      for (u32 i = 0; i < substitutions.size(); ++i) {
+        if (i) message += ", ";
+        message += SourceTypeName(substitutions[i].coreType);
+      }
+      ReportErrorAt(call, (message + "\n").c_str());
+      return NodeRef::Null();
+    }
+    body = ast->GetTypePatternArm(chosen).body;
+  }
   std::string name = "gfn_" + std::to_string(function.Index()) + "$" +
                      std::to_string(signature.instances.count);
-  NodeRef instance = ASTClone::CloneFunction(ast, ast->arena, function, substitutions.data(),
+  NodeRef instance = ASTClone::CloneFunction(ast, ast->arena, function, body, substitutions.data(),
                                              static_cast<u32>(substitutions.size()), name);
   if (instance.IsValid()) signature.instances.Push(ast->arena, instance);
   return instance;
