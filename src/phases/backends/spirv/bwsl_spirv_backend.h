@@ -47,14 +47,9 @@ struct SPIRVBuilder {
     alignas(64) u32* compositeTypeHashes;
     u32 compositeTypeCount;
 
-    // Struct type tracking (maps IR struct type hash -> SPIR-V type ID)
-    alignas(64) u32* structTypeIds;      // SPIR-V type IDs for struct types
-    alignas(64) u32* structTypeHashes;   // Hash of each registered struct type
-    u32 structTypeCount;
-
-    // Struct field type IDs - stores the SPIR-V type ID for each field of each struct
-    u32* structFieldTypeIds[64] = {};  // Per-struct arena slice of field SPIR-V type IDs
-    u32 structFieldCounts[64] = {};    // Field count per cached struct
+    // Indexed by IR struct index. Each cached OpTypeStruct operand list
+    // holds the result ID followed by its exact member type IDs.
+    const u32** structTypeOperands = nullptr;
 
     // Track registers that hold struct field array values
     // When OP_STRUCT_EXTRACT extracts an array field, mark the dest register here
@@ -393,6 +388,7 @@ struct SPIRVBuilder {
     u32 GetFunctionTypeId(u32 return_type, u32* param_types, u32 param_count);
 
     // Struct type management
+    const u32* GetStructTypeOperands(u32 structTypeHash, u32* memberCount = nullptr);
     u32 GetStructTypeId(u32 structTypeHash);  // Get or create SPIR-V struct type from IR struct info
     u32 GetStructMemberTypeId(u32 structTypeHash, u32 fieldIndex);
 
@@ -436,6 +432,11 @@ struct SPIRVBuilder {
     
     // IR translation
     void TranslateInstruction(u32 ir_idx);
+    bool IsConstantValue(u16 reg) const {
+        if (IR::IsConstant(reg)) return reg != IR::UnusedOperand;
+        // Address-taken registers read from a mutable Function slot.
+        return reg < idCapacity && constantComposites[reg] && !localVarIds[reg];
+    }
     u32 TranslateArrayStoreSequence(u32 first, u32 end);
     u32 LocalPointerValueType(u16 reg);
     u32 LocalPointerTag(u16 reg);

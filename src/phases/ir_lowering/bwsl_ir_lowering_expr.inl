@@ -20,6 +20,15 @@ inline std::string IdentifierNameForDiagnostic(const IdentifierData &ident,
 
 } // namespace
 
+// An array's register type describes one element. Reject the complete
+// array before dispatching arithmetic, indexing and conditions by that type.
+inline u16 IRLowering::LowerNonArrayExpression(NodeRef ref) {
+  const u16 result = LowerExpression(ref);
+  if (!IsArrayValue(result)) return result;
+  ReportErrorAt(ref, "Error: expected a single value, got a whole array\n");
+  return EmitConstantInt(0);
+}
+
 inline u16 IRLowering::LowerExpression(NodeRef ref) {
     SourceNodeGuard sourceGuard(builder, ref);
   if (ref.IsNull())
@@ -64,7 +73,7 @@ inline u16 IRLowering::LowerExpression(NodeRef ref) {
     break;
   case ASTNodeType::TERNARY_EXPRESSION: {
     auto &tern = ast->GetTernaryExpression(ref);
-    u16 condReg = LowerExpression(tern.condition);
+    u16 condReg = LowerNonArrayExpression(tern.condition);
     if (mask(GetRegisterType(condReg)) & TypeMasks::SCALAR_TYPES) {
         condReg = EnsureBoolCondition(condReg);
         // Pure, cheap arms are both evaluated and picked with OpSelect (issue
@@ -76,8 +85,8 @@ inline u16 IRLowering::LowerExpression(NodeRef ref) {
             !IsSpeculatableExpression(tern.falseExpr, &budget)) {
             return LowerTernaryBranches(ref, condReg, 0xFFFF, 0xFFFF);
         }
-        u16 trueReg = LowerExpression(tern.trueExpr);
-        u16 falseReg = LowerExpression(tern.falseExpr);
+        u16 trueReg = LowerNonArrayExpression(tern.trueExpr);
+        u16 falseReg = LowerNonArrayExpression(tern.falseExpr);
         CoreType type = GetRegisterType(trueReg);
         TypeMask selectable = TypeMasks::SCALAR_TYPES | TypeMasks::VECTOR_TYPES |
                               TypeMasks::BOOL_VECTORS;
@@ -93,8 +102,8 @@ inline u16 IRLowering::LowerExpression(NodeRef ref) {
         SetRegisterType(dest, type);
         return dest;
     }
-    u16 trueReg = LowerExpression(tern.trueExpr);
-    u16 falseReg = LowerExpression(tern.falseExpr);
+    u16 trueReg = LowerNonArrayExpression(tern.trueExpr);
+    u16 falseReg = LowerNonArrayExpression(tern.falseExpr);
     CoreType resultType = GetRegisterType(trueReg);
 
     // Matrix-typed ternary: pre-SPIR-V 1.4 `OpSelect` requires scalar or
@@ -638,7 +647,8 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
     return pointer;
   }
 
-  u16 operand = LowerExpression(unop.operand);
+  u16 operand = unop.op == UnaryOpType::DEREFERENCE
+                    ? LowerExpression(unop.operand) : LowerNonArrayExpression(unop.operand);
   u16 dest = AllocateRegister();
 
   OpCode op = OP_NOP;
@@ -802,7 +812,7 @@ inline u16 IRLowering::LowerAddressOf(const UnaryOpData &unop,
     u16 array = LowerExpression(access.array);
     if (array < MAX_REGISTERS &&
         (program.registerStorageInfo[array] & IRProgram::STORAGE_IS_LOCAL_ARRAY)) {
-      u16 index = LowerExpression(access.index);
+      u16 index = LowerNonArrayExpression(access.index);
       if (!CheckConstArrayIndexBounds(array, index, access.index)) return 0xFFFF;
       u16 pointer = AllocateRegister();
       CoreType elementType = GetRegisterType(array);
@@ -1125,7 +1135,7 @@ inline u16 IRLowering::LowerTernaryBranches(NodeRef ref, u16 condReg, u16 trueRe
     u32 branch = builder.currentInstruction;
     builder.EmitInstruction(OP_BRANCH, 0, condReg);
     u32 trueTarget = builder.currentInstruction;
-    if (trueReg == 0xFFFF) trueReg = LowerExpression(tern.trueExpr);
+    if (trueReg == 0xFFFF) trueReg = LowerNonArrayExpression(tern.trueExpr);
     CoreType resultType = GetRegisterType(trueReg);
     SetRegisterType(selected, resultType);
     if (trueReg < MAX_REGISTERS)
@@ -1135,7 +1145,7 @@ inline u16 IRLowering::LowerTernaryBranches(NodeRef ref, u16 condReg, u16 trueRe
     builder.EmitInstruction(OP_JUMP, 0, 0);
     nodeRegisters = dominatingNodes;
     u32 falseTarget = builder.currentInstruction;
-    if (falseReg == 0xFFFF) falseReg = LowerExpression(tern.falseExpr);
+    if (falseReg == 0xFFFF) falseReg = LowerNonArrayExpression(tern.falseExpr);
     if (trueReg < MAX_REGISTERS && falseReg < MAX_REGISTERS &&
         ((program.registerStorageInfo[trueReg] | program.registerStorageInfo[falseReg]) &
          IRProgram::STORAGE_IS_PTR)) {
@@ -1253,7 +1263,7 @@ inline bool IRLowering::IsSpeculatableExpression(NodeRef ref, u32* budget) const
 
 inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
   const BinaryOpData &binop = ast->GetBinaryOp(ref);
-  u16 left = LowerExpression(binop.left);
+  u16 left = LowerNonArrayExpression(binop.left);
   if ((binop.op == BinaryOpType::AND || binop.op == BinaryOpType::OR) &&
       (mask(GetRegisterType(left)) & TypeMasks::SCALAR_TYPES)) {
     left = EnsureBoolCondition(left);
@@ -1264,7 +1274,7 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
     if (!shortCircuitAll &&
         Optimizations::IsEnabled(optimizations, OptimizationId::SPECULATE_LOGICAL_OPS) &&
         IsSpeculatableExpression(binop.right, &budget)) {
-      u16 right = EnsureBoolCondition(LowerExpression(binop.right));
+      u16 right = EnsureBoolCondition(LowerNonArrayExpression(binop.right));
       u16 dest = AllocateRegister();
       SetRegisterType(dest, CoreType::BOOL);
       builder.EmitInstruction(binop.op == BinaryOpType::AND ? OP_AND : OP_OR, dest, left, right);
@@ -1277,7 +1287,7 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
     u32 branch = builder.currentInstruction;
     builder.EmitInstruction(OP_BRANCH, 0, left);
     u32 rightTarget = builder.currentInstruction;
-    u16 right = EnsureBoolCondition(LowerExpression(binop.right));
+    u16 right = EnsureBoolCondition(LowerNonArrayExpression(binop.right));
     builder.EmitInstruction(OP_STORE_REG, selected, right);
     u32 merge = builder.currentInstruction;
     builder.EmitInstruction(OP_NOP, 0, 0);
@@ -1287,7 +1297,7 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
     nodeRegisters = std::move(dominatingNodes);
     return selected;
   }
-  u16 right = LowerExpression(binop.right);
+  u16 right = LowerNonArrayExpression(binop.right);
   u16 dest = AllocateRegister();
 
   CoreType leftType = GetRegisterType(left);

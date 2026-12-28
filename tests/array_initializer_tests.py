@@ -52,6 +52,51 @@ def run_array_initializer_tests(compiler: Path) -> tuple[int, int]:
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return target, list(instructions(target / "table.frag.spv"))
 
+        def compile_direct(self, body, *options):
+            source = self.folder / "table.bwsl"
+            source.write_text(shader(body), encoding="utf-8")
+            target = self.folder / "direct"
+            result = subprocess.run(
+                [str(compiler), str(source), "-wgsl", "-gles-direct", *options, "-o", str(target)],
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return tuple((target / name).read_text(encoding="utf-8")
+                         for name in ("table.frag.wgsl", "table.frag"))
+
+        def test_conditional_fill_stays_in_branch(self):
+            # A single write does not imply that every invocation executes it.
+            wgsl, gles = self.compile_direct("""
+                uint i = uint(input.uv.x) % 2u;
+                float[2] x;
+                if (i == 1u) { x[0u] = 4.0; x[1u] = 8.0; }
+                output.color = float4(x[i]);
+            """)
+            self.assertLess(wgsl.index("if ("), wgsl.index(" = array<f32, 2>("))
+            self.assertLess(gles.index("if ("), gles.index(" = float[2]("))
+
+        def test_fill_after_read_stays_after_read(self):
+            wgsl, gles = self.compile_direct("""
+                uint i = uint(input.uv.x) % 2u;
+                float[2] x;
+                float before = x[i];
+                x[0u] = 4.0; x[1u] = 8.0;
+                output.color = float4(before + x[i]);
+            """)
+            self.assertRegex(wgsl.split(" = array<f32, 2>(")[0], r" = v\d+\[v\d+\]")
+            self.assertRegex(gles.split(" = float[2](")[0], r" = r\d+\[r\d+\]")
+
+        def test_wgsl_array_fill_toggle(self):
+            body = """
+                float[2] x = {4.0, 8.0};
+                output.color = float4(x[uint(input.uv.x) % 2u]);
+            """
+            on, _ = self.compile_direct(body)
+            off, _ = self.compile_direct(body, "--optimizations", "no-array-fill-stores")
+            self.assertIn("array<f32, 2> = array<f32, 2>(", on)
+            self.assertNotIn(" = array<f32, 2>(", off)
+            self.assertIn("[0u] = ", off)
+            self.assertIn("[1u] = ", off)
+
         def test_const_arrays_in_all_scopes(self):
             source = self.folder / "table.bwsl"
             source.write_text('''
@@ -263,6 +308,26 @@ def run_array_initializer_tests(compiler: Path) -> tuple[int, int]:
             self.assertNotIn("float(10)", gles)
             self.assertNotIn("10 - 1", gles)
 
+        def test_constant_struct_table_is_a_single_constant(self):
+            _, ops = self.compile('''
+                Sample[2] table = {Sample(1.0, float2(2.0, 3.0)),
+                                   Sample(4.0, float2(5.0, 6.0))};
+                output.color = float4(table[int(input.uv.x)].value);
+            ''', 'struct Sample { float value; float2 pair; };')
+            arrays, _, stores = self.array_info(ops)
+            self.assertEqual(len(stores), 1)
+            constants = {args[1]: args[0] for op, args in ops if op == 44}
+            self.assertIn(constants[stores[0]], arrays)
+
+        def test_runtime_struct_table_avoids_metal_wrapper_copy(self):
+            target, ops = self.compile('''
+                Sample[2] table = {Sample(input.uv.x), Sample(4.0)};
+                output.color = float4(table[int(input.uv.x)].value);
+            ''', 'struct Sample { float value; };')
+            _, _, stores = self.array_info(ops)
+            self.assertEqual(stores, [])
+            self.assertNotIn("spvArrayCopyFromStackToStack", (target / "table.frag.metal").read_text())
+
         def test_float_table_larger_than_operand_width(self):
             values = ",".join(f"{i}.0" for i in range(72))
             target, ops = self.compile(
@@ -330,6 +395,57 @@ def run_array_initializer_tests(compiler: Path) -> tuple[int, int]:
             self.assertIn(stores[0], constructs)
             # The later element write still uses an access chain and store.
             self.assertEqual(sum(op == 65 for op, _ in ops), 2)
+
+        def test_reject_incompatible_array_values_before_codegen(self):
+            declarations = '''
+                struct Box { float[2] values; };
+                struct A { float x; };
+                struct B { float x; };
+                readFirst :: (float[2] a) -> float { return a[0]; }
+                readGrid :: (float[2][3] a) -> float { return a[0][0]; }
+                readValue :: (float x) -> float { return x; }
+            '''
+            assign = "array assignment requires matching dimensions and element type"
+            scalar = "cannot assign a whole array to a non-array value"
+            argument = "argument must match the parameter's array dimensions and element type"
+            operand = "expected a single value, got a whole array"
+            builtin = "cannot pass a whole array to a built-in function or type constructor"
+            cases = [
+                ("float[2] y = {1, 2, 3};", "too many elements in array initializer"),
+                ("float[2] y = 1.0;", assign),
+                ("float[3] y = x;", assign),
+                ("int[2] y; y = x;", assign),
+                ("A[2] a; B[2] b = a;", assign),
+                ("float[2][3] a; float[3][2] b = a;", assign),
+                ("float[2][3] a; float[6] b; b = a;", assign),
+                ("Box b = Box(x); b.values = 1.0;", assign),
+                ("Box b = Box(x); float[3] y; b.values = y;", assign),
+                ("float y = x;", scalar),
+                ("x[1] = x;", scalar),
+                ("float[2] y = {x, x};", scalar),
+                ("float z = readFirst(1.0);", argument),
+                ("float[3] y; float z = readFirst(y);", argument),
+                ("float[3][2] y; float z = readGrid(y);", argument),
+                ("float z = readValue(x);", argument),
+                ("float y = x + 1.0;", operand),
+                ("float y = -x;", operand),
+                ("float y = x ? 1.0 : 2.0;", operand),
+                ("Box b = Box(x); float y = 2.0 + b.values;", operand),
+                ("int[2] indices = {0, 1}; float y = x[indices];", operand),
+                ("float y = abs(x);", builtin),
+                ("float2 y = float2(1.0, x);", builtin),
+            ]
+            for body, message in cases:
+                with self.subTest(body=body):
+                    source = self.folder / "mismatch.bwsl"
+                    source.write_text(shader("float[2] x = {1, 2}; " + body +
+                                             " output.color = float4(x[0]);", declarations),
+                                      encoding="utf-8")
+                    result = subprocess.run([compiler, source, "-o", self.folder / "out"],
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stdout + result.stderr)
+                    self.assertNotIn("SPIR-V validation failed", result.stdout + result.stderr)
 
         def test_partial_initializer_keeps_element_stores(self):
             _, ops = self.compile('''

@@ -238,7 +238,7 @@ inline u32 IRLowering::LookupOrRegisterStructType(u32 typeNameHash) {
     // Try looking up via global custom type registry
     StructData *structData = g_customTypes.LookupType(typeNameHash);
     if (structData) {
-      return RegisterStructTypeFromData(typeNameHash, structData);
+      return RegisterStructType(typeNameHash, *structData);
     }
     if (const StdLib::BuiltinStructType *builtin =
             StdLib::FindBuiltinStructType(typeNameHash)) {
@@ -266,7 +266,7 @@ inline u32 IRLowering::LookupOrRegisterStructType(u32 typeNameHash) {
   }
 
   // Register with canonical hash
-  u32 result = RegisterStructTypeFromSymbol(canonicalHash, structData);
+  u32 result = RegisterStructType(canonicalHash, structData);
 
   // Also register the lookup hash and symbol name hash as aliases if
   // different
@@ -283,72 +283,56 @@ inline u32 IRLowering::LookupOrRegisterStructType(u32 typeNameHash) {
   return result;
 }
 
-inline u32 IRLowering::RegisterStructTypeFromSymbol(u32 typeNameHash,
-                                 const StructData &structData) {
-  if (program.structTypeCount >= program.structTypeCapacity) {
-    return 0; // Out of capacity
+// Reserve the complete field range before registering nested types. Keep
+// indices across recursive registration since either table can grow.
+inline u32 IRLowering::AllocateStructType(u32 typeNameHash, u32 fieldCount) {
+  const u32 index = program.structTypeCount;
+  u32 first = 0;
+  if (index) {
+    const auto &last = program.structTypes[index - 1];
+    first = last.fieldOffset + last.fieldCount;
   }
-
-  u32 structIdx = program.structTypeCount++;
-  structTypeMap[typeNameHash] = structIdx;
-
-  IRProgram::StructTypeInfo &info = program.structTypes[structIdx];
-  info.nameHash = typeNameHash;
-  info.fieldCount = structData.fields.count;
-  info.fieldOffset = 0; // Will be set below
-
-  // Calculate field offset in flattened arrays
-  u32 fieldOffset = 0;
-  for (u32 i = 0; i < structIdx; i++) {
-    fieldOffset += program.structTypes[i].fieldCount;
+  // OpTypeStruct has a 16-bit word count including opcode and result ID.
+  if (fieldCount > 0xFFFFu - 2 || fieldCount > UINT32_MAX - first) {
+    ReportError("Error: too many struct fields to represent in the compiler output\n");
+    return INVALID_INDEX;
   }
-  info.fieldOffset = fieldOffset;
-
-  // Copy field info; LayoutStructType places the fields.
-  for (u32 i = 0; i < structData.fields.count; i++) {
-    if (fieldOffset + i >= program.structFieldCapacity)
-      break;
-
-    const StructData::Field &field = structData.fields[i];
-    program.structFieldTypes[fieldOffset + i] =
-        static_cast<u16>(field.type.coreType);
-    program.structFieldNameHashes[fieldOffset + i] = field.name.nameHash;
-    program.structFieldTypeHashes[fieldOffset + i] =
-        (field.type.coreType == CoreType::CUSTOM) ? field.type.customTypeHash
-                                                  : 0;
-    program.structFieldArraySizes[fieldOffset + i] = field.arraySize;
-    program.structFieldBounds[fieldOffset + i] = field.bounds;
+  auto grow = [&](auto *&items, u32 used, u32 capacity) {
+    using Element = std::remove_pointer_t<std::remove_reference_t<decltype(items)>>;
+    auto *next = static_cast<Element *>(pool->Allocate(sizeof(Element) * capacity, 64));
+    if (used) memcpy(next, items, sizeof(Element) * used);
+    memset(next + used, 0, sizeof(Element) * (capacity - used));
+    items = next;
+  };
+  if (index == program.structTypeCapacity) {
+    const u32 capacity = index ? 2 * index : 8;
+    grow(program.structTypes, index, capacity);
+    program.structTypeCapacity = capacity;
   }
-
-  LayoutStructType(structIdx);
-  return typeNameHash;
+  if (first + fieldCount > program.structFieldCapacity) {
+    const u32 old = program.structFieldCapacity;
+    const u32 capacity = std::max(first + fieldCount, old ? 2 * old : 32u);
+    grow(program.structFieldTypes, first, capacity);
+    grow(program.structFieldNameHashes, first, capacity);
+    grow(program.structFieldTypeHashes, first, capacity);
+    grow(program.structFieldByteOffsets, first, capacity);
+    grow(program.structFieldArraySizes, first, capacity);
+    grow(program.structFieldArrayStrides, first, capacity);
+    grow(program.structFieldBounds, first, capacity);
+    program.structFieldCapacity = capacity;
+  }
+  program.structTypes[index] = {typeNameHash, fieldCount, first, 0, 0, 0};
+  program.structTypeCount++;
+  structTypeMap[typeNameHash] = index;
+  return index;
 }
 
-inline u32 IRLowering::RegisterStructTypeFromData(u32 typeNameHash, StructData *structData) {
-  if (!structData || program.structTypeCount >= program.structTypeCapacity) {
-    return 0;
-  }
-
-  u32 structIdx = program.structTypeCount++;
-  structTypeMap[typeNameHash] = structIdx;
-
-  IRProgram::StructTypeInfo &info = program.structTypes[structIdx];
-  info.nameHash = typeNameHash;
-  info.fieldCount = structData->fields.count;
-
-  // Calculate field offset in flattened arrays
-  u32 fieldOffset = 0;
-  for (u32 i = 0; i < structIdx; i++) {
-    fieldOffset += program.structTypes[i].fieldCount;
-  }
-  info.fieldOffset = fieldOffset;
-
-  // Copy field info; LayoutStructType places the fields.
-  for (u32 i = 0; i < structData->fields.count; i++) {
-    if (fieldOffset + i >= program.structFieldCapacity)
-      break;
-
-    const StructData::Field &field = structData->fields[i];
+inline u32 IRLowering::RegisterStructType(u32 typeNameHash, const StructData &structData) {
+  u32 structIdx = AllocateStructType(typeNameHash, structData.fields.count);
+  if (structIdx == INVALID_INDEX) return 0;
+  u32 fieldOffset = program.structTypes[structIdx].fieldOffset;
+  for (u32 i = 0; i < structData.fields.count; i++) {
+    const StructData::Field &field = structData.fields[i];
     program.structFieldTypes[fieldOffset + i] =
         static_cast<u16>(field.type.coreType);
     program.structFieldNameHashes[fieldOffset + i] = field.name.nameHash;
@@ -365,10 +349,6 @@ inline u32 IRLowering::RegisterStructTypeFromData(u32 typeNameHash, StructData *
 
 inline u32
 IRLowering::RegisterBuiltinStructType(const StdLib::BuiltinStructType &builtin) {
-  if (program.structTypeCount >= program.structTypeCapacity) {
-    return 0;
-  }
-
   const u32 fieldCount = builtin.fieldCount;
   u32 typeNameHash = builtin.nameHash;
   auto existing = structTypeMap.find(typeNameHash);
@@ -376,25 +356,10 @@ IRLowering::RegisterBuiltinStructType(const StdLib::BuiltinStructType &builtin) 
     return typeNameHash;
   }
 
-  u32 structIdx = program.structTypeCount++;
-  structTypeMap[typeNameHash] = structIdx;
+  u32 structIdx = AllocateStructType(typeNameHash, fieldCount);
+  if (structIdx == INVALID_INDEX) return 0;
   ReverseLookup::Register(typeNameHash, builtin.name);
-
-  IRProgram::StructTypeInfo &info = program.structTypes[structIdx];
-  info.nameHash = typeNameHash;
-  info.fieldCount = fieldCount;
-
-  u32 fieldOffset = 0;
-  for (u32 i = 0; i < structIdx; i++) {
-    fieldOffset += program.structTypes[i].fieldCount;
-  }
-  info.fieldOffset = fieldOffset;
-
-  if (fieldOffset + fieldCount > program.structFieldCapacity) {
-    program.structTypeCount--;
-    structTypeMap.erase(typeNameHash);
-    return 0;
-  }
+  u32 fieldOffset = program.structTypes[structIdx].fieldOffset;
 
   for (u32 i = 0; i < fieldCount; i++) {
     const CoreType fieldType = builtin.fields[i].type;
@@ -643,7 +608,7 @@ inline void IRLowering::LayoutStructType(u32 structIdx) {
   bool std140 = std140Structs.Contains(program.structTypes[structIdx].nameHash);
   // Register nested structs first; one laid out with std140 makes this one
   // std140 too.
-  for (u32 f = 0; f < fieldCount && firstField + f < program.structFieldCapacity; f++) {
+  for (u32 f = 0; f < fieldCount; f++) {
     u32 field = firstField + f;
     if (program.structFieldTypes[field] != static_cast<u16>(CoreType::CUSTOM)) continue;
     u32 nested = LookupOrRegisterStructType(program.structFieldTypeHashes[field]);
@@ -652,7 +617,7 @@ inline void IRLowering::LayoutStructType(u32 structIdx) {
   }
   u32 offset = 0;
   u32 structAlign = 4;
-  for (u32 f = 0; f < fieldCount && firstField + f < program.structFieldCapacity; f++) {
+  for (u32 f = 0; f < fieldCount; f++) {
     u32 field = firstField + f;
     u32 size = 0;
     u32 align = 4;
@@ -806,10 +771,6 @@ inline u32 IRLowering::RegisterEnumAsStructType(u32 enumNameHash, u32 enumIndex)
   if (!symbols || enumIndex >= symbols->enums.count) {
     return 0;
   }
-  if (program.structTypeCount >= program.structTypeCapacity) {
-    return 0;
-  }
-
   const EnumData &enumData = symbols->enums[enumIndex];
   static constexpr u32 MAX_ENUM_PAYLOAD_FIELDS = 64;
   CoreType payloadFieldTypes[MAX_ENUM_PAYLOAD_FIELDS];
@@ -891,24 +852,9 @@ inline u32 IRLowering::RegisterEnumAsStructType(u32 enumNameHash, u32 enumIndex)
 
   u32 totalFields = 1 + maxPayloadFieldCount; // tag + payload fields
 
-  u32 structIdx = program.structTypeCount++;
-  structTypeMap[enumNameHash] = structIdx;
-
-  IRProgram::StructTypeInfo &info = program.structTypes[structIdx];
-  info.nameHash = enumNameHash;
-  info.fieldCount = totalFields;
-
-  // Calculate field offset in flattened arrays
-  u32 fieldOffset = 0;
-  for (u32 i = 0; i < structIdx; i++) {
-    fieldOffset += program.structTypes[i].fieldCount;
-  }
-  info.fieldOffset = fieldOffset;
-
-  if (fieldOffset + totalFields > program.structFieldCapacity) {
-    program.structTypeCount--; // Rollback
-    return 0;
-  }
+  u32 structIdx = AllocateStructType(enumNameHash, totalFields);
+  if (structIdx == INVALID_INDEX) return 0;
+  u32 fieldOffset = program.structTypes[structIdx].fieldOffset;
 
   // Field 0: tag (int)
   program.structFieldTypes[fieldOffset] = static_cast<u16>(CoreType::INT);
@@ -1400,6 +1346,10 @@ inline std::string IRLowering::SourceTypeName(CoreType type) {
 inline bool IRLowering::CheckStoreShape(NodeRef node, u16 valueReg,
                                         CoreType targetType,
                                         u32 targetStructHash) {
+  if (IsArrayValue(valueReg)) {
+    ReportErrorAt(node, "Error: cannot assign a whole array to a non-array value\n");
+    return false;
+  }
   CoreType sourceType = GetRegisterType(valueReg);
   if (sourceType == CoreType::CUSTOM && targetType == CoreType::CUSTOM &&
       targetStructHash != 0 && IR::IsRegister(valueReg) &&

@@ -1,10 +1,10 @@
 {
     "output_size": 32,
     "output_type": "float",
-    "tolerance": 1e-3,
+    "expected_values": [1000, 1001, 1004, 1009, 1016, 1025, 1036, 1049],
     "passes": [
-        {"groups": [8, 1, 1]},
-        {"groups": [8, 1, 1]},
-        {"groups": [8, 1, 1]}
+        {"name": "Init", "groups": [1, 1, 1]},
+        {"name": "Square", "groups": [1, 1, 1]},
+        {"name": "Offset", "groups": [1, 1, 1]}
     ]
 }

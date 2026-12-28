@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
-import math
 import os
 import re
 import shutil
@@ -12,6 +11,8 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+from equivalence_common import compare_bytes, ordered_compute_outputs
 
 
 RED = "\033[0;31m"
@@ -482,6 +483,10 @@ ERROR_CASE_TESTS = {
     "vector_index_out_of_bounds.bwsl": "index 3 is out of bounds for mat2, which has 2 columns",
     "struct_store_type_mismatch.bwsl": "cannot assign a value of struct B to struct A",
     "struct_constructor_argument_count.bwsl": "struct A constructor expects 2 argument(s), got 1",
+    "struct_constructor_array_length.bwsl": "struct constructor argument must match the field's array length and element type",
+    "struct_constructor_array_type.bwsl": "struct constructor argument must match the field's array length and element type",
+    "struct_constructor_scalar_for_array.bwsl": "struct constructor argument must match the field's array length and element type",
+    "struct_constructor_array_for_scalar.bwsl": "struct constructor argument must match the field's array length and element type",
     "enum_payload_matrix_mismatch.bwsl": "cannot implicitly convert mat3 to mat2; matrix sizes must match",
     "enum_payload_too_large.bwsl": "an enum variant's payload can hold at most 64 scalars",
     "eval_method_recursion.bwsl": "recursion is not supported",
@@ -763,6 +768,7 @@ TRANSLATION_EXTRA_ARGS = {
     "wgsl_derivative_uniformity": ("-wgsl",),
     "wgsl_derivative_uniform_flow": ("-wgsl",),
     "wgsl_reserved_field_names": ("-wgsl",),
+    "wgsl_array_fills": ("-wgsl",),
     "phi_variables": ("--optimizations", "phi-variables"),
     "phi_variables_output_store": ("--optimizations", "phi-variables"),
     "branch_hints_unenforced": ("--optimizations", "no-enforce-branch-hints"),
@@ -923,6 +929,22 @@ TRANSLATION_EXPECTATION_TESTS = {
         "frag": {
             "wgsl_contains": ["f16_: f32,", ".f16_", "f17: f32,", "f32_: f32,", ".f32_", "f64_: f32,", ".f64_"],
             "wgsl_not_contains": ["f16:", ".f16;", ".f16 ", ".f16,", "f32:", "f64:"],
+        },
+    },
+    # Issue #260: constant tables are initialized where declared; arrays also
+    # written later, or with runtime values, are assigned at once in place.
+    "wgsl_array_fills": {
+        "frag": {
+            "wgsl_contains": [
+                "var v0: array<f32, 4> = array<f32, 4>((54.0f), (53.0f), (56.0f), (60.0f));",
+                "= array<vec2<f32>, 3>(vec2<f32>((1.0f), (2.0f)), vec2<f32>((3.0f), (4.0f)), vec2<f32>((5.0f), (6.0f)));",
+                "= array<i32, 3>((7i), (8i), (9i));",
+                "            v3 = array<f32, 3>((10.0f), (11.0f), (12.0f));",
+                "    v4 = array<f32, 2>(bwsl_varying_0.y, (13.0f));",
+                "[(0i)] = (14.0f);",
+                "[(2i)] = (15.0f);",
+            ],
+            "wgsl_not_contains": ["[0u] = ", "[1u] = "],
         },
     },
     # Issue #204: texture_size has one component per native dimension.
@@ -2116,17 +2138,25 @@ def convert_hlsl_to_spirv(hlsl_file: Path, out_spv: Path,
 
     # An explicitly selected standalone optimizer bypasses DXC's bundled
     # SPIRV-Tools optimizer. DXIL validation still uses normal optimization.
+    # DX layout uses the tail of a cbuffer array's last row. BWSL puts
+    # unused padding fields there to keep subsequent DXIL offsets correct.
+    # Vulkan reserves the entire row, so remove dead members after lowering
+    # aggregate copies. Live fields retain their original Offset decorations.
+    strip_padding = "bwsl_pad" in src
+    dxc_options = ["-O0"] if HLSL_SPIRV_OPT else (
+        ["-Oconfig=-O,--eliminate-dead-members"] if strip_padding else [])
     unoptimized = out_spv.with_suffix(".unoptimized.spv") if HLSL_SPIRV_OPT else out_spv
     result = run_command([
         DXC, "-spirv", "-T", profile, "-E", "main",
         "-fvk-use-dx-layout", "-fspv-target-env=vulkan1.1",
-        *(["-O0"] if HLSL_SPIRV_OPT else []),
+        *dxc_options,
         str(input_path), "-Fo", str(unoptimized),
     ])
     if result.returncode != 0:
         return False, result.stdout.strip() or f"DXC exited with code {result.returncode}"
     if HLSL_SPIRV_OPT:
-        result = run_command([HLSL_SPIRV_OPT, "-O", str(unoptimized), "-o", str(out_spv)])
+        options = ["-O", "--eliminate-dead-members"] if strip_padding else ["-O"]
+        result = run_command([HLSL_SPIRV_OPT, *options, str(unoptimized), "-o", str(out_spv)])
         if result.returncode != 0:
             return False, result.stdout.strip() or f"spirv-opt exited with code {result.returncode}"
     return True, ""
@@ -2274,38 +2304,6 @@ def dispatch_equiv(runner: Path, spv_files: list[Path], output_bin: Path,
     result = run_command(args)
     if result.returncode != 0:
         return False, result.stdout.strip()
-    return True, ""
-
-
-def compare_bytes(reference: bytes, actual: bytes, spec: dict) -> tuple[bool, str]:
-    if len(reference) != len(actual):
-        return False, f"size mismatch: ref={len(reference)} actual={len(actual)}"
-
-    tolerance = float(spec.get("tolerance", 0.0))
-    output_type = spec.get("output_type", "bytes")
-
-    if tolerance == 0.0 or output_type == "bytes":
-        if reference != actual:
-            for i, (r, a) in enumerate(zip(reference, actual)):
-                if r != a:
-                    return False, f"byte {i}: ref=0x{r:02x} actual=0x{a:02x}"
-        return True, ""
-
-    import struct
-    if output_type == "float":
-        count = len(reference) // 4
-        ref_vals = struct.unpack(f"{count}f", reference)
-        act_vals = struct.unpack(f"{count}f", actual)
-    else:
-        return False, f"unsupported output_type for tolerance: {output_type}"
-
-    for i, (r, a) in enumerate(zip(ref_vals, act_vals)):
-        if r == a:
-            continue  # Includes matching signed infinities.
-        if not math.isfinite(r) or not math.isfinite(a):
-            return False, f"element {i}: non-finite mismatch ref={r} actual={a}"
-        if abs(r - a) > tolerance:
-            return False, f"element {i}: ref={r:.6f} actual={a:.6f} diff={abs(r-a):.6g}"
     return True, ""
 
 
@@ -2659,11 +2657,20 @@ def run_equivalence_suite(root: Path, bwslc: Path, runner: Path,
                 failed += 1
             continue
 
-        # Discover native compute .spv files. Multi-pass tests produce one
-        # output per pass in filename order.
-        native_spvs = find_stage_outputs(test_out, test_name, "comp", "spv")
-        if not native_spvs:
-            print(f"[{RED}FAIL{NC}] {test_name} (no native .spv produced)")
+        # Match every backend to the dispatch order in the case. Alphabetical
+        # order can silently run a consumer before the pass producing its data.
+        def compute_outputs(suffix):
+            paths = find_stage_outputs(test_out, test_name, "comp", suffix)
+            return ordered_compute_outputs(paths, test_name, spec) if paths else []
+
+        try:
+            native_spvs = compute_outputs("spv")
+            hlsl_files = compute_outputs("hlsl")
+            glsl_files = compute_outputs("glsl")
+            if not native_spvs:
+                raise ValueError("no native .spv produced")
+        except ValueError as error:
+            print(f"[{RED}FAIL{NC}] {test_name} ({error})")
             failed += 1
             continue
 
@@ -2684,8 +2691,7 @@ def run_equivalence_suite(root: Path, bwslc: Path, runner: Path,
         backends_spv: dict[str, list[Path]] = {"spirv": list(native_spvs)}
 
         # HLSL / GLSL cross-compile: one per pass, converted individually.
-        hlsl_files = find_stage_outputs(test_out, test_name, "comp", "hlsl")
-        if hlsl_files and len(hlsl_files) == len(native_spvs):
+        if hlsl_files:
             converted = []
             all_ok = True
             for idx, f in enumerate(hlsl_files):
@@ -2708,8 +2714,7 @@ def run_equivalence_suite(root: Path, bwslc: Path, runner: Path,
             if all_ok:
                 backends_spv["hlsl"] = converted
 
-        glsl_files = find_stage_outputs(test_out, test_name, "comp", "glsl")
-        if glsl_files and len(glsl_files) == len(native_spvs):
+        if glsl_files:
             converted = []
             all_ok = True
             for idx, f in enumerate(glsl_files):
@@ -2814,9 +2819,9 @@ def run_optimization_flag_tests(bwslc: Path, root: Path, script_dir: Path,
     shader = script_dir / "equivalence" / "test_common_subexpressions.bwsl"
     out_root = output_dir / "optimization_flags"
 
-    def run(args: list[str]) -> subprocess.CompletedProcess[str]:
+    def run(args: list[str], standalone: bool = False) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [str(bwslc), *args, "-modules", str(modules_dir)],
+            [str(bwslc), *args, *([] if standalone else ["-modules", str(modules_dir)])],
             cwd=root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -2851,8 +2856,8 @@ def run_optimization_flag_tests(bwslc: Path, root: Path, script_dir: Path,
         report(name, result.returncode != 0 and "BWSL0104" in output and expected in output,
                f"exit={result.returncode} output={output[-300:]!r}")
 
-    def spirv(value: str | None) -> bytes | None:
-        out = out_root / (value or "none").replace(",", "_")
+    def spirv(value: str | None, folder: str | None = None) -> bytes | None:
+        out = out_root / (folder or value or "none").replace(",", "_")
         args = [str(shader), "-spv", "-o", str(out)]
         if value is not None:
             args += [f"--optimizations={value}"]
@@ -2867,6 +2872,59 @@ def run_optimization_flag_tests(bwslc: Path, root: Path, script_dir: Path,
     # A name overrides the group, wherever it is in the list.
     report("name_overrides_group", spirv("common-subexpressions,off") not in (None, off))
     report("no_prefix_disables", spirv("no-common-subexpressions") not in (None, default))
+
+    flag = "--list-optimizations"
+    catalog = run([flag], standalone=True)
+    again = run([flag], standalone=True)
+    report("list_stable", catalog.returncode == again.returncode == 0 and
+           not catalog.stderr and catalog.stdout == again.stdout, catalog.stderr[-300:])
+    try:
+        data = json.loads(catalog.stdout)
+        opts, groups = data["optimizations"], data["groups"]
+        keys = [opt["key"] for opt in opts]
+        names = [group["name"] for group in groups]
+        membership = {g["name"]: g["optimizations"] for g in groups}
+        help_text = run(["--help"]).stdout
+        report("list_keys", len(keys) == len(set(keys)) and
+               {"dead-values", "phi-variables", "loop-unrolling"}.issubset(keys) and
+               ", ".join(keys) in help_text)
+        report("list_groups", len(names) == len(set(names)) and
+               {"off", "default", "amd", "intel", "nvidia"}.issubset(names) and
+               not membership["off"] and "constant-propagation" in membership["default"] and
+               ", ".join(names) in help_text)
+        report("list_descriptions", all(
+            opt["description"].strip() and "<" not in opt["description"] and
+            re.search(r"<code>.+?</code>", opt["longDescription"])
+            for opt in opts))
+        report("list_membership", all(
+            opt["groups"] == [name for name in names if opt["key"] in membership[name]]
+            for opt in opts) and all(
+            group["optimizations"] == [opt["key"] for opt in opts if group["name"] in opt["groups"]]
+            for group in groups))
+        for name, members in membership.items():
+            # The group and the explicit list starting from off must compile
+            # to the same module. Use a short directory name for long lists.
+            configured = spirv(name)
+            explicit = spirv(",".join(["off", *members]), "listed_" + name)
+            report("list_matches_" + name, configured is not None and configured == explicit)
+        enabled = run([str(shader), "-check", "--optimizations", ",".join(["off", *keys])])
+        report("listed_names_parse", enabled.returncode == 0, enabled.stderr[-300:])
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        report("list_schema", False, str(error))
+
+    for name, args in (
+        ("file_first", [str(shader), flag]),
+        ("file_last", [flag, str(shader)]),
+        ("repeated", [flag, flag]),
+        ("help_first", ["--help", flag]),
+        ("help_last", [flag, "--help"]),
+        ("option_value", ["-modules", flag]),
+        ("json_errors", [flag, "--errors-json"]),
+    ):
+        result = run(args, standalone=True)
+        text = result.stdout + result.stderr
+        report("list_rejects_" + name, result.returncode != 0 and "BWSL0105" in text and
+               "must be used alone" in text and '"optimizations": [' not in text, text[-300:])
     return passed, failed
 
 

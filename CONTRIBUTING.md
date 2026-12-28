@@ -68,6 +68,13 @@ across backends. The suite labels comparisons without an independent expectation
 as `differential only`. GLES validation also checks the direct emitter, with CPU
 readback oracles enabled by `--equivalence`.
 
+For multi-pass compute tests, list each pass by `name` in dispatch order in
+the JSON `passes` array. The name must match the generated pass name. Each
+`groups` entry counts workgroups, so one group of eight threads already
+covers eight outputs. The Vulkan and WebGPU runners share buffers across
+dispatches. Both compare exact bytes by default and use an absolute
+`tolerance` for floats when specified. See `tests/equivalence/test_multipass.json`.
+
 ## Patch Guidelines
 
 - Keep changes focused. Prefer one behavior change or refactor per pull request.
@@ -122,3 +129,7 @@ python3 tests/run_tests.py --dxc "$BWSL_DXC" --hlsl-spirv-opt "$(command -v spir
 ```
 
 `BWSL_HLSL_SPIRV_OPT` supplies the same optimizer choice to focused QA scripts.
+For HLSL containing generated cbuffer padding, both optimizer paths run
+`--eliminate-dead-members` after `-O`. DXIL allows unused fields in the
+last row of an array. Removing them from the Vulkan translation keeps
+the live fields at their DXIL offsets and permits strict SPIR-V validation.

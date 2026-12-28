@@ -366,6 +366,14 @@ bool WGSLBuilder::WriteRegion(TextWriter& writer, u32 block, u32 stop,
             if (IR::IsTerminator(static_cast<IR::OpCode>(ir->opcodes[instruction]))) {
                 break;
             }
+            u32 filled = 0;
+            if (!WriteArrayFill(writer, instruction, last + 1, filled)) {
+                return false;
+            }
+            if (filled != 0) {
+                instruction += filled - 1;
+                continue;
+            }
             if (!WriteInstruction(writer, instruction)) {
                 return false;
             }

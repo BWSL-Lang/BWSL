@@ -3342,11 +3342,22 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     // Count field values from operands (non-0xFFFF values)
     u32 fieldIds[4] = {0, 0, 0, 0};
     u32 fieldCount = 0;
+    bool allConstant = true;
     for (u32 i = 0; i < 4; i++) {
       u16 op_reg = ir->GetOperand(ir_idx, i);
-      if (op_reg == 0xFFFF)
-        continue;
+      if (op_reg == IR::UnusedOperand) continue;
+      allConstant &= IsConstantValue(op_reg);
       fieldIds[fieldCount++] = GetSpirvId(op_reg);
+    }
+
+    // Struct constants can be constituents of larger constant tables just
+    // like vector constants. Preserve the preallocated ID for forward uses.
+    if (allConstant && fieldCount) {
+      u32 operands[6] = {result_type, dest};
+      std::copy_n(fieldIds, fieldCount, operands + 2);
+      EmitToSection(&typesConstants, spv::OpConstantComposite, operands, fieldCount + 2);
+      if (resultReg < idCapacity) constantComposites[resultReg] = true;
+      break;
     }
 
     // OpCompositeConstruct: result_type result_id constituents...

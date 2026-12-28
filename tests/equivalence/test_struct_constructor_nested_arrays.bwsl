@@ -1,0 +1,16 @@
+pipeline ConstructorNested {
+    struct Sample { float a; float2 b; };
+    struct Block { Sample[2] samples; float offset; };
+    resources { output: buffer<float> }
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            Sample[2] inputData = {Sample(1.0, float2(2.0, 3.0)), Sample(4.0, float2(5.0, 6.0))};
+            Block b = Block(inputData, 3.0);
+            Block c = Block(b.samples, b.offset + 1.0);
+            b.samples[i].a = 100.0;
+            resources.output[i] = c.samples[i].a + c.samples[i].b.y + c.offset;
+        }
+    }
+}
