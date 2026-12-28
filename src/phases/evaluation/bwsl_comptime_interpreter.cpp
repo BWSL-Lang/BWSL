@@ -1236,13 +1236,30 @@ static bool ExecuteAssignmentIfComptime(ComptimeState* state, NodeRef stmt) {
     return true;
 }
 
+static bool AppendEmittedScope(ComptimeState* state, NodeRef source, const BlockData& emitted,
+                               BlockData& outBlock) {
+    if (!emitted.statements.count) return true;
+    if (!CheckEmitBudget(state, source)) return false;
+    AST& ast = *state->ast;
+    NodeRef block = ASTFactory::MakeBlock(&ast, ast.GetLine(source), ast.GetColumn(source), 0);
+    ast.GetBlock(block).statements = emitted.statements;
+    AppendStatement(state, outBlock, block);
+    return true;
+}
+
 static bool ExecuteBlockAsEval(ComptimeState* state, NodeRef blockRef, BlockData& outBlock) {
     const auto statements = state->ast->GetBlock(blockRef).statements;
     BindingScope scope(state);
+    BlockData locals{};
     for (u32 i = 0; i < statements.count && !HasExit(state); ++i) {
-        if (!ExecuteStatement(state, statements[i], outBlock, true)) return false;
+        // A runtime declaration starts a lexical scope that ends with this
+        // block or iteration. Until one is emitted, forward statements
+        // directly, keeping pure expansion free of extra runtime blocks.
+        NodeRef stmt = statements[i];
+        bool scoped = locals.statements.count || stmt.Type() == ASTNodeType::VARIABLE_DECL;
+        if (!ExecuteStatement(state, stmt, scoped ? locals : outBlock, true)) return false;
     }
-    return !state->hadError;
+    return !state->hadError && AppendEmittedScope(state, blockRef, locals, outBlock);
 }
 
 static bool ExecuteEvalIf(ComptimeState* state, NodeRef stmt, BlockData& outBlock, bool evalContext) {
@@ -1351,13 +1368,11 @@ static bool ExecuteEvalForCollection(ComptimeState* state, NodeRef stmt, BlockDa
             AppendStatement(state, emitted, local);
             AddShadow(state, name.nameHash);
         }
-        if (!ExecuteStatement(state, loop.body, emitted, true)) return false;
-        if (emitted.statements.count) {
-            if (!CheckEmitBudget(state, stmt)) return false;
-            NodeRef block = ASTFactory::MakeBlock(&ast, line, col, 0);
-            ast.GetBlock(block).statements = emitted.statements;
-            AppendStatement(state, outBlock, block);
-        }
+        // Only a runtime item needs a scope around the body. A compile-time
+        // item is substituted and the body scopes its own declarations.
+        BlockData& output = emitted.statements.count ? emitted : outBlock;
+        if (!ExecuteStatement(state, loop.body, output, true)) return false;
+        if (!AppendEmittedScope(state, stmt, emitted, outBlock)) return false;
         if (control.FinishIteration()) return true;
     }
     return !state->hadError;
