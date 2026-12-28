@@ -264,8 +264,16 @@ Integer division truncates toward zero and integer division by zero is
 rejected; float `%` is floored, as described in Expressions. Unary `-` negates each component. Swizzle reads (`tint.y`,
 `tint.zyx`) produce a scalar or vector, and swizzle stores to an eval binding
 (`tint.xy = float2(1.0, 0.5);`) take a scalar for one component or a vector of
-the same type for several, with distinct components. Vector comparisons are
-not evaluated at compile time.
+the same type for several, with distinct components. A vector subscript
+(`tint[i]`) uses an in-range compile-time `int` or `uint` index. It can be
+assigned or updated just like a single-component swizzle. A compound
+assignment evaluates the index once and reads the old component before
+evaluating the right operand. Prefix and postfix updates yield the new and
+old scalar value, respectively. If a conditional expression or short-circuit
+operator controls an update to an eval variable, its condition must be
+known at compile time. Only the selected operand executes.
+
+Vector comparisons are not evaluated at compile time.
 
 ```bwsl
 eval float3 tint = float3(0.2, 0.4, 0.6);

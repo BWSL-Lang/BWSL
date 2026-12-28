@@ -195,15 +195,6 @@ static void ShadowIterator(ComptimeState* state, NodeRef iterator) {
     }
 }
 
-static bool UpdateBinding(ComptimeState* state, u32 nameHash, const LiteralValue& value) {
-    u32 index = INVALID_U32;
-    if (!LookupBindingIndex(state, nameHash, &index)) return false;
-    const auto& binding = state->bindings[index];
-    if (!(binding.flags & BINDING_HAS_VALUE)) return false;
-    state->values[binding.valueSlot].value = value;
-    return true;
-}
-
 static TypeInfo TypeInfoFromTypeName(ArenaString typeName) {
     u32 hash = typeName.nameHash;
     for (const auto& entry : TypeHashes::HASH_TABLE) {
@@ -319,21 +310,22 @@ static NodeRef MakeLiteralNode(AST* ast, const LiteralValue& value, u32 line, u3
 static bool EvalFunctionHook(void* user, NodeRef call, const LiteralValue* args,
                              u32 argCount, LiteralValue* outValue);
 
-static bool EvalUpdateHook(void* user, u32 nameHash, const LiteralValue& value) {
-    return UpdateBinding(static_cast<ComptimeState*>(user), nameHash, value);
-}
-
+static bool EvalUpdateHook(EvalStateSoA* eval, NodeRef expr, LiteralValue* result);
 static bool EvalArrayHook(EvalStateSoA* eval, NodeRef expr, LiteralValue* result);
+
+static void InitEval(ComptimeState* state, EvalStateSoA& evalState, bool includeStageInputs = true) {
+    CompileTimeEvaluatorSoA::Init(&evalState, state->parser, state->ast);
+    evalState.comptimeUser = state;
+    evalState.lookupComptimeBinding = includeStageInputs ? EvalLookupHook<true> : EvalLookupHook<false>;
+    evalState.evaluateComptimeUpdate = EvalUpdateHook;
+    evalState.evaluateComptimeFunction = EvalFunctionHook;
+    evalState.evaluateComptimeArray = EvalArrayHook;
+}
 
 static bool EvalExpression(ComptimeState* state, NodeRef expr, LiteralValue* outValue,
                            bool includeStageInputs = true) {
     EvalStateSoA evalState;
-    CompileTimeEvaluatorSoA::Init(&evalState, state->parser, state->ast);
-    evalState.comptimeUser = state;
-    evalState.lookupComptimeBinding = includeStageInputs ? EvalLookupHook<true> : EvalLookupHook<false>;
-    evalState.updateComptimeBinding = EvalUpdateHook;
-    evalState.evaluateComptimeFunction = EvalFunctionHook;
-    evalState.evaluateComptimeArray = EvalArrayHook;
+    InitEval(state, evalState, includeStageInputs);
     return CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, expr) &&
            CompileTimeEvaluatorSoA::EvaluateNode(&evalState, expr, outValue);
 }
@@ -474,7 +466,8 @@ static bool EvalArrayHook(EvalStateSoA* eval, NodeRef expr, LiteralValue* result
         }
         u32 index;
         if (!EvalIndex(eval, access.index, vector.VectorSize(), &index)) return false;
-        *result = CompileTimeEvaluatorSoA::VectorElement(vector, index);
+        const u8 lane = static_cast<u8>(index);
+        *result = CompileTimeEvaluatorSoA::ReadLanes(vector, &lane, 1);
         return true;
     }
     if (array.firstValue == INVALID_U32 && array.globalDecl.IsNull()) return false;
@@ -525,6 +518,193 @@ static bool IsEvalArray(ComptimeState* state, NodeRef object) {
     if (!LookupBindingIndex(state, state->ast->GetIdentifier(object).name.nameHash, &index)) return false;
     const u32 slot = state->bindings[index].arraySlot;
     return slot != INVALID_U32 && state->arrays[slot].compileOnly;
+}
+
+// Keep a slot, not a pointer into the arena arrays. Evaluating an index
+// or RHS can call functions, grow the arrays and change other lanes.
+struct EvalTarget {
+    u32 binding;
+    u8 lanes[4] = {0, 1, 2, 3};
+    u32 length = 0;
+
+    LiteralValue Read(ComptimeState* state) const {
+        const auto& value = state->values[state->bindings[binding].valueSlot].value;
+        return length ? CompileTimeEvaluatorSoA::ReadLanes(value, lanes, length) : value;
+    }
+
+    bool Store(ComptimeState* state, LiteralValue value) const {
+        const auto& dest = state->bindings[binding];
+        auto& current = state->values[dest.valueSlot].value;
+        if (length) return CompileTimeEvaluatorSoA::StoreLanes(&current, lanes, length, value);
+        if (!CoerceLiteralToType(dest.typeInfo, &value)) return false;
+        current = value;
+        return true;
+    }
+};
+
+static NodeRef TargetBase(AST& ast, NodeRef expr) {
+    if (expr.Type() == ASTNodeType::ARRAY_ACCESS) return ast.GetArrayAccess(expr).array;
+    if (expr.Type() == ASTNodeType::MEMBER_ACCESS && !ast.GetMemberAccess(expr).isModuleQualified)
+        return ast.GetMemberAccess(expr).object;
+    return NodeRef::Null();
+}
+
+static bool FindEvalTarget(ComptimeState* state, NodeRef expr, EvalTarget* target) {
+    if (!state->values.count) return false;
+    while (expr.Type() != ASTNodeType::IDENTIFIER) {
+        expr = TargetBase(*state->ast, expr);
+        if (expr.IsNull()) return false;
+    }
+    const auto hash = state->ast->GetIdentifier(expr).name.nameHash;
+    return LookupBindingIndex(state, hash, &target->binding) &&
+           (state->bindings[target->binding].flags & BINDING_HAS_VALUE);
+}
+
+// Resolve projections in source order. The parser shares the target with
+// the left operand of a desugared compound assignment, including any i++.
+static bool CaptureLanes(EvalStateSoA* eval, NodeRef expr, EvalTarget* target) {
+    if (expr.Type() == ASTNodeType::IDENTIFIER) return true;
+    auto* state = static_cast<ComptimeState*>(eval->comptimeUser);
+    AST& ast = *state->ast;
+    u32 width = target->Read(state).VectorSize();
+    auto project = [&](NodeRef part) {
+        if (part.Type() == ASTNodeType::ARRAY_ACCESS) {
+            if (width <= 1) {
+                Report(state, part, "A compile-time subscript requires an array or vector");
+                return false;
+            }
+            const auto index = ast.GetArrayAccess(part).index;
+            u32 lane;
+            if (!EvalIndex(eval, index, width, &lane)) {
+                Report(state, index, "A compile-time vector store requires a compile-time index");
+                return false;
+            }
+            target->lanes[0] = target->lanes[lane];
+            target->length = 1;
+        } else {
+            const auto member = ast.GetMemberAccess(part).member;
+            u8 indices[4]{};
+            bool valid = width > 1 && Utils::DecodeSwizzleByHash(member.nameHash, member.nameLength,
+                                                                 indices, &target->length);
+            u32 used = 0;
+            for (u32 i = 0; valid && i < target->length; ++i) {
+                const u8 lane = indices[i];
+                valid = lane < width && !(used & (1u << lane));
+                if (valid) {
+                    used |= 1u << lane;
+                    indices[i] = target->lanes[lane];
+                }
+            }
+            if (!valid) {
+                Report(state, part, "Invalid compile-time swizzle assignment: expected distinct components in range");
+                return false;
+            }
+            memcpy(target->lanes, indices, target->length);
+        }
+        width = target->length;
+        return true;
+    };
+    if (TargetBase(ast, expr).Type() == ASTNodeType::IDENTIFIER) return project(expr);
+    // Only chained projections like v.yx[i] need intermediate selectors.
+    std::vector<NodeRef> projections;
+    for (NodeRef part = expr; part.Type() != ASTNodeType::IDENTIFIER; part = TargetBase(ast, part))
+        projections.push_back(part);
+    for (auto it = projections.rbegin(); it != projections.rend(); ++it) {
+        if (!project(*it)) return false;
+    }
+    return true;
+}
+
+static bool IsUpdate(UnaryOpType op) {
+    return op == UnaryOpType::PRE_INCREMENT || op == UnaryOpType::POST_INCREMENT ||
+           op == UnaryOpType::PRE_DECREMENT || op == UnaryOpType::POST_DECREMENT;
+}
+
+static bool EvalUpdateHook(EvalStateSoA* eval, NodeRef expr, LiteralValue* result) {
+    auto* state = static_cast<ComptimeState*>(eval->comptimeUser);
+    const auto unary = state->ast->GetUnaryOp(expr);
+    EvalTarget target{};
+    if (!FindEvalTarget(state, unary.operand, &target) ||
+        !CaptureLanes(eval, unary.operand, &target)) return false;
+    const auto previous = target.Read(state);
+    const bool increment = unary.op == UnaryOpType::PRE_INCREMENT || unary.op == UnaryOpType::POST_INCREMENT;
+    LiteralValue updated = previous;
+    if (updated.type == LiteralValue::INT) updated.intValue = (int)((u32)updated.intValue + (increment ? 1u : ~0u));
+    else if (updated.type == LiteralValue::UINT) updated.uintValue += increment ? 1u : ~0u;
+    else if (updated.type == LiteralValue::FLOAT) updated.floatValue += increment ? 1.0f : -1.0f;
+    else return false;
+    if (!target.Store(state, updated)) return false;
+    *result = unary.op == UnaryOpType::POST_INCREMENT || unary.op == UnaryOpType::POST_DECREMENT
+        ? previous : updated;
+    return true;
+}
+
+template <typename Match>
+static NodeRef FindInExpression(ComptimeState* state, const Match& match, NodeRef expr) {
+    if (expr.IsNull()) return NodeRef::Null();
+    if (match(expr)) return expr;
+    switch (expr.Type()) {
+        case ASTNodeType::FUNCTION_CALL: {
+            const FunctionCallData& call = state->ast->GetFunctionCall(expr);
+            if (call.moduleObject.IsValid()) {
+                const auto found = FindInExpression(state, match, call.moduleObject);
+                if (found.IsValid()) return found;
+            }
+            for (u32 i = 0; i < call.arguments.count; i++) {
+                NodeRef found = FindInExpression(state, match, call.arguments[i]);
+                if (found.IsValid()) return found;
+            }
+            return NodeRef::Null();
+        }
+        case ASTNodeType::BINARY_OP: {
+            const BinaryOpData& op = state->ast->GetBinaryOp(expr);
+            NodeRef found = FindInExpression(state, match, op.left);
+            return found.IsValid() ? found : FindInExpression(state, match, op.right);
+        }
+        case ASTNodeType::UNARY_OP:
+            return FindInExpression(state, match, state->ast->GetUnaryOp(expr).operand);
+        case ASTNodeType::TERNARY_EXPRESSION: {
+            const TernaryExprData& ternary = state->ast->GetTernaryExpression(expr);
+            NodeRef found = FindInExpression(state, match, ternary.condition);
+            if (found.IsNull()) found = FindInExpression(state, match, ternary.trueExpr);
+            return found.IsValid() ? found : FindInExpression(state, match, ternary.falseExpr);
+        }
+        case ASTNodeType::MEMBER_ACCESS:
+            return FindInExpression(state, match, state->ast->GetMemberAccess(expr).object);
+        case ASTNodeType::ARRAY_ACCESS: {
+            const ArrayAccessData& access = state->ast->GetArrayAccess(expr);
+            NodeRef found = FindInExpression(state, match, access.array);
+            return found.IsValid() ? found : FindInExpression(state, match, access.index);
+        }
+        default:
+            return NodeRef::Null();
+    }
+}
+
+static NodeRef FindEvalCall(ComptimeState* state, NodeRef expr) {
+    return FindInExpression(state, [&](NodeRef node) {
+        return node.Type() == ASTNodeType::FUNCTION_CALL &&
+               EvalFunctionHook(state, node, nullptr, state->ast->GetFunctionCall(node).arguments.count, nullptr);
+    }, expr);
+}
+
+static bool HasEvalUpdate(ComptimeState* state, NodeRef expr) {
+    if (!state->values.count) return false;
+    return FindInExpression(state, [&](NodeRef node) {
+        if (node.Type() != ASTNodeType::UNARY_OP) return false;
+        const auto& unary = state->ast->GetUnaryOp(node);
+        EvalTarget target{};
+        return IsUpdate(unary.op) && FindEvalTarget(state, unary.operand, &target);
+    }, expr).IsValid();
+}
+
+// A runtime condition cannot choose which mutation to execute at compile
+// time. Evaluate the cloned condition so any earlier updates run only once.
+static bool SelectOperand(ComptimeState* state, NodeRef condition, bool* selected) {
+    LiteralValue value;
+    if (EvalExpression(state, condition, &value, false) && LiteralToBool(value, selected)) return true;
+    Report(state, condition, "An update to an eval variable requires a compile-time condition");
+    return false;
 }
 
 static bool CheckExecutedBudget(ComptimeState* state, NodeRef node) {
@@ -646,27 +826,43 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
             return lit.IsValid() ? lit : node;
         }
         case ASTNodeType::BINARY_OP: {
-            const BinaryOpData& src = state->ast->GetBinaryOp(node);
-            return ASTFactory::MakeBinaryOp(state->ast, src.op,
-                                            CloneNode(state, src.left),
-                                            CloneNode(state, src.right),
-                                            line, col);
+            const auto src = state->ast->GetBinaryOp(node);
+            NodeRef left = CloneNode(state, src.left);
+            if ((src.op == BinaryOpType::AND || src.op == BinaryOpType::OR) && HasEvalUpdate(state, src.right)) {
+                bool truth;
+                if (!SelectOperand(state, left, &truth)) return NodeRef::Null();
+                if (truth == (src.op == BinaryOpType::OR))
+                    return ASTFactory::MakeLiteralBool(state->ast, truth, line, col);
+            }
+            NodeRef right = CloneNode(state, src.right);
+            return ASTFactory::MakeBinaryOp(state->ast, src.op, left, right, line, col);
         }
         case ASTNodeType::UNARY_OP: {
-            const UnaryOpData& src = state->ast->GetUnaryOp(node);
+            const auto src = state->ast->GetUnaryOp(node);
+            EvalTarget target{};
+            if (IsUpdate(src.op) && FindEvalTarget(state, src.operand, &target)) {
+                LiteralValue value;
+                if (EvalExpression(state, node, &value)) return MakeLiteralNode(state->ast, value, line, col);
+                Report(state, node, "Invalid compile-time increment or decrement");
+                return NodeRef::Null();
+            }
             return ASTFactory::MakeUnaryOp(state->ast, src.op,
                                            CloneNode(state, src.operand), line, col);
         }
         case ASTNodeType::TERNARY_EXPRESSION: {
-            const TernaryExprData& src = state->ast->GetTernaryExpression(node);
-            return ASTFactory::MakeTernaryExpr(state->ast,
-                                               CloneNode(state, src.condition),
-                                               CloneNode(state, src.trueExpr),
-                                               CloneNode(state, src.falseExpr),
-                                               line, col);
+            const auto src = state->ast->GetTernaryExpression(node);
+            NodeRef condition = CloneNode(state, src.condition);
+            if (HasEvalUpdate(state, src.trueExpr) || HasEvalUpdate(state, src.falseExpr)) {
+                bool truth;
+                if (!SelectOperand(state, condition, &truth)) return NodeRef::Null();
+                return CloneNode(state, truth ? src.trueExpr : src.falseExpr);
+            }
+            NodeRef trueExpr = CloneNode(state, src.trueExpr);
+            NodeRef falseExpr = CloneNode(state, src.falseExpr);
+            return ASTFactory::MakeTernaryExpr(state->ast, condition, trueExpr, falseExpr, line, col);
         }
         case ASTNodeType::MEMBER_ACCESS: {
-            const MemberAccessData& src = state->ast->GetMemberAccess(node);
+            const auto src = state->ast->GetMemberAccess(node);
             NodeRef object = CloneNode(state, src.object);
             NodeRef cloned = ASTFactory::MakeMemberAccess(state->ast, object, src.member, line, col);
             MemberAccessData& dst = state->ast->GetMemberAccess(cloned);
@@ -675,14 +871,24 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
             return cloned;
         }
         case ASTNodeType::ARRAY_ACCESS: {
-            const ArrayAccessData& src = state->ast->GetArrayAccess(node);
-            return ASTFactory::MakeArrayAccess(state->ast, CloneNode(state, src.array),
-                                               CloneNode(state, src.index), line, col);
+            const auto src = state->ast->GetArrayAccess(node);
+            NodeRef array = CloneNode(state, src.array);
+            NodeRef index = CloneNode(state, src.index);
+            return ASTFactory::MakeArrayAccess(state->ast, array, index, line, col);
         }
         case ASTNodeType::ASSIGNMENT: {
-            const AssignmentData& src = state->ast->GetAssignment(node);
-            return ASTFactory::MakeAssignment(state->ast, CloneNode(state, src.target),
-                                              CloneNode(state, src.value), line, col,
+            const auto src = state->ast->GetAssignment(node);
+            NodeRef target = CloneNode(state, src.target);
+            NodeRef value;
+            if (src.isCompound && src.value.Type() == ASTNodeType::BINARY_OP) {
+                const auto op = state->ast->GetBinaryOp(src.value);
+                NodeRef rhs = CloneNode(state, op.right);
+                value = ASTFactory::MakeBinaryOp(state->ast, op.op, target, rhs,
+                                                 state->ast->GetLine(src.value), state->ast->GetColumn(src.value));
+            } else {
+                value = CloneNode(state, src.value);
+            }
+            return ASTFactory::MakeAssignment(state->ast, target, value, line, col,
                                               src.interpolation, src.isCompound, src.sampling);
         }
         case ASTNodeType::BLOCK: {
@@ -879,54 +1085,38 @@ static bool BindCompileTimeDecl(ComptimeState* state, NodeRef stmt, bool require
     return true;
 }
 
-// Executes a swizzle store into an eval vector binding, e.g. `tint.y = 1.0;`.
-static bool ExecuteSwizzleAssignmentIfComptime(ComptimeState* state, NodeRef stmt) {
-    const AssignmentData& assign = state->ast->GetAssignment(stmt);
-    const MemberAccessData& access = state->ast->GetMemberAccess(assign.target);
-    if (access.isModuleQualified || access.object.Type() != ASTNodeType::IDENTIFIER) return false;
-    const u32 nameHash = state->ast->GetIdentifier(access.object).name.nameHash;
-    LiteralValue vector;
-    if (!LookupBindingValue(state, nameHash, &vector)) return false;
-
-    LiteralValue value;
-    if (!EvalExpression(state, assign.value, &value)) {
-        Report(state, assign.value, "Compile-time assignment value is not a compile-time value");
-        return true;
-    }
-    if (!CompileTimeEvaluatorSoA::StoreSwizzle(&vector, access.member, value)) {
-        Report(state, stmt, "Invalid compile-time swizzle assignment: the binding must be a vector, "
-                            "the components distinct and in range, and the value match them");
-        return true;
-    }
-    UpdateBinding(state, nameHash, vector);
-    return true;
-}
-
 static bool ExecuteAssignmentIfComptime(ComptimeState* state, NodeRef stmt) {
-    const AssignmentData& assign = state->ast->GetAssignment(stmt);
+    const auto assign = state->ast->GetAssignment(stmt);
     if (IsEvalArray(state, assign.target)) {
         Report(state, assign.target, "Cannot assign to a compile-time constant array");
         return true;
     }
-    if (assign.target.Type() == ASTNodeType::MEMBER_ACCESS) {
-        return ExecuteSwizzleAssignmentIfComptime(state, stmt);
-    }
-    if (assign.target.Type() != ASTNodeType::IDENTIFIER) return false;
-    const IdentifierData& ident = state->ast->GetIdentifier(assign.target);
-    u32 index = INVALID_U32;
-    if (!LookupBindingIndex(state, ident.name.nameHash, &index)) return false;
-    if (!(state->bindings[index].flags & BINDING_HAS_VALUE)) return false;
+    EvalTarget target{};
+    if (!FindEvalTarget(state, assign.target, &target)) return false;
+    EvalStateSoA eval;
+    InitEval(state, eval);
+    if (!CaptureLanes(&eval, assign.target, &target)) return true;
 
+    const bool compound = assign.isCompound && assign.value.Type() == ASTNodeType::BINARY_OP;
+    NodeRef rhs = assign.value;
+    LiteralValue previous{};
+    if (compound) {
+        previous = target.Read(state);
+        rhs = state->ast->GetBinaryOp(assign.value).right;
+    }
     LiteralValue value;
-    if (!EvalExpression(state, assign.value, &value)) {
-        Report(state, assign.value, "Compile-time assignment value is not a compile-time value");
+    if (!CompileTimeEvaluatorSoA::CanEvaluateNode(&eval, rhs) ||
+        !CompileTimeEvaluatorSoA::EvaluateNode(&eval, rhs, &value) ||
+        (compound && !CompileTimeEvaluatorSoA::EvaluateBinaryValues(
+            &eval, state->ast->GetBinaryOp(assign.value).op, previous, value, &value))) {
+        Report(state, rhs, "Compile-time assignment value is not a compile-time value");
         return true;
     }
-    if (!CoerceLiteralToType(state->bindings[index].typeInfo, &value)) {
-        Report(state, stmt, "Type mismatch in compile-time assignment");
-        return true;
+    if (!target.Store(state, value)) {
+        Report(state, stmt, assign.target.Type() == ASTNodeType::MEMBER_ACCESS
+            ? "Invalid compile-time swizzle assignment: the value must match the selected components"
+            : "Type mismatch in compile-time assignment");
     }
-    UpdateBinding(state, ident.name.nameHash, value);
     return true;
 }
 
@@ -1245,15 +1435,13 @@ static bool ExecuteStatement(ComptimeState* state, NodeRef stmt, BlockData& outB
             if (ExecuteAssignmentIfComptime(state, stmt)) return !state->hadError;
             break;
         case ASTNodeType::UNARY_OP: {
-            const UnaryOpData& unary = state->ast->GetUnaryOp(stmt);
-            if (unary.operand.Type() == ASTNodeType::IDENTIFIER &&
-                (unary.op == UnaryOpType::PRE_INCREMENT || unary.op == UnaryOpType::POST_INCREMENT ||
-                 unary.op == UnaryOpType::PRE_DECREMENT || unary.op == UnaryOpType::POST_DECREMENT)) {
-                LiteralValue value;
-                if (LookupBindingValue(state, state->ast->GetIdentifier(unary.operand).name.nameHash, nullptr)) {
-                    if (!EvalExpression(state, stmt, &value)) Report(state, stmt, "Invalid compile-time increment or decrement");
-                    return !state->hadError;
-                }
+            const auto unary = state->ast->GetUnaryOp(stmt);
+            EvalTarget target{};
+            if (IsUpdate(unary.op) && FindEvalTarget(state, unary.operand, &target)) {
+                LiteralValue ignored;
+                if (!EvalExpression(state, stmt, &ignored))
+                    Report(state, stmt, "Invalid compile-time increment or decrement");
+                return !state->hadError;
             }
             break;
         }
@@ -1462,7 +1650,6 @@ static bool ProcessFunction(ComptimeState* state, NodeRef functionRef) {
     return true;
 }
 
-static NodeRef FindEvalCall(ComptimeState* state, NodeRef expr);
 
 static bool ProcessPass(ComptimeState* state, NodeRef passRef) {
     PassData& pass = state->ast->GetPass(passRef);
@@ -1513,44 +1700,6 @@ static bool ProcessStruct(ComptimeState* state, NodeRef structRef) {
         if (!ProcessFunction(state, structDecl.methods[i])) return false;
     }
     return true;
-}
-
-// Returns the first call to a pipeline eval function inside expr, or null.
-static NodeRef FindEvalCall(ComptimeState* state, NodeRef expr) {
-    if (expr.IsNull()) return NodeRef::Null();
-    switch (expr.Type()) {
-        case ASTNodeType::FUNCTION_CALL: {
-            const FunctionCallData& call = state->ast->GetFunctionCall(expr);
-            if (EvalFunctionHook(state, expr, nullptr, call.arguments.count, nullptr)) return expr;
-            for (u32 i = 0; i < call.arguments.count; i++) {
-                NodeRef found = FindEvalCall(state, call.arguments[i]);
-                if (found.IsValid()) return found;
-            }
-            return NodeRef::Null();
-        }
-        case ASTNodeType::BINARY_OP: {
-            const BinaryOpData& op = state->ast->GetBinaryOp(expr);
-            NodeRef found = FindEvalCall(state, op.left);
-            return found.IsValid() ? found : FindEvalCall(state, op.right);
-        }
-        case ASTNodeType::UNARY_OP:
-            return FindEvalCall(state, state->ast->GetUnaryOp(expr).operand);
-        case ASTNodeType::TERNARY_EXPRESSION: {
-            const TernaryExprData& ternary = state->ast->GetTernaryExpression(expr);
-            NodeRef found = FindEvalCall(state, ternary.condition);
-            if (found.IsNull()) found = FindEvalCall(state, ternary.trueExpr);
-            return found.IsValid() ? found : FindEvalCall(state, ternary.falseExpr);
-        }
-        case ASTNodeType::MEMBER_ACCESS:
-            return FindEvalCall(state, state->ast->GetMemberAccess(expr).object);
-        case ASTNodeType::ARRAY_ACCESS: {
-            const ArrayAccessData& access = state->ast->GetArrayAccess(expr);
-            NodeRef found = FindEvalCall(state, access.array);
-            return found.IsValid() ? found : FindEvalCall(state, access.index);
-        }
-        default:
-            return NodeRef::Null();
-    }
 }
 
 static const char* CopyMessage(ComptimeState* state, const std::string& message) {

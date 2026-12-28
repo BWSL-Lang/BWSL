@@ -202,7 +202,7 @@ void CompileTimeEvaluatorSoA::Init(EvalStateSoA* state, Parser* parser, AST* ast
     state->iterationCount = 0;
     state->comptimeUser = nullptr;
     state->lookupComptimeBinding = nullptr;
-    state->updateComptimeBinding = nullptr;
+    state->evaluateComptimeUpdate = nullptr;
     state->evaluateComptimeArray = nullptr;
     state->evaluateComptimeFunction = nullptr;
 }
@@ -514,6 +514,12 @@ bool CompileTimeEvaluatorSoA::EvaluateBinaryOp(EvalStateSoA* state, NodeRef node
     }
     if (!EvaluateNode(state, binOp.right, &rightVal)) return false;
 
+    return EvaluateBinaryValues(state, binOp.op, leftVal, rightVal, outValue);
+}
+
+bool CompileTimeEvaluatorSoA::EvaluateBinaryValues(EvalStateSoA* state, BinaryOpType op,
+                                                  LiteralValue leftVal, LiteralValue rightVal,
+                                                  LiteralValue* outValue) {
     // A uint scalar beside a float scalar promotes to float, like an int does
     // below, and takes the scalar float path (comparisons and % included).
     if (leftVal.type == LiteralValue::UINT && rightVal.type == LiteralValue::FLOAT) {
@@ -526,7 +532,7 @@ bool CompileTimeEvaluatorSoA::EvaluateBinaryOp(EvalStateSoA* state, NodeRef node
 
     if (leftVal.IsVector() || rightVal.IsVector() ||
         leftVal.type == LiteralValue::UINT || rightVal.type == LiteralValue::UINT) {
-        return EvaluateLaneBinaryOp(state, binOp.op, leftVal, rightVal, outValue);
+        return EvaluateLaneBinaryOp(state, op, leftVal, rightVal, outValue);
     }
 
     // Type coercion: promote int to float if needed
@@ -541,15 +547,15 @@ bool CompileTimeEvaluatorSoA::EvaluateBinaryOp(EvalStateSoA* state, NodeRef node
     // Perform operation based on types
     if (leftVal.type == LiteralValue::INT && rightVal.type == LiteralValue::INT) {
         int result;
-        if (!PerformIntOp(binOp.op, leftVal.intValue, rightVal.intValue, &result)) {
+        if (!PerformIntOp(op, leftVal.intValue, rightVal.intValue, &result)) {
             SetError(state, "Integer operation failed (division by zero?)");
             return false;
         }
 
         // Comparison operators return bool
-        if (binOp.op == BinaryOpType::EQUALS || binOp.op == BinaryOpType::NOT_EQUALS ||
-            binOp.op == BinaryOpType::LESS || binOp.op == BinaryOpType::GREATER ||
-            binOp.op == BinaryOpType::LESS_EQUAL || binOp.op == BinaryOpType::GREATER_EQUAL) {
+        if (op == BinaryOpType::EQUALS || op == BinaryOpType::NOT_EQUALS ||
+            op == BinaryOpType::LESS || op == BinaryOpType::GREATER ||
+            op == BinaryOpType::LESS_EQUAL || op == BinaryOpType::GREATER_EQUAL) {
             outValue->type = LiteralValue::BOOL;
             outValue->boolValue = (result != 0);
         } else {
@@ -560,11 +566,11 @@ bool CompileTimeEvaluatorSoA::EvaluateBinaryOp(EvalStateSoA* state, NodeRef node
 
     } else if (leftVal.type == LiteralValue::FLOAT && rightVal.type == LiteralValue::FLOAT) {
         // Handle comparison operators separately
-        if (binOp.op == BinaryOpType::EQUALS || binOp.op == BinaryOpType::NOT_EQUALS ||
-            binOp.op == BinaryOpType::LESS || binOp.op == BinaryOpType::GREATER ||
-            binOp.op == BinaryOpType::LESS_EQUAL || binOp.op == BinaryOpType::GREATER_EQUAL) {
+        if (op == BinaryOpType::EQUALS || op == BinaryOpType::NOT_EQUALS ||
+            op == BinaryOpType::LESS || op == BinaryOpType::GREATER ||
+            op == BinaryOpType::LESS_EQUAL || op == BinaryOpType::GREATER_EQUAL) {
             bool result = false;
-            switch (binOp.op) {
+            switch (op) {
                 case BinaryOpType::EQUALS: result = (leftVal.floatValue == rightVal.floatValue); break;
                 case BinaryOpType::NOT_EQUALS: result = (leftVal.floatValue != rightVal.floatValue); break;
                 case BinaryOpType::LESS: result = (leftVal.floatValue < rightVal.floatValue); break;
@@ -579,7 +585,7 @@ bool CompileTimeEvaluatorSoA::EvaluateBinaryOp(EvalStateSoA* state, NodeRef node
         }
 
         float result;
-        if (!PerformFloatOp(binOp.op, leftVal.floatValue, rightVal.floatValue, &result)) {
+        if (!PerformFloatOp(op, leftVal.floatValue, rightVal.floatValue, &result)) {
             SetError(state, "Float operation failed");
             return false;
         }
@@ -589,7 +595,7 @@ bool CompileTimeEvaluatorSoA::EvaluateBinaryOp(EvalStateSoA* state, NodeRef node
 
     } else if (leftVal.type == LiteralValue::BOOL && rightVal.type == LiteralValue::BOOL) {
         bool result;
-        if (!PerformBoolOp(binOp.op, leftVal.boolValue, rightVal.boolValue, &result)) {
+        if (!PerformBoolOp(op, leftVal.boolValue, rightVal.boolValue, &result)) {
             SetError(state, "Boolean operation failed");
             return false;
         }
@@ -605,24 +611,13 @@ bool CompileTimeEvaluatorSoA::EvaluateBinaryOp(EvalStateSoA* state, NodeRef node
 bool CompileTimeEvaluatorSoA::EvaluateUnaryOp(EvalStateSoA* state, NodeRef node, LiteralValue* outValue) {
     const UnaryOpData& unaryOp = state->ast->GetUnaryOp(node);
 
-    LiteralValue operandVal;
-    if (!EvaluateNode(state, unaryOp.operand, &operandVal)) return false;
-
     if (unaryOp.op == UnaryOpType::PRE_INCREMENT || unaryOp.op == UnaryOpType::POST_INCREMENT ||
         unaryOp.op == UnaryOpType::PRE_DECREMENT || unaryOp.op == UnaryOpType::POST_DECREMENT) {
-        if (!state->updateComptimeBinding || unaryOp.operand.Type() != ASTNodeType::IDENTIFIER) return false;
-        bool increment = unaryOp.op == UnaryOpType::PRE_INCREMENT || unaryOp.op == UnaryOpType::POST_INCREMENT;
-        LiteralValue updated = operandVal;
-        if (updated.type == LiteralValue::INT) updated.intValue = (int)((u32)updated.intValue + (increment ? 1u : ~0u));
-        else if (updated.type == LiteralValue::UINT) updated.uintValue += increment ? 1u : ~0u;
-        else if (updated.type == LiteralValue::FLOAT) updated.floatValue += increment ? 1.0f : -1.0f;
-        else return false;
-        if (!state->updateComptimeBinding(state->comptimeUser,
-                state->ast->GetIdentifier(unaryOp.operand).name.nameHash, updated)) return false;
-        *outValue = unaryOp.op == UnaryOpType::POST_INCREMENT || unaryOp.op == UnaryOpType::POST_DECREMENT
-            ? operandVal : updated;
-        return true;
+        return state->evaluateComptimeUpdate && state->evaluateComptimeUpdate(state, node, outValue);
     }
+
+    LiteralValue operandVal;
+    if (!EvaluateNode(state, unaryOp.operand, &operandVal)) return false;
 
     if (operandVal.IsVector() || operandVal.type == LiteralValue::UINT) {
         return EvaluateLaneUnaryOp(state, unaryOp.op, operandVal, outValue);
@@ -768,11 +763,11 @@ bool CompileTimeEvaluatorSoA::EvaluateLaneUnaryOp(EvalStateSoA* state, UnaryOpTy
     return true;
 }
 
-LiteralValue CompileTimeEvaluatorSoA::VectorElement(const LiteralValue& vector, u32 index) {
+LiteralValue CompileTimeEvaluatorSoA::ReadLanes(const LiteralValue& vector, const u8* lanes, u32 length) {
     LiteralValue result{};
     const auto kind = GetLaneKind(vector.type);
-    result.type = MakeLaneType(kind, 1);
-    CopyLane(kind, vector, index, &result, 0);
+    result.type = MakeLaneType(kind, length);
+    for (u32 i = 0; i < length; ++i) CopyLane(kind, vector, lanes[i], &result, i);
     return result;
 }
 
@@ -789,33 +784,18 @@ bool CompileTimeEvaluatorSoA::EvaluateSwizzle(EvalStateSoA* state, NodeRef node,
         SetError(state, "Non-module member access cannot be evaluated at compile time");
         return false;
     }
-    LiteralValue result{};
-    result.type = MakeLaneType(kind, length);
     for (u32 i = 0; i < length; i++) {
         if (indices[i] >= object.VectorSize()) {
             SetError(state, "Swizzle component is out of range");
             return false;
         }
-        CopyLane(kind, object, indices[i], &result, i);
     }
-    *outValue = result;
+    *outValue = ReadLanes(object, indices, length);
     return true;
 }
 
-bool CompileTimeEvaluatorSoA::StoreSwizzle(LiteralValue* vector, ArenaString member, LiteralValue value) {
+bool CompileTimeEvaluatorSoA::StoreLanes(LiteralValue* vector, const u8* indices, u32 length, LiteralValue value) {
     const LaneKind kind = GetLaneKind(vector->type);
-    u8 indices[4] = {};
-    u32 length = 0;
-    if (!vector->IsVector() ||
-        !Utils::DecodeSwizzleByHash(member.nameHash, member.nameLength, indices, &length)) {
-        return false;
-    }
-    for (u32 i = 0; i < length; i++) {
-        if (indices[i] >= vector->VectorSize()) return false;
-        for (u32 j = 0; j < i; j++) {
-            if (indices[i] == indices[j]) return false;
-        }
-    }
     if (length == 1) {
         if (!ConvertScalarLane(&value, kind)) return false;
     } else if (value.type != MakeLaneType(kind, length)) {
