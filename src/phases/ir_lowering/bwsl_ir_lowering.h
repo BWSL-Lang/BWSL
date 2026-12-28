@@ -408,21 +408,14 @@ struct IRLowering {
   u32 loopDepth = 0;
   u32 switchDepth = 0;
 
-  // Loop break/continue target stack (for break/skip statements)
-  // These are instruction indices that will be patched when the loop ends
-  static constexpr u32 MAX_LOOP_NESTING = 16;
-  u32 breakTargetStack[MAX_LOOP_NESTING]; // Stack of break target slots (to be
-                                          // patched)
-  u32 continueTargetStack[MAX_LOOP_NESTING]; // Stack of continue target
-                                             // instruction indices
-  u32 loopStackDepth = 0;
-
-  // Lists of break/skip jumps that need patching when loop ends
-  static constexpr u32 MAX_BREAKS_PER_LOOP = 32;
-  u32 pendingBreaks[MAX_LOOP_NESTING][MAX_BREAKS_PER_LOOP];
-  u32 pendingBreakCounts[MAX_LOOP_NESTING] = {0};
-  u32 pendingSkips[MAX_LOOP_NESTING][MAX_BREAKS_PER_LOOP];
-  u32 pendingSkipCounts[MAX_LOOP_NESTING] = {0};
+  // Each loop owns the suffix starting at its marker. Popping an inner
+  // loop patches just its exits and reuses their storage for later jumps.
+  struct LoopExit {
+    u32 instruction;
+    bool isSkip;
+  };
+  PoolArray<u32> loopExitStarts;
+  PoolArray<LoopExit> loopExits;
 
   // Current pipeline for attribute lookup
   NodeRef currentPipeline;
