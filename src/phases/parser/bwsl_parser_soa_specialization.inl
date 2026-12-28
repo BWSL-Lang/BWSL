@@ -594,30 +594,16 @@ NodeRef Parser::ClonePassWithParamsAndRemap(NodeRef passRef, const ParamSubstitu
 
     for (u32 i = 0; i < srcPass.functions.count; i++) {
         NodeRef fnRef = srcPass.functions[i];
-        const FunctionDeclData& srcFn = ast->GetFunction(fnRef);
-        std::string fnName = srcFn.name.ToString();
-        if (fnName.empty() && !srcFn.name.isHashOnly()) {
-            fnName = srcFn.name.ToString(sourceBase());
-        }
-        NodeRef newFn = ASTFactory::MakeFunction(ast, fnName, srcFn.returnType,
-                                                ast->GetLine(fnRef), ast->GetColumn(fnRef));
+        const NodeRef body = ast->GetFunction(fnRef).body;
+        NodeRef newFn = ASTFactory::CopyFunctionSignature(ast, fnRef);
         FunctionDeclData& dstFn = ast->GetFunction(newFn);
-        for (u32 j = 0; j < srcFn.parameters.count; j++) {
-            dstFn.parameters.Push(arena, srcFn.parameters[j]);
-        }
-        dstFn.parameterPositions = srcFn.parameterPositions;
-        dstFn.parameterArraySizes = srcFn.parameterArraySizes;
-        dstFn.parameterIsPointer = srcFn.parameterIsPointer;
-        dstFn.returnTypePosition = srcFn.returnTypePosition;
-        dstFn.returnTypeNameHash = srcFn.returnTypeNameHash;
-        dstFn.isEval = srcFn.isEval;
-        if (srcFn.body.IsValid() &&
-            (srcFn.body.Type() == ASTNodeType::VERTEX_STAGE ||
-             srcFn.body.Type() == ASTNodeType::FRAGMENT_STAGE ||
-             srcFn.body.Type() == ASTNodeType::COMPUTE_STAGE)) {
-            dstFn.body = CloneShaderStageWithParams(srcFn.body, subs, subCount);
+        if (body.IsValid() &&
+            (body.Type() == ASTNodeType::VERTEX_STAGE ||
+             body.Type() == ASTNodeType::FRAGMENT_STAGE ||
+             body.Type() == ASTNodeType::COMPUTE_STAGE)) {
+            dstFn.body = CloneShaderStageWithParams(body, subs, subCount);
         } else {
-            dstFn.body = CloneNodeWithParams(srcFn.body, subs, subCount);
+            dstFn.body = CloneNodeWithParams(body, subs, subCount);
         }
         dstPass.functions.Push(arena, newFn);
     }
@@ -1081,24 +1067,10 @@ NodeRef Parser::ClonePassWithActiveVariants(NodeRef passRef) {
 
     for (u32 i = 0; i < srcPass.functions.count; i++) {
         NodeRef fnRef = srcPass.functions[i];
-        const FunctionDeclData& srcFn = ast->GetFunction(fnRef);
-        std::string fnName = srcFn.name.ToString();
-        if (fnName.empty() && !srcFn.name.isHashOnly()) {
-            fnName = srcFn.name.ToString(sourceBase());
-        }
-        NodeRef newFn = ASTFactory::MakeFunction(ast, fnName, srcFn.returnType,
-                                                ast->GetLine(fnRef), ast->GetColumn(fnRef));
+        const NodeRef body = ast->GetFunction(fnRef).body;
+        NodeRef newFn = ASTFactory::CopyFunctionSignature(ast, fnRef);
         FunctionDeclData& dstFn = ast->GetFunction(newFn);
-        for (u32 j = 0; j < srcFn.parameters.count; j++) {
-            dstFn.parameters.Push(arena, srcFn.parameters[j]);
-        }
-        dstFn.parameterPositions = srcFn.parameterPositions;
-        dstFn.parameterArraySizes = srcFn.parameterArraySizes;
-        dstFn.parameterIsPointer = srcFn.parameterIsPointer;
-        dstFn.returnTypePosition = srcFn.returnTypePosition;
-        dstFn.returnTypeNameHash = srcFn.returnTypeNameHash;
-        dstFn.isEval = srcFn.isEval;
-        dstFn.body = CloneNodeWithParams(srcFn.body, nullptr, 0);
+        dstFn.body = CloneNodeWithParams(body, nullptr, 0);
         dstPass.functions.Push(arena, newFn);
     }
 
@@ -1218,24 +1190,10 @@ NodeRef Parser::SpecializePipelineForVariants(NodeRef pipeline,
 
     for (u32 i = 0; i < srcPipeline.functions.count; i++) {
         NodeRef fnRef = srcPipeline.functions[i];
-        const FunctionDeclData& srcFn = ast->GetFunction(fnRef);
-        std::string fnName = srcFn.name.ToString();
-        if (fnName.empty() && !srcFn.name.isHashOnly()) {
-            fnName = srcFn.name.ToString(sourceBase());
-        }
-        NodeRef newFn = ASTFactory::MakeFunction(ast, fnName, srcFn.returnType,
-                                                ast->GetLine(fnRef), ast->GetColumn(fnRef));
+        const NodeRef body = ast->GetFunction(fnRef).body;
+        NodeRef newFn = ASTFactory::CopyFunctionSignature(ast, fnRef);
         FunctionDeclData& dstFn = ast->GetFunction(newFn);
-        for (u32 j = 0; j < srcFn.parameters.count; j++) {
-            dstFn.parameters.Push(arena, srcFn.parameters[j]);
-        }
-        dstFn.parameterPositions = srcFn.parameterPositions;
-        dstFn.parameterArraySizes = srcFn.parameterArraySizes;
-        dstFn.parameterIsPointer = srcFn.parameterIsPointer;
-        dstFn.returnTypePosition = srcFn.returnTypePosition;
-        dstFn.returnTypeNameHash = srcFn.returnTypeNameHash;
-        dstFn.isEval = srcFn.isEval;
-        dstFn.body = CloneNodeWithParams(srcFn.body, nullptr, 0);
+        dstFn.body = CloneNodeWithParams(body, nullptr, 0);
         dstPipeline.functions.Push(arena, newFn);
     }
 

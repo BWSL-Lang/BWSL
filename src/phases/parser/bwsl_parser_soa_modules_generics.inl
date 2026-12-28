@@ -136,14 +136,9 @@ void Parser::ParseModuleBody(NodeRef module, const ArenaString& moduleNameArena,
             if (func.IsValid()) {
                 const FunctionDeclData& decl = ast->GetFunction(func);
 
-                // Check if this is a generic function (already registered in ParseFunction)
-                // by looking for it in genericFunctions array
-                GenericFunctionData* gfn = SymbolTable::FindGenericFunction(&symbolTable, decl.name.nameHash);
-                if (gfn != nullptr) {
-                    // Generic function - already registered, just add to module's function list
+                if (decl.genericIndex != UINT32_MAX) {
+                    // Templates are instantiated on demand from the owning scope.
                     ast->GetModule(module).functions.Push(arena, func);
-                    // Note: Generic functions don't get AddModuleFunction symbol entry
-                    // They'll be instantiated on demand during IR lowering
                 } else {
                     // Regular function
                     std::vector<OverloadTypeMask> paramMasks;

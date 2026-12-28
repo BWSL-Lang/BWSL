@@ -245,6 +245,16 @@ scale :: (FloatVectors v, float s) -> FloatVectors {
 Constraints currently support unions of built-in types and previously defined
 constraints.
 
+Each named constraint binds one concrete type per call. Repeated occurrences
+must agree, including the pointee of a pointer parameter. Different constraint
+names can bind independently even when their allowed types coincide. A
+constrained return type must also appear on a parameter. Inside the body,
+the binding applies to local types, array elements, and constructors.
+
+Generic overloads must match the argument count, pointer qualifiers, and
+concrete parameters as well as the constraints. Each overload and each
+instantiated pass body has independent specializations.
+
 ## Type Pattern Dispatch
 
 Generic function bodies may use type-arm dispatch:

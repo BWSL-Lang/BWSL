@@ -852,78 +852,25 @@ namespace {
         funcData.astNodeIndex = functionRef.packed;
     }
 
-    // Check if any parameter type is a constraint (making this a generic function)
-    // Returns true if at least one parameter uses a constraint type
-    // Also fills outConstraintInfo with constraint masks for each parameter
-    bool CheckForConstrainedParams(
-        SymbolTableData* table,
-        const ArenaArray<std::pair<ArenaString, ArenaString>>& params,
-        std::vector<TypeMask>& outConstraintMasks,
-        std::vector<bool>& outIsConstrained
-    ) {
-        bool hasAnyConstrained = false;
-        outConstraintMasks.clear();
-        outIsConstrained.clear();
-        outConstraintMasks.reserve(params.count);
-        outIsConstrained.reserve(params.count);
-
-        for (u32 i = 0; i < params.count; i++) {
-            const ArenaString& typeName = params[i].second;
-            TypeMask mask = SymbolTable::LookupConstraint(table, typeName);
-
-            outConstraintMasks.push_back(mask);
-            outIsConstrained.push_back(mask != 0);
-
-            if (mask != 0) {
-                hasAnyConstrained = true;
+    // Resolve constraints once, while the declaration's scope is active.
+    // The usual non-generic case needs no allocation.
+    bool BindFunctionConstraints(AST* ast, SymbolTableData* table, FunctionDeclData& decl) {
+        ArenaArray<GenericParameter> params;
+        for (u32 i = 0; i < decl.parameters.count; ++i) {
+            const ArenaString name = decl.parameters[i].second;
+            const TypeMask allowed = SymbolTable::LookupConstraint(table, name);
+            if (!allowed) continue;
+            if (!params.count) {
+                params.Init(ast->arena, decl.parameters.count);
+                for (u32 j = 0; j < decl.parameters.count; ++j) params.Push(ast->arena, {});
             }
+            u32 first = 0;
+            while (first < i && decl.parameters[first].second.nameHash != name.nameHash) ++first;
+            params[i] = {allowed, first};
         }
-
-        return hasAnyConstrained;
-    }
-
-    // Fill GenericFunctionData from parsed function declaration
-    void FillGenericFunctionData(
-        SymbolTableData* table,
-        BWSL_Arena* arena,
-        const FunctionDeclData& decl,
-        NodeRef functionRef,
-        const std::vector<TypeMask>& constraintMasks,
-        const std::vector<bool>& isConstrained
-    ) {
-        GenericFunctionData gfn;
-        gfn.name = decl.name;
-        gfn.nameHash = decl.name.nameHash;
-        gfn.astNodeIndex = functionRef.packed;
-        gfn.isEval = false;
-
-        // Initialize parameters array
-        gfn.parameters.Init(arena, decl.parameters.count);
-        for (u32 i = 0; i < decl.parameters.count; i++) {
-            GenericParamInfo info;
-            info.name = decl.parameters[i].first;
-            info.typeName = decl.parameters[i].second;
-            info.constraintMask = constraintMasks[i];
-            info.isConstrained = isConstrained[i];
-            info.isPointer = IsPointerParameter(decl, i);
-            gfn.parameters.Push(arena, info);
-        }
-
-        SymbolTable::AddGenericFunction(table, gfn);
-    }
-
-    // Find which parameter index a return type constraint matches (for -> T style returns)
-    s32 FindMatchingParamForReturn(
-        const ArenaArray<std::pair<ArenaString, ArenaString>>& params,
-        const ArenaString& returnTypeName,
-        const std::vector<bool>& isConstrained
-    ) {
-        for (u32 i = 0; i < params.count; i++) {
-            if (isConstrained[i] && params[i].second.nameHash == returnTypeName.nameHash) {
-                return static_cast<s32>(i);
-            }
-        }
-        return -1;  // Not matching any parameter
+        if (!params.count) return false;
+        ast->BindGenericParameters(decl, params);
+        return true;
     }
 }
 

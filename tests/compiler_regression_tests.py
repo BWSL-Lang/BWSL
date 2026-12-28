@@ -297,7 +297,7 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         res = _run([compiler, src, "-modules", mods, "-gles", "-validation", "strict", "-o", out], root)
         check("function_over_16_params", res.returncode == 0, res.stdout)
 
-        # 2b. Generic function with >16 parameters exercises TryResolveGenericFunction pool path.
+        # 2b. Generic function with >16 parameters exercises the large argument path.
         gparams = ", ".join(f"T p{i}" for i in range(18))
         gexpr = " + ".join(f"p{i}" for i in range(18))
         gargs = ", ".join(f"{float(i)}" for i in range(18))

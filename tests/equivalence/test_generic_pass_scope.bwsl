@@ -1,0 +1,17 @@
+pipeline GenericPassScope {
+    constraint Num = int | float;
+    resources { output: buffer<int> }
+
+    score :: (Num x) -> int { return int(x) + 100; }
+
+    pass "P" {
+        use resources { output }
+        score :: (Num x) -> int { return int(x) + 1; }
+        score :: (int x) -> int { return x + 7; }
+
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            resources.output[i] = score(int(i)) * 10 + score(float(i));
+        }
+    }
+}

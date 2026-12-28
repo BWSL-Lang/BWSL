@@ -351,21 +351,50 @@ inline void IRLowering::ReportNonLocalPointerVariable(u16 source) {
   }
 }
 
-inline bool IRLowering::ReportPointerArgumentMismatch(
+inline OverloadTypeMask IRLowering::ParameterMask(
+    const FunctionDeclData &fn, u32 index, const OverloadTypeMask *arguments) {
+  OverloadTypeMask types = 0;
+  if (fn.genericIndex != UINT32_MAX) {
+    const auto &param = ast->genericSignatures[fn.genericIndex].parameters[index];
+    types = param.allowedTypes;
+    // A repeated constraint denotes one concrete type. Value and pointer
+    // occurrences share the type, but each keeps its own pointer qualifier.
+    if (types && param.first != index)
+      types = arguments[param.first] & ~OVERLOAD_POINTER_MASK;
+  }
+  if (!types)
+    types = MakeOverloadMaskFromResolvedTypeHash(fn.parameters[index].second.nameHash);
+  return IsPointerParameter(fn, index) ? types | OVERLOAD_POINTER_MASK : types;
+}
+
+inline bool IRLowering::ReportArgumentMismatch(
     const FunctionCallData &call, const FunctionDeclData &function,
     const OverloadTypeMask *argMasks, u32 argCount) {
   if (function.parameters.count != argCount) return false;
   u32 mismatch = argCount;
   for (u32 i = 0; i < argCount; i++) {
-    OverloadTypeMask paramMask = MakeOverloadMaskFromResolvedTypeHash(
-        function.parameters[i].second.nameHash);
-    if (IsPointerParameter(function, i)) paramMask |= OVERLOAD_POINTER_MASK;
+    const OverloadTypeMask paramMask = ParameterMask(function, i, argMasks);
     if (OverloadMaskMatches(paramMask, argMasks[i])) continue;
     bool pointerInvolved =
         ((paramMask | argMasks[i]) & OVERLOAD_POINTER_MASK) != 0;
-    // Another argument has a plain value-type mismatch, which the general
-    // "Function not found" diagnostic covers.
-    if (!pointerInvolved) return false;
+    if (!pointerInvolved) {
+      if (function.genericIndex == UINT32_MAX) return false;
+      const auto &param = ast->genericSignatures[function.genericIndex].parameters[i];
+      auto name = ReverseLookup::GetString(function.name.nameHash);
+      auto type = ReverseLookup::GetString(function.parameters[i].second.nameHash);
+      char message[384];
+      if (param.allowedTypes && param.first != i) {
+        snprintf(message, sizeof(message),
+                 "Error: arguments %u and %u of '%s' must agree on the type of '%s'\n",
+                 param.first + 1, i + 1, name.c_str(), type.c_str());
+      } else {
+        snprintf(message, sizeof(message),
+                 "Error: no matching overload of '%s'. Argument %u does not match '%s' in this candidate\n",
+                 name.c_str(), i + 1, type.c_str());
+      }
+      ReportErrorAt(i < call.arguments.count ? call.arguments[i] : NodeRef::Null(), message);
+      return true;
+    }
     if (mismatch == argCount) mismatch = i;
   }
   if (mismatch == argCount) return false;
@@ -446,8 +475,8 @@ inline bool IRLowering::ReportStructMethodPointerMismatch(
     NodeRef methodRef;
     methodRef.packed = method.astNodeIndex;
     if (methodRef.Type() != ASTNodeType::FUNCTION) continue;
-    return ReportPointerArgumentMismatch(call, ast->GetFunction(methodRef),
-                                         argMasks, argCount);
+    return ReportArgumentMismatch(call, ast->GetFunction(methodRef),
+                                  argMasks, argCount);
   }
   return false;
 }
@@ -2133,46 +2162,42 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
   NodeRef funcRef;
   u32 foundModuleIndex =
       0xFFFFFFFF; // Track which module we found the function in
-  std::vector<OverloadTypeMask> argMasks;
-  argMasks.reserve(argCount);
   // Texture and sampler handles aren't real registers, so their type comes
   // from the argument expression; a texture handle would otherwise read as
   // a uint constant and match no texture2D parameter.
   CoreType stackHandleTypes[16];
+  OverloadTypeMask stackMasks[16];
+  std::vector<CoreType> extraHandles;
+  std::vector<OverloadTypeMask> extraMasks;
   CoreType *argHandleTypes = stackHandleTypes;
+  OverloadTypeMask *argMasks = stackMasks;
   if (argCount > 16) {
-    argHandleTypes = static_cast<CoreType *>(
-        pool->Allocate(argCount * sizeof(CoreType), alignof(CoreType)));
-    if (!argHandleTypes) {
-      return 0xFFFF;
-    }
+    extraHandles.resize(argCount);
+    extraMasks.resize(argCount);
+    argHandleTypes = extraHandles.data();
+    argMasks = extraMasks.data();
   }
   for (u32 i = 0; i < argCount; i++) {
     argHandleTypes[i] = i < call.arguments.count
                             ? GetResourceHandleType(call.arguments[i], args[i])
                             : CoreType::INVALID;
     if (argHandleTypes[i] != CoreType::INVALID) {
-      argMasks.push_back(MakeOverloadMask(argHandleTypes[i]));
+      argMasks[i] = MakeOverloadMask(argHandleTypes[i]);
       continue;
     }
-    argMasks.push_back(ArgumentOverloadMask(
-        i < call.arguments.count ? call.arguments[i] : NodeRef::Null(), args[i]));
+    argMasks[i] = ArgumentOverloadMask(
+        i < call.arguments.count ? call.arguments[i] : NodeRef::Null(), args[i]);
   }
 
-  // The first same-named candidate with the right arity that was rejected,
-  // for a pointer-specific diagnostic when nothing matches.
+  // Keep the first same-named candidate with the right arity for an
+  // argument diagnostic if no overload matches.
   NodeRef rejectedCandidate = NodeRef::Null();
   auto matchesSignature = [&](const FunctionDeclData &fn, NodeRef fnRef) -> bool {
     if (fn.parameters.count != argCount)
       return false;
     for (u32 i = 0; i < argCount; i++) {
-      OverloadTypeMask paramMask = MakeOverloadMaskFromResolvedTypeHash(
-          fn.parameters[i].second.nameHash);
-      if (IsPointerParameter(fn, i)) paramMask |= OVERLOAD_POINTER_MASK;
+      const OverloadTypeMask paramMask = ParameterMask(fn, i, argMasks);
       if (!OverloadMaskMatches(paramMask, argMasks[i])) {
-        // Overload rejection is normal during resolution — caller
-        // tries multiple candidates. Downstream "Function not found"
-        // error covers the truly-unresolvable case.
         if (rejectedCandidate.IsNull()) rejectedCandidate = fnRef;
         return false;
       }
@@ -2213,140 +2238,68 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
         AliasOwnerKind(), AliasOwnerModuleIndex());
   }
 
-  if (targetModuleIndex != 0xFFFFFFFF &&
-      targetModuleIndex < ast->modules.count) {
-    // Module-qualified call - search in the module's function list
-    const ModuleNodeData &module = ast->modules[targetModuleIndex];
-
-    for (u32 i = 0; i < module.functions.count; i++) {
-      NodeRef fnRef = module.functions[i];
-      if (fnRef.Type() == ASTNodeType::FUNCTION) {
-        const FunctionDeclData &fn = ast->GetFunction(fnRef);
-        if (fn.name.nameHash == call.name.nameHash && matchesSignature(fn, fnRef)) {
-          funcRef = fnRef;
-          foundModuleIndex = targetModuleIndex;
-          break;
+  // Search only declarations visible at this call. Prefer an exact
+  // non-generic overload, then instantiate the first matching template.
+  NodeRef generic;
+  u32 genericModule = UINT32_MAX;
+  auto search = [&](const ArenaArray<NodeRef> &functions, u32 nameHash, u32 owner) {
+    if (funcRef.IsValid()) return;
+    for (u32 i = 0; i < functions.count; ++i) {
+      NodeRef candidate = functions[i];
+      if (candidate.Type() != ASTNodeType::FUNCTION) continue;
+      const auto &fn = ast->GetFunction(candidate);
+      if (fn.name.nameHash != nameHash || !matchesSignature(fn, candidate)) continue;
+      if (fn.genericIndex != UINT32_MAX) {
+        if (generic.IsNull()) {
+          generic = candidate;
+          genericModule = owner;
         }
+        continue;
       }
-    }
-  }
-
-  // Also try looking up by qualified hash in all modules
-  if (funcRef.IsNull() && call.moduleQualifiedHash != 0) {
-    for (u32 m = 0; m < ast->modules.count; m++) {
-      const ModuleNodeData &module = ast->modules[m];
-
-      for (u32 i = 0; i < module.functions.count; i++) {
-        NodeRef fnRef = module.functions[i];
-        if (fnRef.Type() == ASTNodeType::FUNCTION) {
-          const FunctionDeclData &fn = ast->GetFunction(fnRef);
-          if (fn.name.nameHash == call.moduleQualifiedHash) {
-            if (!matchesSignature(fn, fnRef)) {
-              continue;
-            }
-            funcRef = fnRef;
-            foundModuleIndex = m;
-            break;
-          }
-        }
-      }
-      if (!funcRef.IsNull())
-        break;
-    }
-  }
-
-  // For unqualified calls during inlining, search in the current inline
-  // module
-  if (funcRef.IsNull() && inlineModuleIndex != 0xFFFFFFFF &&
-      inlineModuleIndex < ast->modules.count) {
-    const ModuleNodeData &module = ast->modules[inlineModuleIndex];
-    for (u32 i = 0; i < module.functions.count; i++) {
-      NodeRef fnRef = module.functions[i];
-      if (fnRef.Type() == ASTNodeType::FUNCTION) {
-        const FunctionDeclData &fn = ast->GetFunction(fnRef);
-        if (fn.name.nameHash == call.name.nameHash && matchesSignature(fn, fnRef)) {
-          funcRef = fnRef;
-          foundModuleIndex = inlineModuleIndex;
-          break;
-        }
-      }
-    }
-  }
-
-  auto searchImportedModule = [&](u32 moduleIndex) {
-    if (!funcRef.IsNull() || moduleIndex >= ast->modules.count) {
+      funcRef = candidate;
+      foundModuleIndex = owner;
       return;
     }
-    const ModuleNodeData &module = ast->modules[moduleIndex];
-    for (u32 i = 0; i < module.functions.count; i++) {
-      NodeRef fnRef = module.functions[i];
-      if (fnRef.Type() == ASTNodeType::FUNCTION) {
-        const FunctionDeclData &fn = ast->GetFunction(fnRef);
-        if (fn.name.nameHash == call.name.nameHash && matchesSignature(fn, fnRef)) {
-          funcRef = fnRef;
-          foundModuleIndex = moduleIndex;
-          break;
-        }
+  };
+
+  if (targetModuleIndex < ast->modules.count) {
+    search(ast->modules[targetModuleIndex].functions, call.name.nameHash, targetModuleIndex);
+  }
+  if (funcRef.IsNull() && call.moduleQualifiedHash) {
+    for (u32 m = 0; m < ast->modules.count && funcRef.IsNull(); ++m)
+      search(ast->modules[m].functions, call.moduleQualifiedHash, m);
+  }
+
+  if (call.moduleObject.IsNull() && targetModuleIndex == UINT32_MAX) {
+    auto searchUsingList = [&](const ArenaArray<ArenaString> &imports) {
+      for (u32 i = 0; i < imports.count && funcRef.IsNull(); ++i) {
+        u32 index = SymbolTable::FindModuleByHash(
+            const_cast<SymbolTableData *>(symbols), imports[i].nameHash);
+        if (index < ast->modules.count)
+          search(ast->modules[index].functions, call.name.nameHash, index);
       }
-    }
-  };
-
-  auto searchUsingList = [&](const ArenaArray<ArenaString> &usingImports) {
-    for (u32 i = 0; i < usingImports.count && funcRef.IsNull(); i++) {
-      u32 moduleIndex = SymbolTable::FindModuleByHash(
-          const_cast<SymbolTableData *>(symbols), usingImports[i].nameHash);
-      searchImportedModule(moduleIndex);
-    }
-  };
-
-  if (funcRef.IsNull() && call.moduleObject.IsNull()) {
-    if (inlineModuleIndex != 0xFFFFFFFF &&
-        inlineModuleIndex < ast->modules.count) {
-      searchUsingList(ast->modules[inlineModuleIndex].usingImports);
-    } else if (!currentPipeline.IsNull()) {
+    };
+    if (inlineModuleIndex < ast->modules.count) {
+      const auto &module = ast->modules[inlineModuleIndex];
+      search(module.functions, call.name.nameHash, inlineModuleIndex);
+      searchUsingList(module.usingImports);
+    } else if (currentPipeline.IsValid()) {
       searchUsingList(ast->GetPipeline(currentPipeline).usingImports);
     }
+    if (currentPass.IsValid())
+      search(ast->GetPass(currentPass).functions, call.name.nameHash, UINT32_MAX);
+    if (currentPipeline.IsValid())
+      search(ast->GetPipeline(currentPipeline).functions, call.name.nameHash, UINT32_MAX);
   }
 
-  // Try looking up in the current pass's function list (pass-scoped
-  // functions)
-  if (funcRef.IsNull() && !currentPass.IsNull()) {
-    const PassData &pass = ast->GetPass(currentPass);
-    for (u32 i = 0; i < pass.functions.count; i++) {
-      NodeRef fnRef = pass.functions[i];
-      if (fnRef.Type() == ASTNodeType::FUNCTION) {
-        const FunctionDeclData &fn = ast->GetFunction(fnRef);
-        if (fn.name.nameHash == call.name.nameHash && matchesSignature(fn, fnRef)) {
-          funcRef = fnRef;
-          break;
-        }
-      }
-    }
-  }
-
-  // Also try looking up in the current pipeline's function list
-  if (funcRef.IsNull() && !currentPipeline.IsNull()) {
-    const PipelineData &pipeline = ast->GetPipeline(currentPipeline);
-    for (u32 i = 0; i < pipeline.functions.count; i++) {
-      NodeRef fnRef = pipeline.functions[i];
-      if (fnRef.Type() == ASTNodeType::FUNCTION) {
-        const FunctionDeclData &fn = ast->GetFunction(fnRef);
-        if (fn.name.nameHash == call.name.nameHash && matchesSignature(fn, fnRef)) {
-          funcRef = fnRef;
-          break;
-        }
-      }
-    }
-  }
-
-  // If regular function not found, try generic function resolution
-  if (funcRef.IsNull()) {
-    funcRef = TryResolveGenericFunction(call, args, argCount);
+  if (funcRef.IsNull() && generic.IsValid()) {
+    funcRef = SpecializeFunction(generic, argMasks);
+    foundModuleIndex = genericModule;
   }
 
   if (funcRef.IsNull() && !rejectedCandidate.IsNull() &&
-      ReportPointerArgumentMismatch(call, ast->GetFunction(rejectedCandidate),
-                                    argMasks.data(), argCount)) {
+      ReportArgumentMismatch(call, ast->GetFunction(rejectedCandidate),
+                             argMasks, argCount)) {
     // Reported at the argument; an untyped result keeps the caller from
     // adding "Function not found" or follow-on type errors.
     u16 placeholder = AllocateRegister();
@@ -2563,145 +2516,44 @@ inline u16 IRLowering::InlineResolvedFunction(
   return returnReg;
 }
 
-inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &call, u16 *args,
-                                  u32 argCount) {
-  // Get argument types for constraint checking (stack fast path, IR pool for >16)
-  CoreType stackArgTypes[16];
-  bool stackIsConstrained[16];
-  bool stackArgIsPointer[16];
-  CoreType *argTypes = stackArgTypes;
-  bool *isConstrained = stackIsConstrained;
-  bool *argIsPointer = stackArgIsPointer;
-  if (argCount > 16) {
-    argTypes = static_cast<CoreType *>(
-        pool->Allocate(argCount * sizeof(CoreType), alignof(CoreType)));
-    isConstrained = static_cast<bool *>(
-        pool->Allocate(argCount * sizeof(bool), alignof(bool)));
-    argIsPointer = static_cast<bool *>(
-        pool->Allocate(argCount * sizeof(bool), alignof(bool)));
-    if (!argTypes || !isConstrained || !argIsPointer) {
-      return NodeRef::Null();
-    }
-  }
+inline NodeRef IRLowering::SpecializeFunction(
+    NodeRef function, const OverloadTypeMask *arguments) {
+  const auto &decl = ast->GetFunction(function);
+  auto &signature = ast->genericSignatures[decl.genericIndex];
+  const auto &params = signature.parameters;
+  auto concreteType = [&](u32 i) {
+    return static_cast<CoreType>(std::countr_zero(arguments[i] & ~OVERLOAD_POINTER_MASK));
+  };
 
-  for (u32 i = 0; i < argCount; i++) {
-    // A pointer argument specializes a `Constraint^` parameter by its
-    // pointee.
-    argIsPointer[i] = IsPointerArgument(
-        i < call.arguments.count ? call.arguments[i] : NodeRef::Null(), args[i]);
-    argTypes[i] = argIsPointer[i]
-        ? static_cast<CoreType>((program.registerStorageInfo[args[i]] >> 8) & 0xFF)
-        : GetRegisterType(args[i]);
-    isConstrained[i] = false; // Will be set based on generic function
-  }
-
-  // Find a matching generic function (symbols is const, need to cast for
-  // lookup)
-  SymbolTableData *mutableSymbols = const_cast<SymbolTableData *>(symbols);
-  GenericFunctionData *gfn = SymbolTable::FindMatchingGenericFunction(
-      mutableSymbols, call.name.nameHash, argTypes, argCount, argIsPointer);
-
-  if (!gfn) {
-    return NodeRef::Null(); // No matching generic function
-  }
-
-  // Build isConstrained array from the generic function's parameter info
-  for (u32 i = 0; i < argCount && i < gfn->parameters.count; i++) {
-    isConstrained[i] = gfn->parameters[i].isConstrained;
-  }
-
-  // Compute specialization hash. The matched template has the arguments'
-  // pointer shape, which tells it apart from a same-named value template.
-  u64 specHash = SpecializationRegistry::HashSpecialization(
-      argTypes, isConstrained, argCount, argIsPointer);
-
-  // Check if specialization already exists
-  u32 existingFunc =
-      mutableSymbols->specializationRegistry.Find(gfn->nameHash, specHash);
-  if (existingFunc != UINT32_MAX) {
-    // Return the existing specialized function's AST node
-    // Look it up in the functions array
-    for (u32 i = 0; i < ast->functions.count; i++) {
-      NodeRef fnRef(ASTNodeType::FUNCTION, i);
-      if (ast->GetFunction(fnRef).name.nameHash == existingFunc) {
-        return fnRef;
+  // Each declaration owns its instances. Compare the concrete bindings
+  // directly, without searching every function or relying on a mangled name.
+  for (u32 k = 0; k < signature.instances.count; ++k) {
+    const auto &instance = ast->GetFunction(signature.instances[k]);
+    bool match = true;
+    for (u32 i = 0; i < params.count; ++i) {
+      if (!params[i].allowedTypes || params[i].first != i) continue;
+      if (instance.parameters[i].second.nameHash != GetCoreTypeNameHash(concreteType(i))) {
+        match = false;
+        break;
       }
     }
+    if (match) return signature.instances[k];
   }
 
-  // Need to instantiate a new specialization
-  // Build type substitutions
-  ASTClone::TypeSubstitution stackSubstitutions[16];
-  ASTClone::TypeSubstitution *substitutions = stackSubstitutions;
-  if (argCount > 16) {
-    substitutions = static_cast<ASTClone::TypeSubstitution *>(pool->Allocate(
-        argCount * sizeof(ASTClone::TypeSubstitution),
-        alignof(ASTClone::TypeSubstitution)));
-    if (!substitutions) {
-      return NodeRef::Null();
-    }
+  std::vector<ASTClone::TypeSubstitution> substitutions;
+  for (u32 i = 0; i < params.count; ++i) {
+    if (!params[i].allowedTypes || params[i].first != i) continue;
+    const auto type = concreteType(i);
+    ArenaString name{};
+    name.nameHash = GetCoreTypeNameHash(type);
+    substitutions.push_back({decl.parameters[i].second.nameHash, name, type});
   }
-  u32 subCount = 0;
-
-  for (u32 i = 0; i < gfn->parameters.count && i < argCount; i++) {
-    if (gfn->parameters[i].isConstrained) {
-      // Check if we already have this constraint in substitutions
-      bool found = false;
-      for (u32 j = 0; j < subCount; j++) {
-        if (substitutions[j].constraintHash ==
-            gfn->parameters[i].typeName.nameHash) {
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
-        // Create ArenaString with the type's hash (hash-only, no source
-        // backing)
-        ArenaString typeStr;
-        typeStr.nameHash = GetCoreTypeNameHash(argTypes[i]);
-        typeStr.sourceOffset = 0;
-        typeStr.nameLength = 0;
-
-        substitutions[subCount].constraintHash =
-            gfn->parameters[i].typeName.nameHash;
-        substitutions[subCount].concreteType = typeStr;
-        substitutions[subCount].coreType = argTypes[i];
-        subCount++;
-      }
-    }
-  }
-
-  // Build mangled name
-  std::string mangledName = SymbolTable::MangleSpecializationName(
-      gfn->name, argTypes, isConstrained, argCount, argIsPointer);
-
-  // Clone the generic function with type substitutions
-  NodeRef srcFuncRef(ASTNodeType::FUNCTION, 0);
-  // Find the source function by AST index
-  for (u32 i = 0; i < ast->functions.count; i++) {
-    if (NodeRef(ASTNodeType::FUNCTION, i).packed == gfn->astNodeIndex) {
-      srcFuncRef = NodeRef(ASTNodeType::FUNCTION, i);
-      break;
-    }
-  }
-
-  if (srcFuncRef.IsNull()) {
-    return NodeRef::Null();
-  }
-
-  NodeRef specializedFunc = ASTClone::CloneFunction(
-      ast, ast->arena, srcFuncRef, substitutions, subCount, mangledName);
-
-  if (specializedFunc.IsNull()) {
-    return NodeRef::Null();
-  }
-
-  // Register the specialization
-  mutableSymbols->specializationRegistry.Register(
-      gfn->nameHash, specHash,
-      ast->GetFunction(specializedFunc).name.nameHash);
-
-  return specializedFunc;
+  std::string name = "gfn_" + std::to_string(function.Index()) + "$" +
+                     std::to_string(signature.instances.count);
+  NodeRef instance = ASTClone::CloneFunction(ast, ast->arena, function, substitutions.data(),
+                                             static_cast<u32>(substitutions.size()), name);
+  if (instance.IsValid()) signature.instances.Push(ast->arena, instance);
+  return instance;
 }
 
 inline u16 IRLowering::LowerTextureSample(NodeRef ref) {

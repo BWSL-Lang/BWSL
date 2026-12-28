@@ -260,6 +260,16 @@ struct ParameterSourcePositions {
     u32 typePosition = 0;
 };
 
+struct GenericParameter {
+    TypeMask allowedTypes = 0; // Zero for a concrete parameter.
+    u32 first = 0;             // First parameter using this constraint.
+};
+
+struct GenericSignature {
+    ArenaArray<GenericParameter> parameters;
+    ArenaArray<NodeRef> instances;
+};
+
 struct FunctionDeclData {
     ArenaString name;
     ArenaArray<std::pair<ArenaString, ArenaString>> parameters;
@@ -273,6 +283,7 @@ struct FunctionDeclData {
     u32 returnTypeNameHash = 0; // Written custom type/alias before resolution
     u32 returnTypePosition; // Packed line/column of the written return type, 0 when synthesized
     u32 ownerStructTypeHash;
+    u32 genericIndex = UINT32_MAX;
     NodeRef body;
     bool isEval;
     bool isStructMethod;
@@ -569,6 +580,7 @@ struct AST {
     ArenaArray<ForCollectionData> forCollections;
     ArenaArray<LoopData> loops;
     ArenaArray<FunctionDeclData> functions;
+    ArenaArray<GenericSignature> genericSignatures;
     ArenaArray<StructDeclData> structDecls;
     ArenaArray<ConstraintDeclData> constraintDecls;
     ArenaArray<PassData> passes;
@@ -664,6 +676,7 @@ struct AST {
         forCollections.Init(arena, 4);      // Less common
         loops.Init(arena, 4);               // Less common
         functions.Init(arena, 8);           // Few per pipeline
+        genericSignatures = {};
         structDecls.Init(arena, 4);         // Less common
         constraintDecls.Init(arena, 4);     // Less common
         passes.Init(arena, 4);              // Few per pipeline
@@ -988,6 +1001,11 @@ public:
 
     LoopData& GetLoop(NodeRef ref) { return loops[ref.Index()]; }
     const LoopData& GetLoop(NodeRef ref) const { return loops[ref.Index()]; }
+
+    void BindGenericParameters(FunctionDeclData& decl, ArenaArray<GenericParameter> params) {
+        decl.genericIndex = genericSignatures.count;
+        genericSignatures.Push(arena, GenericSignature{params, {}});
+    }
 
     FunctionDeclData& GetFunction(NodeRef ref) { return functions[ref.Index()]; }
     const FunctionDeclData& GetFunction(NodeRef ref) const { return functions[ref.Index()]; }
@@ -1408,6 +1426,18 @@ namespace ASTFactory {
         ast->functions.Push(ast->arena, data);
 
         return ast->MakeNodeRef(ASTNodeType::FUNCTION, index, line, col);
+    }
+
+    // A pass clone can capture different stage parameters. Share its
+    // immutable signature, but give each body its own specializations.
+    inline NodeRef CopyFunctionSignature(AST* ast, NodeRef function) {
+        FunctionDeclData data = ast->GetFunction(function);
+        data.body = NodeRef::Null();
+        if (data.genericIndex != UINT32_MAX)
+            ast->BindGenericParameters(data, ast->genericSignatures[data.genericIndex].parameters);
+        const u32 index = ast->functions.count;
+        ast->functions.Push(ast->arena, data);
+        return ast->MakeNodeRef(ASTNodeType::FUNCTION, index, ast->GetLine(function), ast->GetColumn(function));
     }
 
     inline NodeRef MakeStructDecl(AST* ast, const std::string& name, u32 line = 0, u32 col = 0) {

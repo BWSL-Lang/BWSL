@@ -266,85 +266,6 @@ struct ConstraintData {
     TypeMask allowedTypes;
 };
 
-// Information about a generic function parameter
-struct GenericParamInfo {
-    ArenaString name;           // Parameter name (e.g., "a", "b")
-    ArenaString typeName;       // Type name as written (e.g., "FloatVectors", "float", "T")
-    TypeMask constraintMask;    // 0 if concrete type, non-zero if constraint
-    bool isConstrained;         // true = uses constraint, false = concrete type
-    bool isPointer = false;     // `Type^`: the argument is a pointer to Type
-};
-
-// Generic function template - specializations become normal FunctionData
-struct GenericFunctionData {
-    ArenaString name;
-    u32 nameHash;
-    u32 astNodeIndex;           // Points to the template AST (function declaration)
-
-    // Parameters with their constraint info
-    ArenaArray<GenericParamInfo> parameters;
-
-    bool isEval;
-
-    // Check if a type satisfies a constraint mask
-    static inline bool TypeSatisfiesConstraint(CoreType type, TypeMask constraintMask) {
-        if (constraintMask == 0) return false;
-        return (constraintMask & mask(type)) != 0;
-    }
-};
-
-// Lightweight registry mapping (generic + concrete types) -> specialized function index
-// Specializations are stored as normal FunctionData entries
-struct SpecializationRegistry {
-    static constexpr u32 MAX_ENTRIES = 512;
-
-    // Parallel arrays for cache-friendly lookup
-    u32 genericNameHashes[MAX_ENTRIES];
-    u64 specializationHashes[MAX_ENTRIES];
-    u32 functionIndices[MAX_ENTRIES];  // Points into normal FunctionData array
-    u32 count = 0;
-
-    // Hash concrete type arguments for a specialization
-    // Each constrained parameter contributes its concrete type to the hash
-    // isPointer marks `Type^` parameters. Value and pointer templates can
-    // share a name (`f(Num)` and `f(Num^)`), so the pointer shape is part of
-    // the key or one would reuse the other's specialization.
-    static inline u64 HashSpecialization(const CoreType* types, const bool* isConstrained,
-                                         u32 paramCount, const bool* isPointer = nullptr) {
-        u64 hash = 0xcbf29ce484222325ULL;  // FNV offset basis
-        for (u32 i = 0; i < paramCount; i++) {
-            if (isConstrained[i]) {
-                hash ^= static_cast<u64>(types[i]);
-                hash *= 0x100000001b3ULL;
-            }
-            if (isPointer && isPointer[i]) {
-                hash ^= 0x100ULL + i;  // Above every CoreType value
-                hash *= 0x100000001b3ULL;
-            }
-        }
-        return hash;
-    }
-
-    // Find existing specialization, returns function index or UINT32_MAX
-    inline u32 Find(u32 nameHash, u64 specHash) const {
-        for (u32 i = 0; i < count; i++) {
-            if (genericNameHashes[i] == nameHash && specializationHashes[i] == specHash) {
-                return functionIndices[i];
-            }
-        }
-        return UINT32_MAX;
-    }
-
-    // Register new specialization, returns true on success
-    inline bool Register(u32 nameHash, u64 specHash, u32 funcIndex) {
-        if (count >= MAX_ENTRIES) return false;
-        genericNameHashes[count] = nameHash;
-        specializationHashes[count] = specHash;
-        functionIndices[count] = funcIndex;
-        count++;
-        return true;
-    }
-};
 struct SymbolTableData {
 
     BWSL_Arena* arena;
@@ -359,7 +280,6 @@ struct SymbolTableData {
     
     ArenaArray<VariableData>                            variables;
     ArenaArray<FunctionData>                            functions;
-    ArenaArray<GenericFunctionData>                     genericFunctions;
     ArenaArray<AttributeData>                           attributes;
     ArenaArray<ResourceData>                            resources;
     ArenaArray<StructData>                              structs;
@@ -422,10 +342,6 @@ struct SymbolTableData {
     ArenaArray<LiteralValue> evalConstants;
     ArenaArray<u32> evalFunctionIndices;  // AST node indices for eval functions
 
-    // --------------------------- Generics ----------------------------------//
-
-    SpecializationRegistry specializationRegistry;
-
 };
 
 
@@ -473,7 +389,6 @@ namespace SymbolTable {
         }
         table->variables.Init(arena, 32);
         table->functions.Init(arena, 32);
-        table->genericFunctions.Init(arena, 16);
         table->attributes.Init(arena, 16);
         table->resources.Init(arena, 32);
         table->structs.Init(arena, 16);
@@ -483,7 +398,6 @@ namespace SymbolTable {
         table->scopeSerials.Init(arena, 16);
         table->evalConstants.Init(arena, 16);      // Initialize eval constants array
         table->evalFunctionIndices.Init(arena, 8); // Initialize eval function indices
-        table->specializationRegistry.count = 0;   // Initialize specialization registry
         table->currentScope = 0;
         table->importedModules.Init(arena, 8);
         table->currentModuleIndex = INVALID_INDEX;
@@ -1584,103 +1498,6 @@ namespace SymbolTable {
         return 0;  // Not found
     }
 
-    //---------------------------- Generic Functions ----------------------------------//
+} // namespace SymbolTable
 
-    // Check if a type name refers to a constraint (returns mask) or concrete type (returns 0)
-    inline TypeMask GetConstraintMaskForTypeName(SymbolTableData* table, const ArenaString& typeName) {
-        // First check if it's a known constraint
-        TypeMask mask = LookupConstraint(table, typeName);
-        if (mask != 0) return mask;
-
-        // Check if it's a single uppercase letter (T, U, V, etc.) - pure generic
-        // For now, we don't support pure generics without constraints
-        // They would need body analysis to infer constraints
-
-        return 0;  // Concrete type
-    }
-
-    // Add a generic function to the symbol table
-    inline u32 AddGenericFunction(SymbolTableData* table, const GenericFunctionData& data) {
-        u32 index = table->genericFunctions.count;
-        table->genericFunctions.Push(table->arena, data);
-        return index;
-    }
-
-    // Find a generic function by name hash
-    inline GenericFunctionData* FindGenericFunction(SymbolTableData* table, u32 nameHash) {
-        for (u32 i = 0; i < table->genericFunctions.count; i++) {
-            if (table->genericFunctions[i].nameHash == nameHash) {
-                return &table->genericFunctions[i];
-            }
-        }
-        return nullptr;
-    }
-
-    // Find a generic function that matches the given argument types
-    // Returns the generic function data if found and all constraints are satisfied
-    inline GenericFunctionData* FindMatchingGenericFunction(
-        SymbolTableData* table,
-        u32 nameHash,
-        const CoreType* argTypes,
-        u32 argCount,
-        const bool* argIsPointer = nullptr  // argTypes then name the pointees
-    ) {
-        for (u32 i = 0; i < table->genericFunctions.count; i++) {
-            GenericFunctionData& gfn = table->genericFunctions[i];
-            if (gfn.nameHash != nameHash) continue;
-            if (gfn.parameters.count != argCount) continue;
-
-            // Check if all constrained parameters are satisfied
-            bool allSatisfied = true;
-            for (u32 j = 0; j < argCount; j++) {
-                bool isPointer = argIsPointer && argIsPointer[j];
-                if (gfn.parameters[j].isPointer != isPointer) {
-                    allSatisfied = false;
-                    break;
-                }
-                if (gfn.parameters[j].isConstrained) {
-                    if (!GenericFunctionData::TypeSatisfiesConstraint(
-                            argTypes[j], gfn.parameters[j].constraintMask)) {
-                        allSatisfied = false;
-                        break;
-                    }
-                }
-            }
-
-            if (allSatisfied) {
-                return &gfn;
-            }
-        }
-        return nullptr;
-    }
-
-    // Build mangled name for a specialization: "funcname$type1$type2"
-    inline std::string MangleSpecializationName(
-        const ArenaString& baseName,
-        const CoreType* types,
-        const bool* isConstrained,
-        u32 paramCount,
-        const bool* isPointer = nullptr
-    ) {
-        std::string result;
-        result.reserve(64);
-
-        // We only have the hash, so use that for the base
-        result.append("gfn_").append(std::to_string(baseName.nameHash));
-
-        for (u32 i = 0; i < paramCount; i++) {
-            if (isConstrained[i]) {
-                result.append("$");
-                result.append(std::to_string(static_cast<u32>(types[i])));
-            }
-            if (isPointer && isPointer[i]) {
-                result.append("^").append(std::to_string(i));
-            }
-        }
-
-        return result;
-    }
-}
-
-
-}
+} // namespace BWSL

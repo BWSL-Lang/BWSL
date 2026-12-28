@@ -982,26 +982,19 @@ NodeRef Parser::ParseFunction(bool isEval) {
     }
     RejectPointerReturnType();
 
-    const FunctionDeclData& decl = ast->GetFunction(function);
-
-    // Check if any parameter uses a constraint type (making this a generic function)
-    std::vector<TypeMask> constraintMasks;
-    std::vector<bool> isConstrained;
-    bool isGenericFunction = CheckForConstrainedParams(&symbolTable, decl.parameters,
-                                                        constraintMasks, isConstrained);
-
-    // A constrained result needs a concrete argument to specialize it.
+    FunctionDeclData& decl = ast->GetFunction(function);
+    const bool isGenericFunction = BindFunctionConstraints(ast, &symbolTable, decl);
     if (!customReturnTypeName.empty()) {
         const auto result = ArenaString::MakeHashOnly(customReturnTypeName);
-        if (SymbolTable::LookupConstraint(&symbolTable, result) &&
-            FindMatchingParamForReturn(decl.parameters, result, isConstrained) < 0) {
-            Error("A constrained return type must match a parameter constraint");
+        if (SymbolTable::LookupConstraint(&symbolTable, result)) {
+            bool bound = false;
+            for (u32 i = 0; i < decl.parameters.count; ++i)
+                if (decl.parameters[i].second.nameHash == result.nameHash) bound = true;
+            if (!bound) Error("A constrained return type must match a parameter constraint");
         }
     }
 
-    if (isGenericFunction) {
-        FillGenericFunctionData(&symbolTable, arena, decl, function, constraintMasks, isConstrained);
-    } else {
+    if (!isGenericFunction) {
         // Regular function - add to symbol table as before
         std::vector<OverloadTypeMask> paramMasks;
         BuildParamMasks(decl, paramMasks);
