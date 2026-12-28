@@ -1244,6 +1244,30 @@ value :: () -> float {
         self.assertEqual(qualified['qualifier']['name'], 'C')
         self.assert_edge(data, qualified['qualifier']['id'], 'MODULE:0', 'qualifier')
 
+    def test_folded_occurrences_keep_their_edges_after_table_growth(self):
+        body = '\n'.join('x += Constants::K; v += Constants::D;' for _ in range(128))
+        data = self.parse('''module Constants {
+            const int K = 9;
+            const float2 D = float2(2.0, 3.0);
+        }
+        pipeline P {
+            import Constants
+            pass "Main" {
+                compute "C" [1, 1, 1] {
+                    int x = 0;
+                    float2 v = float2(0.0);
+                ''' + body + '''
+                }
+            }
+        }''')
+        targets = {edge['from']: edge['to'] for edge in self.edges(data, 'read')}
+        for kind, name in [('LITERAL', 'K'), ('FUNCTION_CALL', 'D')]:
+            declaration, = self.nodes(data, 'VARIABLE_DECL', name)
+            uses = [node['foldedFrom'] for node in self.nodes(data, kind) if 'foldedFrom' in node]
+            self.assertEqual(len({use['id'] for use in uses}), 128)
+            self.assertEqual({use['name'] for use in uses}, {name})
+            self.assertEqual({targets[use['id']] for use in uses}, {declaration['id']})
+
     def test_nested_conditionals_export_each_branch_once(self):
         branches = ' else '.join(f'if (x == {i}) {{ x += {i + 1}; }}' for i in range(9))
         data = self.parse('''pipeline P {

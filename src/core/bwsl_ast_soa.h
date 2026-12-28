@@ -520,7 +520,6 @@ struct PipelineData {
 // The LITERAL node keeps compilation unchanged; this record keeps the
 // written name so tooling can still navigate from the use to the constant.
 struct FoldedConstantData {
-    u32 literal;          // NodeRef::packed of the substituted LITERAL
     NodeRef qualifier;    // IDENTIFIER of `Module` in `Module::NAME`, or null
     ArenaString name;     // Constant name as written
     u32 namePosition;     // Packed line/column of the name token
@@ -626,6 +625,7 @@ struct AST {
 
     // Named constant uses folded into LITERAL nodes by the parser.
     ArenaArray<FoldedConstantData> foldedConstants;
+    NodeU32Map foldedConstantIndices;
 
     // Written module qualifiers of declared `Module::Type` types, keyed by
     // position (also the declaration's recorded type position).
@@ -705,6 +705,7 @@ struct AST {
         selectionHints.Init(arena, 16);
         foldedOperands.Init(arena, 16);
         foldedConstants.Init(arena, 8);
+        foldedConstantIndices.Init(arena, 16);
         typeQualifiers.Init(arena, 8);
     }
 
@@ -835,14 +836,18 @@ struct AST {
         return ref.IsNull() ? 0 : namePositions.Find(ref.packed);
     }
 
+    void AddFoldedConstant(NodeRef literal, const FoldedConstantData& data) {
+        foldedConstants.Push(arena, data);
+        // Keep one-based indices, not addresses into a growing arena array.
+        foldedConstantIndices.Set(arena, literal.packed, foldedConstants.count);
+    }
+
     const FoldedConstantData* FindFoldedConstant(NodeRef literal) const {
         // Vector constants fold to a constructor call rather than a literal.
         if (literal.Type() != ASTNodeType::LITERAL &&
             literal.Type() != ASTNodeType::FUNCTION_CALL) return nullptr;
-        for (u32 i = 0; i < foldedConstants.count; i++) {
-            if (foldedConstants[i].literal == literal.packed) return &foldedConstants[i];
-        }
-        return nullptr;
+        u32 index = foldedConstantIndices.Find(literal.packed);
+        return index ? &foldedConstants[index - 1] : nullptr;
     }
 
     const ModuleNameSite* FindTypeQualifier(u32 position, const char* sourceFile = nullptr) const {
