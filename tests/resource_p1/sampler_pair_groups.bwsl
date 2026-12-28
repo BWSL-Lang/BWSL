@@ -1,0 +1,22 @@
+pipeline SamplerPairGroups {
+    resources {
+        a: texture2D b: texture2D c: texture2D independent: texture2D
+        one: sampler two: sampler three: sampler single: sampler
+    }
+
+    pass "Draw" {
+        use resources { a, b, c, independent, one, two, three, single }
+        vertex { output.position = float4(0.0, 0.0, 0.0, 1.0); }
+        fragment {
+            float2 uv = float2(0.5);
+            float4 color = sample(resources.a, resources.one, uv);
+            color += sample(resources.independent, resources.single, uv);
+            color += sample(resources.c, resources.three, uv);
+            color += sample(resources.b, resources.two, uv);
+            color += sample(resources.a, resources.two, uv);
+            color += sample(resources.b, resources.three, uv);
+            color += sample(resources.independent, resources.single, uv * 0.5);
+            output.color = color;
+        }
+    }
+}

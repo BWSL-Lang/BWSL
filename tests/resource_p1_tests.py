@@ -66,6 +66,16 @@ def run_resource_p1_suite(compiler: Path, output_dir: Path, verbose: bool = Fals
                     row["errors"].append("Independent samplers collapsed")
                 if source.stem == "sampler_mixed_default" and not any(r.get("defaultSamplerFor") == "tex" for r in samplers):
                     row["errors"].append("Implicit default sampler mapping missing")
+            if source.stem == "sampler_pair_groups":
+                for names, abi in [(("a", "b", "c"), "separate_image"),
+                                   (("one", "two", "three"), "sampler")]:
+                    for name in names:
+                        if by_name.get(name, {}).get("abi") != abi:
+                            row["errors"].append(f"Expected {name} to use {abi}")
+                for name, partner in [("independent", "single"), ("single", "independent")]:
+                    entry = by_name.get(name, {})
+                    if entry.get("abi") != "combined_sampled_image" or entry.get("combinedWith") != partner:
+                        row["errors"].append(f"Repeated samples split the independent pair at {name}")
             if source.stem == "texture_array":
                 textures, extra = by_name.get("textures", {}), by_name.get("extra", {})
                 if textures.get("count") != 3 or extra.get("binding") != textures.get("binding", -9) + 3:
