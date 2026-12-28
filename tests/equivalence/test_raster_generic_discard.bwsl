@@ -1,0 +1,26 @@
+// Exercise discard through a specialized function with the same circular
+// coverage and color as the direct discard reference.
+pipeline GenericDiscard {
+    constraint Real = float | float2;
+
+    clip :: (Real distanceSquared, Real radiusSquared) -> void {
+        if (distanceSquared > radiusSquared) { discard; }
+    }
+
+    pass "Main" {
+        vertex {
+            float2[3] positions = {float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
+            float2 p = positions[input.vertex_id];
+            output.position = float4(p, 0.0, 1.0);
+            output.uv = (p + 1.0) * 0.5;
+        }
+
+        fragment {
+            float2 centered = input.uv - float2(0.5, 0.5);
+            float r2 = centered.x * centered.x + centered.y * centered.y;
+            clip(r2, 0.2);
+            float f = 1.0 - r2 * 5.0;
+            output.color = float4(f, f * 0.5, f * 0.25, 1.0);
+        }
+    }
+}

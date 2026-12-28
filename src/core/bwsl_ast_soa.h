@@ -1674,6 +1674,55 @@ namespace ASTClone {
         return result;
     }
 
+    // Stage specialization and generic instantiation both need the whole
+    // loop, including the iterator declaration and the post-condition.
+    template <typename Clone>
+    inline NodeRef CloneLoop(AST* ast, NodeRef node, Clone clone) {
+        const u32 line = ast->GetLine(node);
+        const u32 col = ast->GetColumn(node);
+        switch (node.Type()) {
+        case ASTNodeType::FOR_CSTYLE: {
+            const ForCStyleData src = ast->GetForCStyle(node);
+            NodeRef init = clone(src.init);
+            NodeRef condition = clone(src.condition);
+            NodeRef increment = clone(src.increment);
+            NodeRef body = clone(src.body);
+            return ASTFactory::MakeForCStyle(ast, init, condition, increment, body,
+                                             src.isEval, line, col, src.isWhile);
+        }
+
+        case ASTNodeType::FOR_RANGE: {
+            const ForRangeData src = ast->GetForRange(node);
+            NodeRef iteratorVar = clone(src.iteratorVar);
+            NodeRef rangeStart = clone(src.rangeStart);
+            NodeRef rangeEnd = clone(src.rangeEnd);
+            NodeRef step = clone(src.step);
+            NodeRef body = clone(src.body);
+            return ASTFactory::MakeForRange(ast, iteratorVar, rangeStart, rangeEnd, step,
+                                            body, src.inclusive, src.isEval, line, col);
+        }
+
+        case ASTNodeType::FOR_COLLECTION: {
+            const ForCollectionData src = ast->GetForCollection(node);
+            NodeRef iteratorVar = clone(src.iteratorVar);
+            NodeRef collection = clone(src.collection);
+            NodeRef body = clone(src.body);
+            return ASTFactory::MakeForCollection(ast, iteratorVar, collection, body,
+                                                 src.isEval, src.length, line, col);
+        }
+
+        case ASTNodeType::LOOP: {
+            const LoopData src = ast->GetLoop(node);
+            NodeRef count = clone(src.count);
+            NodeRef body = clone(src.body);
+            NodeRef untilCondition = clone(src.untilCondition);
+            return ASTFactory::MakeLoop(ast, count, body, untilCondition, src.isEval, line, col);
+        }
+        default:
+            return NodeRef::Null();
+        }
+    }
+
     // Type substitution map: maps constraint type hash -> concrete type name
     struct TypeSubstitution {
         u32 constraintHash;     // Hash of constraint type name (e.g., "FloatVectors")
@@ -1917,6 +1966,18 @@ namespace ASTClone {
 
             case ASTNodeType::ASSIGNMENT:
                 return CloneAssignment(ctx, node);
+
+            case ASTNodeType::FOR_CSTYLE:
+            case ASTNodeType::FOR_RANGE:
+            case ASTNodeType::FOR_COLLECTION:
+            case ASTNodeType::LOOP:
+                return CloneLoop(ctx.ast, node, [&](NodeRef child) { return CloneNode(ctx, child); });
+
+            case ASTNodeType::BREAK_STATEMENT:
+            case ASTNodeType::SKIP_STATEMENT:
+            case ASTNodeType::DISCARD_STATEMENT:
+                // Exits carry only their kind and source location.
+                return node;
 
             case ASTNodeType::SWITCH: {
                 auto clone = [&](NodeRef child) { return CloneNode(ctx, child); };

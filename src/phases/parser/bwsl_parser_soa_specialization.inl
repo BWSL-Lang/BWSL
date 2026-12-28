@@ -487,44 +487,13 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
             return ASTClone::CloneSwitch(ast, node, operand, clone);
         }
 
-        case ASTNodeType::FOR_CSTYLE: {
-            const ForCStyleData& src = ast->GetForCStyle(node);
-            NodeRef init = CloneNodeWithParams(src.init, subs, subCount);
-            NodeRef condition = CloneNodeWithParams(src.condition, subs, subCount);
-            NodeRef increment = CloneNodeWithParams(src.increment, subs, subCount);
-            NodeRef body = CloneNodeWithParams(src.body, subs, subCount);
-            NodeRef newFor = ASTFactory::MakeForCStyle(ast, init, condition, increment, body,
-                                                       src.isEval, line, col, src.isWhile);
-            return newFor;
-        }
-
-        case ASTNodeType::FOR_RANGE: {
-            const ForRangeData& src = ast->GetForRange(node);
-            NodeRef iteratorVar = CloneNodeWithParams(src.iteratorVar, subs, subCount);
-            NodeRef rangeStart = CloneNodeWithParams(src.rangeStart, subs, subCount);
-            NodeRef rangeEnd = CloneNodeWithParams(src.rangeEnd, subs, subCount);
-            NodeRef step = CloneNodeWithParams(src.step, subs, subCount);
-            NodeRef body = CloneNodeWithParams(src.body, subs, subCount);
-            return ASTFactory::MakeForRange(ast, iteratorVar, rangeStart, rangeEnd, step,
-                                            body, src.inclusive, src.isEval, line, col);
-        }
-
-        case ASTNodeType::FOR_COLLECTION: {
-            const ForCollectionData& src = ast->GetForCollection(node);
-            NodeRef iteratorVar = CloneNodeWithParams(src.iteratorVar, subs, subCount);
-            NodeRef collection = CloneNodeWithParams(src.collection, subs, subCount);
-            NodeRef body = CloneNodeWithParams(src.body, subs, subCount);
-            return ASTFactory::MakeForCollection(ast, iteratorVar, collection, body,
-                                                 src.isEval, src.length, line, col);
-        }
-
-        case ASTNodeType::LOOP: {
-            const LoopData& src = ast->GetLoop(node);
-            NodeRef count = CloneNodeWithParams(src.count, subs, subCount);
-            NodeRef body = CloneNodeWithParams(src.body, subs, subCount);
-            NodeRef untilCondition = CloneNodeWithParams(src.untilCondition, subs, subCount);
-            return ASTFactory::MakeLoop(ast, count, body, untilCondition, src.isEval, line, col);
-        }
+        case ASTNodeType::FOR_CSTYLE:
+        case ASTNodeType::FOR_RANGE:
+        case ASTNodeType::FOR_COLLECTION:
+        case ASTNodeType::LOOP:
+            return ASTClone::CloneLoop(ast, node, [&](NodeRef child) {
+                return CloneNodeWithParams(child, subs, subCount);
+            });
 
         case ASTNodeType::RETURN: {
             // RETURN uses AssignmentData

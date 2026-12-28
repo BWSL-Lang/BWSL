@@ -1,0 +1,9 @@
+{
+    "mode": "raster",
+    "raster_reference": "discard",
+    "width": 16,
+    "height": 16,
+    "output_size": 4096,
+    "output_type": "float",
+    "tolerance": 0.001
+}
