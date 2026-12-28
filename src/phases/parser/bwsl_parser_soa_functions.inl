@@ -21,19 +21,6 @@ bool Parser::PipelineDeclaresResources() const {
            ast->GetPipeline(currentPipeline).resources.count > 0;
 }
 
-const ResourceDeclData* Parser::LookupPipelineResourceDecl(const ArenaString& resourceName) const {
-    if (!PipelineDeclaresResources()) return nullptr;
-
-    const PipelineData& pipeline = ast->GetPipeline(currentPipeline);
-    for (u32 i = 0; i < pipeline.resources.count; i++) {
-        const ResourceDeclData& resourceDecl = ast->GetResourceDecl(pipeline.resources[i]);
-        if (resourceDecl.name.nameHash == resourceName.nameHash) {
-            return &resourceDecl;
-        }
-    }
-    return nullptr;
-}
-
 const AttributeDeclData* Parser::LookupPipelineAttributeDecl(const ArenaString& attrName) const {
     if (currentPipeline.IsNull()) return nullptr;
 
@@ -59,21 +46,6 @@ const AttributeDeclData* Parser::LookupModuleAttributeDecl(NodeRef module, const
         const AttributeDeclData& attr = ast->GetAttributeDecl(attrRef);
         if (attr.name.nameHash == attrName.nameHash) {
             return &attr;
-        }
-    }
-    return nullptr;
-}
-
-const ResourceDeclData* Parser::LookupModuleResourceDecl(NodeRef module, const ArenaString& resourceName) const {
-    if (module.IsNull() || module.Type() != ASTNodeType::MODULE) return nullptr;
-
-    const ModuleNodeData& moduleData = ast->GetModule(module);
-    for (u32 i = 0; i < moduleData.resources.count; i++) {
-        NodeRef resourceRef = moduleData.resources[i];
-        if (resourceRef.Type() != ASTNodeType::RESOURCE_DECL) continue;
-        const ResourceDeclData& resource = ast->GetResourceDecl(resourceRef);
-        if (resource.name.nameHash == resourceName.nameHash) {
-            return &resource;
         }
     }
     return nullptr;

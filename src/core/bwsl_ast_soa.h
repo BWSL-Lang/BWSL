@@ -429,6 +429,7 @@ struct ModuleNodeData {
     ArenaArray<NodeRef> enums;
     ArenaArray<NodeRef> attributes;
     ArenaArray<NodeRef> resources;
+    U32Map resourceDeclsByName;  // Interned name to AST resource declaration index + 1
     ArenaArray<PipelineVariantDeclData> variantDecls;
     ArenaArray<VariantRuleData> variantRules;
 };
@@ -530,6 +531,7 @@ struct PipelineData {
     ArenaArray<NodeRef> consts;           // Pipeline-level const declarations (VARIABLE_DECL)
     ArenaArray<NodeRef> attributes;
     ArenaArray<NodeRef> resources;
+    U32Map resourceDeclsByName;  // Interned name to AST resource declaration index + 1
     ArenaArray<PipelineVariantDeclData> variantDecls;
     ArenaArray<VariantRuleData> variantRules;
     ArenaArray<NodeRef> passes;
@@ -1058,6 +1060,14 @@ public:
 
     PipelineData& GetPipeline(NodeRef ref) { return pipelines[ref.Index()]; }
     const PipelineData& GetPipeline(NodeRef ref) const { return pipelines[ref.Index()]; }
+
+    const ResourceDeclData* FindResourceDecl(NodeRef owner, u32 nameHash) const {
+        if (owner.IsNull()) return nullptr;
+        const u32 index = owner.Type() == ASTNodeType::PIPELINE
+            ? GetPipeline(owner).resourceDeclsByName.Find(nameHash)
+            : owner.Type() == ASTNodeType::MODULE ? GetModule(owner).resourceDeclsByName.Find(nameHash) : 0;
+        return index ? &resourceDecls[index - 1] : nullptr;
+    }
 
     ComputeGraphData& GetComputeGraph(NodeRef ref) { return computeGraphs[ref.Index()]; }
     const ComputeGraphData& GetComputeGraph(NodeRef ref) const { return computeGraphs[ref.Index()]; }

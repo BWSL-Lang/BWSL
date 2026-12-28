@@ -775,7 +775,8 @@ void Parser::ParseAttributes(NodeRef owner, bool ownerIsPipeline) {
 void Parser::ParseResources(NodeRef owner, bool ownerIsPipeline) {
     Consume(TokenType::LEFT_BRACE, "Expected '{' after 'resources'");
     u32 resourceIndex = 0;
-    U32Map declared;
+    auto& declared = ownerIsPipeline ? ast->GetPipeline(owner).resourceDeclsByName
+                                     : ast->GetModule(owner).resourceDeclsByName;
 
     while (!Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
         ProgressGuard _pg_(this);
@@ -795,7 +796,7 @@ void Parser::ParseResources(NodeRef owner, bool ownerIsPipeline) {
                     : "Module resource declarations exceed the supported limit of 255");
                 continue;
             }
-            declared.Set(arena, name.nameHash, resourceIndex + 1);
+            declared.Set(arena, name.nameHash, resource.Index() + 1);
             ast->GetResourceDecl(resource).resourceIndex = static_cast<u8>(resourceIndex);
             if (ownerIsPipeline) {
                 ast->GetPipeline(owner).resources.Push(arena, resource);
@@ -1900,8 +1901,8 @@ void Parser::ParseUseList(NodeRef pass, U32Map& seen) {
                     data.optionalAttributesMask |= 1u << decl->attributeIndex;
             }
         } else {
-            const auto* decl = currentPipeline.IsValid() ? LookupPipelineResourceDecl(name)
-                                                         : LookupModuleResourceDecl(currentModule, name);
+            const NodeRef owner = currentPipeline.IsValid() ? currentPipeline : currentModule;
+            const auto* decl = ast->FindResourceDecl(owner, name.nameHash);
             if (!decl) {
                 const auto* symbol = PipelineDeclaresResources() ? nullptr
                     : SymbolTable::LookupResource(&symbolTable, name);
