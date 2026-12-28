@@ -79,8 +79,8 @@ def main():
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--candidate", type=Path, default=Path("build/bwslc"))
     parser.add_argument("--runs", type=int, default=9)
-    parser.add_argument("--variables", choices=("wide", "grouped"),
-                        help="Measure variable planning across two @branch merges, all at once or in groups of four")
+    parser.add_argument("--variables", choices=("wide", "grouped", "isolated"),
+                        help="Measure two @branch merges per group, with all variables, four, or one per group")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
@@ -91,7 +91,8 @@ def main():
     with TemporaryDirectory() as tmp:
         for count in (64, 256, 512, 1024):
             source = Path(tmp) / f"{axis}_{count}.bwsl"
-            text = variable_shader(count, 4 if args.variables == "grouped" else 0) if args.variables else shader(count)
+            group_sizes = {"wide": 0, "grouped": 4, "isolated": 1}
+            text = variable_shader(count, group_sizes[args.variables]) if args.variables else shader(count)
             source.write_text(text, encoding="utf-8")
             timings = {"baseline": [], "candidate": []}
             reference = None

@@ -1,0 +1,27 @@
+// Each arm contributes a single definition site to phi placement, but
+// renaming must still preserve every intermediate value in that block.
+pipeline InterleavedWrites {
+    resources { output: buffer<uint2> }
+    pass "P" {
+        use resources { output }
+        compute "C" [8, 1, 1] {
+            uint i = input.global_id.x;
+            uint a = i + 2u;
+            uint b = 3u;
+            for (uint j = 0u; j < 3u; j++) {
+                @branch if ((i & (1u << j)) != 0u) {
+                    a += b;
+                    b ^= a;
+                    a += b;
+                    b += a;
+                } else {
+                    b += j;
+                    a ^= b;
+                    b += a;
+                    a += b;
+                }
+            }
+            resources.output[i] = uint2(a, b);
+        }
+    }
+}
