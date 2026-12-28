@@ -43,8 +43,12 @@ layout through `@size` on each member; layouts WGSL cannot express (bool and
 strong. Memory fences, which WGSL only has as part of control barriers, emit
 `storageBarrier()` and `workgroupBarrier()`. Wave operations use the `subgroups`
 extension and are listed under `requiredFeatures` in the bindings metadata.
-`tests/wgsl_equivalence_tests.py` runs the compute equivalence suite through the
-backend on the GPU and compares it with the SPIR-V path.
+`tests/wgsl_equivalence_tests.py` runs compute and raster shaders through
+wgpu. Compute tests use independent expected values where available and
+otherwise compare against translated SPIR-V. Raster tests use the reflected
+bindings from both stages and compare each pixel and depth sample against
+CPU expectations. Framebuffer row zero is at the top in WebGPU, so its
+interpolated NDC y coordinate is positive for the fullscreen triangle.
 
 [`bwsl_wgsl_backend.h`](../src/phases/backends/wgsl/bwsl_wgsl_backend.h) defines
 dense value and resource tables as parallel arena arrays. Original registers and

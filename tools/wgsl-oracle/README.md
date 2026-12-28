@@ -23,8 +23,20 @@ wgsl-oracle bench shader.wgsl validate 100 10
 wgsl-oracle bench shader.wgsl wgsl-to-spv 100 10
 wgsl-oracle bench shader.spv spv-to-wgsl 100 10
 wgsl-oracle run shader.wgsl case.json
+wgsl-oracle render shader.vert.wgsl shader.frag.wgsl render.json
 wgsl-oracle dump-msl shader.wgsl shader.metal
 ```
+
+`render` draws a three-vertex triangle using the vertex index. The case
+specifies `width`, `height`, `mrt` (number of RGBA32Float attachments),
+`depth` (whether to use Depth32Float), and `bindings`. Each binding has a
+`group`, a `binding` and a `kind`. A `buffer` carries a boolean `uniform` and
+`data` as u32 words. A `texture` carries `width`, `height` and row-major
+`pixels` as RGBA8 tuples. A `sampler` uses nearest sampling and clamp-to-edge.
+The JSON result contains `color` and `depth` as flat u32 arrays of float bits.
+Images are in attachment order, each starting at framebuffer row zero.
+`tests/wgsl_equivalence_tests.py` generates these cases from stage reflection
+and compares their readbacks with independent expectations.
 
 `bench` performs warmup then measured operations in one process. Each operation
 includes parse, validation, output generation where requested, allocation and
