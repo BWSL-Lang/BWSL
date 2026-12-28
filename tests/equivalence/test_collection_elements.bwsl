@@ -1,0 +1,50 @@
+pipeline CollectionElements {
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int[3] values = {1, 2, 3};
+            int sum = 0;
+            for (int v in values) {
+                v += 2;
+                sum += v;
+            }
+
+            uint[2] factors = {2u, 4u};
+            uint product = 1u;
+            for (factors) { product *= it; }
+
+            int2[2] points = {int2(3, 4), int2(5, 6)};
+            int component = 0;
+            for (point in points) { component += point[i]; }
+
+            bool[3] flags = {true, false, true};
+            int count = 0;
+            for (flag in flags) {
+                skip if (!flag);
+                count++;
+            }
+
+            mat2[2] matrices = {mat2(1.0), mat2(3.0)};
+            float diagonal = 0.0;
+            for (m in matrices) { diagonal += m[i][i]; }
+
+            int nested = 0;
+            for (values) {
+                for (factors) { nested += int(it); }
+                nested += it;
+            }
+
+            uint base = i * 7u;
+            resources.output[base] = sum;
+            resources.output[base + 1u] = values[0];
+            resources.output[base + 2u] = int(product);
+            resources.output[base + 3u] = component;
+            resources.output[base + 4u] = count;
+            resources.output[base + 5u] = int(diagonal);
+            resources.output[base + 6u] = nested;
+        }
+    }
+}
