@@ -232,6 +232,8 @@ struct PipelineShaderSet {
     std::unique_ptr<Lexer> cachedLexer;
     std::unique_ptr<Parser> cachedParser;
     bool astCached = false;
+    u16 optionalAttributeMask = 0;
+    std::unordered_map<u16, NodeRef> specializedPipelines;
     
     // Variant cache: key = "PassName.0xAttributeMask"
     std::unordered_map<std::string, CompiledVariant> variants;
@@ -342,7 +344,9 @@ public:
             // Get pass names from render config
             for (const auto& pass : renderConfig->passes) {
                 if (pass.descriptor.pipelineName == pipelineName) {
-                    const NodeRef passRef = FindPass(shaderSet, pass.name);
+                    if (!EnsureASTCached(shaderSet)) continue;
+                    const auto& context = *shaderSet.cachedContext;
+                    const NodeRef passRef = FindPass(context.ast, context.root, pass.name);
                     if (passRef.IsNull()) continue;
                     auto compile = [&](u16 mask) {
                         CompilationConfig variantConfig = config;
@@ -562,14 +566,43 @@ private:
             }
         }
         
+        shaderSet.specializedPipelines.clear();
+        shaderSet.optionalAttributeMask = 0;
+        const auto& passes = ast.GetPipeline(root).passes;
+        for (u32 i = 0; i < passes.count; ++i)
+            shaderSet.optionalAttributeMask |= static_cast<u16>(ast.GetPass(passes[i]).optionalAttributesMask);
         shaderSet.astCached = true;
         return true;
     }
     
-    NodeRef FindPass(PipelineShaderSet& shaderSet, const std::string& passName) {
+    NodeRef SelectPipeline(PipelineShaderSet& shaderSet, u16 attributeMask) {
         if (!EnsureASTCached(shaderSet)) return NodeRef::Null();
-        const AST& ast = shaderSet.cachedContext->ast;
-        const auto& passes = ast.GetPipeline(shaderSet.cachedContext->root).passes;
+        // Only optional attribute facts change the specialized AST. Layout,
+        // optimizations and the requested pass can share that AST.
+        const u16 mask = attributeMask & shaderSet.optionalAttributeMask;
+        auto found = shaderSet.specializedPipelines.find(mask);
+        if (found != shaderSet.specializedPipelines.end()) return found->second;
+
+        auto& parser = *shaderSet.cachedParser;
+        const NodeRef root = shaderSet.cachedContext->root;
+        VariantSelectionData selection;
+        std::string error;
+        NodeRef selected;
+        if (parser.BuildVariantSelection(root, nullptr, mask, true, {}, &selection, &error))
+            selected = parser.SpecializePipelineForVariants(root, selection, &error);
+        if (selected.IsNull() || parser.hadError) {
+            if (!error.empty())
+                fprintf(stderr, "BWSL Compiler Error: %s: %s\n", shaderSet.pipelineName.c_str(), error.c_str());
+            // A failed specialization must not poison a later legal selection.
+            if (parser.hadError) shaderSet.astCached = false;
+            return NodeRef::Null();
+        }
+        shaderSet.specializedPipelines.emplace(mask, selected);
+        return selected;
+    }
+
+    static NodeRef FindPass(const AST& ast, NodeRef pipeline, const std::string& passName) {
+        const auto& passes = ast.GetPipeline(pipeline).passes;
         const u32 nameHash = Utils::HashStr(passName.c_str());
         for (u32 i = 0; i < passes.count; ++i) {
             if (ast.GetPass(passes[i]).name.nameHash == nameHash) return passes[i];
@@ -579,10 +612,12 @@ private:
 
     CompiledVariant* CompileVariant(PipelineShaderSet& shaderSet, const std::string& passName,
                                     const CompilationConfig& config, const std::string& variantKey) {
-        const NodeRef targetPassRef = FindPass(shaderSet, passName);
-        if (targetPassRef.IsNull()) return nullptr;
+        const NodeRef pipelineRef = SelectPipeline(shaderSet, config.vertexPulling.attributeMask);
+        if (pipelineRef.IsNull()) return nullptr;
         AST& ast = shaderSet.cachedContext->ast;
-        const PipelineData& pipeline = ast.GetPipeline(shaderSet.cachedContext->root);
+        const NodeRef targetPassRef = FindPass(ast, pipelineRef, passName);
+        if (targetPassRef.IsNull()) return nullptr;
+        const PipelineData& pipeline = ast.GetPipeline(pipelineRef);
         const PassData& targetPass = ast.GetPass(targetPassRef);
         if (targetPass.vertexShader.IsNull() && targetPass.fragmentShader.IsNull() &&
             targetPass.computeShader.IsNull()) return nullptr;
@@ -612,7 +647,7 @@ private:
 
         // Compile vertex shader if present
         if (!targetPass.vertexShader.IsNull()) {
-            if (!CompileShaderStage(shaderSet, targetPassRef, targetPass.vertexShader,
+            if (!CompileShaderStage(shaderSet, pipelineRef, targetPassRef, targetPass.vertexShader,
                                     ShaderStage::Vertex, config, layout, variant.vertexSpirv,
                                     &vertexAnalysis, &reflectionSamplerUses, &passVaryings)) {
                 return nullptr;
@@ -624,7 +659,7 @@ private:
         if (!targetPass.fragmentShader.IsNull()) {
             CompilationConfig fragConfig = config;
             fragConfig.stage = ShaderStage::Fragment;
-            if (!CompileShaderStage(shaderSet, targetPassRef, targetPass.fragmentShader,
+            if (!CompileShaderStage(shaderSet, pipelineRef, targetPassRef, targetPass.fragmentShader,
                                     ShaderStage::Fragment, fragConfig, layout, variant.fragmentSpirv,
                                     &fragmentAnalysis, &reflectionSamplerUses, &passVaryings)) {
                 return nullptr;
@@ -639,7 +674,7 @@ private:
             computeConfig.stage = ShaderStage::Compute;
             computeConfig.vertexPulling = {};
             layout = {};
-            if (!CompileShaderStage(shaderSet, targetPassRef, targetPass.computeShader,
+            if (!CompileShaderStage(shaderSet, pipelineRef, targetPassRef, targetPass.computeShader,
                                     ShaderStage::Compute, computeConfig, layout, variant.computeSpirv,
                                     &computeAnalysis, &reflectionSamplerUses)) {
                 return nullptr;
@@ -661,7 +696,8 @@ private:
         return &shaderSet.variants.try_emplace(variantKey, std::move(variant)).first->second;
     }
     
-    bool CompileShaderStage(PipelineShaderSet& shaderSet, NodeRef passRef, NodeRef stageRef,
+    bool CompileShaderStage(PipelineShaderSet& shaderSet, NodeRef pipelineRef,
+                            NodeRef passRef, NodeRef stageRef,
                            ShaderStage stage, const CompilationConfig& config,
                            VertexPullingConfig& layout, std::vector<u32>& outSpirv,
                            IRAnalysis* outAnalysis = nullptr,
@@ -686,7 +722,7 @@ private:
         lowering.currentPassVaryings = passVaryings;
 
         const auto& pass = ast.GetPass(passRef);
-        lowering.currentPipeline = shaderSet.cachedContext->root;
+        lowering.currentPipeline = pipelineRef;
         lowering.currentPass = passRef;
         lowering.currentPassData = &pass;
         lowering.LowerGlobalArrayConstants(shaderStage.body, pass);
@@ -702,10 +738,6 @@ private:
         if (Optimizations::IsEnabled(config.optimizations, OptimizationId::SPLIT_STRUCTS)) {
             Optimization::SplitLocalStructs(&lowering.builder);
         }
-        
-        // Specialize for this variant's attribute mask
-        IR::OptimizationPass optimizer;
-        optimizer.SpecializeForVariant(&lowering.program, config.vertexPulling.attributeMask);
         
         // --- CFG Construction ---
         Memory::BWEMemoryArena cfgArena;

@@ -523,6 +523,13 @@ The [compiler service](src/core/bwsl_compiler_service_core.h) accepts a
 `attributeBindings` to look up each live stream's declaration location, set and
 binding. The order of names in `use attributes` does not change locations.
 
+The `attributeMask` argument to `GetOrCompileVariant` uses one bit per
+declaration location. For example, a mask of `0x5` supplies locations 0 and
+2. The service uses these bits to resolve `variants.has_<attribute>` for
+optional streams, including in stage selection and variant rules. Named
+variants use their declared defaults. Optional resources default to present.
+The service returns `nullptr` for selections that violate a rule.
+
 * `SeparateBuffers` binds one read-only buffer per live location in ascending
   order, starting at `baseBufferBinding`. A three-component vector occupies a
   16-byte slot in the service's standard storage layout.
