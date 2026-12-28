@@ -1,0 +1,21 @@
+// A matching function wins. Other calls still see actual constructors.
+pipeline FunctionTypeNames {
+    resources { output: buffer<int> }
+    double :: (int x) -> int { return 2 * x; }
+    double :: (float x) -> float { return 2.0 * x; }
+    T :: (int x) -> int { return x + 7; }
+    float4 :: (int x) -> int { return x + 11; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint id = input.global_id.x;
+            int x = int(id);
+            float4 v = float4(float(x), 2.0, 3.0, 4.0);
+            resources.output[id] = double(x);
+            resources.output[id + 4u] = int(double(v.x + 0.5));
+            resources.output[id + 8u] = T(x);
+            resources.output[id + 12u] = float4(x) + int(v.w);
+        }
+    }
+}
