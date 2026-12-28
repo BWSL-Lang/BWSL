@@ -783,7 +783,6 @@ NodeRef Parser::ParseEvalBlock() {
     Consume(TokenType::LEFT_BRACE, "Expected '{' after 'eval'");
 
     NodeRef block = ASTFactory::MakeEvalBlock(ast, line, col);
-    BlockData& outBlock = ast->GetBlock(block);
 
     SymbolTable::EnterScope(&symbolTable);
 
@@ -791,7 +790,8 @@ NodeRef Parser::ParseEvalBlock() {
         ProgressGuard _pg_(this);
         NodeRef stmt = ParseStatement();
         if (stmt.IsValid()) {
-            outBlock.statements.Push(arena, stmt);
+            // ParseStatement may grow the block table.
+            ast->GetBlock(block).statements.Push(arena, stmt);
         }
     }
 
