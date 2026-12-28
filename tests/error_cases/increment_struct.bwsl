@@ -1,0 +1,9 @@
+pipeline InvalidIncrement {
+    struct Pair { int value; }
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            Pair p = Pair(1);
+            ++p;
+        }
+    }
+}

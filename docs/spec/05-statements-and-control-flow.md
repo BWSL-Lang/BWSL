@@ -269,7 +269,7 @@ the same type for several, with distinct components. A vector subscript
 assigned or updated just like a single-component swizzle. A compound
 assignment evaluates the index once and reads the old component before
 evaluating the right operand. Prefix and postfix updates yield the new and
-old scalar value, respectively. If a conditional expression or short-circuit
+old scalar or vector value, respectively. If a conditional expression or short-circuit
 operator controls an update to an eval variable, its condition must be
 known at compile time. Only the selected operand executes.
 

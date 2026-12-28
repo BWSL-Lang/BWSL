@@ -624,6 +624,15 @@ inline void IRLowering::EndPointerLoop() {
   pointerEventArguments.Clear();
 }
 
+inline u16 IRLowering::SplatScalar(u16 scalar, CoreType vectorType) {
+  u16 splat = AllocateRegister();
+  builder.EmitInstruction(OP_VEC_CONSTRUCT, splat, scalar, scalar, scalar, scalar);
+  program.metadata[builder.currentInstruction - 1] = GetVectorDimension(vectorType);
+  SetRegisterType(splat, vectorType);
+  RecordConstantVector(splat);
+  return splat;
+}
+
 inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
   const UnaryOpData &unop = ast->GetUnaryOp(ref);
   if (unop.op == UnaryOpType::ADDRESS_OF) {
@@ -708,61 +717,35 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
     SetRegisterType(dest, type); // Bitwise NOT preserves type
     return dest;
   }
-  case UnaryOpType::PRE_INCREMENT: {
-    // ++x: Add 1 to operand, store back, return new value
-    CoreType type = GetRegisterType(operand);
-    bool isFloat = (mask(type) & TypeMasks::FLOAT_TYPES) != 0;
-    u16 one = isFloat ? builder.EmitConstant(1.0f) :
-              type == CoreType::UINT ? EmitConstantUint(1) : EmitConstantInt(1);
-    op = isFloat ? OP_FADD : OP_IADD;
-    builder.EmitInstruction(op, dest, operand, one);
-    SetRegisterType(dest, type);
-    // Store back to the operand location (assuming it's a variable)
-    StoreLValue(unop.operand, dest);
-    return dest;
-  }
-  case UnaryOpType::PRE_DECREMENT: {
-    // --x: Subtract 1 from operand, store back, return new value
-    CoreType type = GetRegisterType(operand);
-    bool isFloat = (mask(type) & TypeMasks::FLOAT_TYPES) != 0;
-    u16 one = isFloat ? builder.EmitConstant(1.0f) :
-              type == CoreType::UINT ? EmitConstantUint(1) : EmitConstantInt(1);
-    op = isFloat ? OP_FSUB : OP_ISUB;
-    builder.EmitInstruction(op, dest, operand, one);
-    SetRegisterType(dest, type);
-    StoreLValue(unop.operand, dest);
-    return dest;
-  }
-  case UnaryOpType::POST_INCREMENT: {
-    // x++: Save old value, add 1 to operand, store back, return old value
-    CoreType type = GetRegisterType(operand);
-    builder.EmitInstruction(OP_STORE_REG, dest, operand); // dest = old value
-    SetRegisterType(dest, type);
-    bool isFloat = (mask(type) & TypeMasks::FLOAT_TYPES) != 0;
-    u16 one = isFloat ? builder.EmitConstant(1.0f) :
-              type == CoreType::UINT ? EmitConstantUint(1) : EmitConstantInt(1);
-    u16 newVal = AllocateRegister();
-    op = isFloat ? OP_FADD : OP_IADD;
-    builder.EmitInstruction(op, newVal, operand, one);
-    SetRegisterType(newVal, type);
-    StoreLValue(unop.operand, newVal);
-    return dest; // Return old value
-  }
+  case UnaryOpType::PRE_INCREMENT:
+  case UnaryOpType::PRE_DECREMENT:
+  case UnaryOpType::POST_INCREMENT:
   case UnaryOpType::POST_DECREMENT: {
-    // x--: Save old value, subtract 1 from operand, store back, return old
-    // value
+    if (operand == 0xFFFF || hadError) return 0xFFFF;
     CoreType type = GetRegisterType(operand);
-    builder.EmitInstruction(OP_STORE_REG, dest, operand); // dest = old value
+    CoreType component = GetScalarComponentType(type);
+    if ((component != CoreType::FLOAT && component != CoreType::INT &&
+         component != CoreType::UINT) || IsPointerValue(operand)) {
+      ReportErrorAt(ref, "Error: increment and decrement require a numeric scalar or vector\n");
+      return 0xFFFF;
+    }
+    const bool increment = unop.op == UnaryOpType::PRE_INCREMENT || unop.op == UnaryOpType::POST_INCREMENT;
+    const bool postfix = unop.op == UnaryOpType::POST_INCREMENT || unop.op == UnaryOpType::POST_DECREMENT;
     SetRegisterType(dest, type);
-    bool isFloat = (mask(type) & TypeMasks::FLOAT_TYPES) != 0;
-    u16 one = isFloat ? builder.EmitConstant(1.0f) :
-              type == CoreType::UINT ? EmitConstantUint(1) : EmitConstantInt(1);
-    u16 newVal = AllocateRegister();
-    op = isFloat ? OP_FSUB : OP_ISUB;
-    builder.EmitInstruction(op, newVal, operand, one);
-    SetRegisterType(newVal, type);
-    StoreLValue(unop.operand, newVal);
-    return dest; // Return old value
+    u16 updated = dest;
+    if (postfix) {
+      builder.EmitInstruction(OP_STORE_REG, dest, operand);
+      updated = AllocateRegister();
+      SetRegisterType(updated, type);
+    }
+    u16 one = component == CoreType::FLOAT ? builder.EmitConstant(1.0f)
+            : component == CoreType::UINT ? EmitConstantUint(1) : EmitConstantInt(1);
+    if (type != component) one = SplatScalar(one, type);
+    op = component == CoreType::FLOAT ? (increment ? OP_FADD : OP_FSUB)
+                                      : (increment ? OP_IADD : OP_ISUB);
+    builder.EmitInstruction(op, updated, operand, one);
+    StoreLValue(unop.operand, updated);
+    return dest;
   }
   case UnaryOpType::ADDRESS_OF:
     break; // Lowered by LowerAddressOf.
@@ -1748,38 +1731,9 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
     bool leftIsVector = (leftDim > 1);
     CoreType vectorType = leftIsVector ? leftType : rightType;
     CoreType scalarType = leftIsVector ? rightType : leftType;
-    CoreType vectorScalarType = CoreType::INVALID;
-    switch (vectorType) {
-    case CoreType::FLOAT2:
-    case CoreType::FLOAT3:
-    case CoreType::FLOAT4:
-      vectorScalarType = CoreType::FLOAT;
-      break;
-    case CoreType::INT2:
-    case CoreType::INT3:
-    case CoreType::INT4:
-      vectorScalarType = CoreType::INT;
-      break;
-    case CoreType::UINT2:
-    case CoreType::UINT3:
-    case CoreType::UINT4:
-      vectorScalarType = CoreType::UINT;
-      break;
-    default:
-      break;
-    }
-
-    if (vectorScalarType != CoreType::INVALID &&
-        scalarType == vectorScalarType) {
-      u16 scalarReg = leftIsVector ? right : left;
-      u16 splat = AllocateRegister();
-      builder.EmitInstruction(OP_VEC_CONSTRUCT, splat, scalarReg, scalarReg,
-                              scalarReg, scalarReg);
-      program.metadata[builder.currentInstruction - 1] =
-          GetVectorDimension(vectorType);
-      SetRegisterType(splat, vectorType);
-      RecordConstantVector(splat);
-
+    if ((scalarType == CoreType::FLOAT || scalarType == CoreType::INT ||
+         scalarType == CoreType::UINT) && scalarType == GetScalarComponentType(vectorType)) {
+      u16 splat = SplatScalar(leftIsVector ? right : left, vectorType);
       if (leftIsVector) {
         right = splat;
         rightType = vectorType;

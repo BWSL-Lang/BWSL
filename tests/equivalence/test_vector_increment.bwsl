@@ -1,0 +1,30 @@
+pipeline VectorIncrement {
+    resources { output: buffer<int> }
+
+    struct Pair { int2 value; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            uint3[2] a = {uint3(0u, 3u, 9u), uint3(20u, 22u, 24u)};
+            int i = 0;
+            uint3 before = a[i++]--;
+            resources.output[0] = int(before.x + before.y * 10u + before.z * 100u);
+            resources.output[1] = int(a[0].x + a[0].y * 10u + a[0].z * 100u);
+            resources.output[2] = i;
+
+            Pair p = Pair(int2(-2, 4));
+            int2 after = ++p.value;
+            int2^ selected = ^p.value;
+            int2 saved = (selected^)++;
+            resources.output[3] = after.x * 10 + after.y;
+            resources.output[4] = saved.x * 10 + saved.y;
+            resources.output[5] = p.value.x * 10 + p.value.y;
+
+            float4 color = float4(1.0, 3.0, 5.0, 7.0);
+            float2 previous = color.zx++;
+            resources.output[6] = int(previous.x * 10.0 + previous.y);
+            resources.output[7] = int(color.x * 100.0 + color.y * 10.0 + color.z);
+        }
+    }
+}

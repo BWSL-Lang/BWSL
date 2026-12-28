@@ -124,7 +124,11 @@ result. The target, including any index expression, is evaluated once.
 The load and store use the same indices even if a later subscript or the
 right operand changes an index variable. For example, `values[i] += i++`
 adds the original value of `i` to the element at that original index.
-Prefix and postfix updates also evaluate their target once.
+Prefix and postfix updates also evaluate their target once. Increment and
+decrement apply to numeric scalars and vectors. A vector update adds or
+subtracts one in each component, retaining the component type and width.
+Prefix forms return the updated value and postfix forms return the previous
+value. Use `(p^)++` to update a numeric value through a pointer.
 
 ## Special Namespaces
 
