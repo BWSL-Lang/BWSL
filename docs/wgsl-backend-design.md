@@ -34,9 +34,12 @@ assigned more than once, or a local array) is one WGSL `var`; reads of it stay
 in place and copies of it are written out. Local pointers are access paths
 written where they are loaded or stored; a pointer reassigned to another target
 is a `u32` tag variable dispatched with `switch`, keeping the target's last
-dynamic index from the assignment. Struct storage buffers keep the BWSL buffer
-layout through `@size` on each member; layouts WGSL cannot express (bool and
-`mat2` members, mismatched array strides) are diagnosed. `shared` variables are
+dynamic index from the assignment. A `buffer<mat2>` uses two 16-byte aligned
+columns per matrix. Whole loads and stores convert to and from normal WGSL
+matrices, and indexed writes address the column directly. Struct storage buffers
+keep the BWSL layout through `@size` on each member. The backend diagnoses
+unsupported layouts including bool members, std140 `mat2` members and
+mismatched array strides. `shared` variables are
 `var<workgroup>`; a variable or buffer targeted by an atomic holds
 `atomic<i32|u32>` elements and its other accesses become `atomicLoad` and
 `atomicStore`. `atomic_cmp_exchange` retries `atomicCompareExchangeWeak` to stay

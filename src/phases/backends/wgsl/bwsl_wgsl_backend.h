@@ -315,6 +315,7 @@ private:
     bool WriteInstruction(TextWriter& writer, u32 instruction);
     bool WriteOperand(TextWriter& writer, u16 operand);
     bool WriteConvertedOperand(TextWriter& writer, u16 operand, CoreType target);
+    bool IsPaddedMatrix(u32 valueId) const;
     bool WriteStorageAddress(TextWriter& writer, u32 valueId);
     bool NeedsRuntimeIntegerOperand(u32 instruction) const;
     bool WriteExpression(TextWriter& writer, u32 instruction, u32 valueId, bool runtimeLeft = false);

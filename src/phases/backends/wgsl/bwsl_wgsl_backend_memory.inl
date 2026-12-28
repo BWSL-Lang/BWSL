@@ -614,6 +614,7 @@ bool WGSLBuilder::WriteReference(TextWriter& writer, u32 valueId) {
             return false;
         }
         writer.Text("]");
+        if (IsPaddedMatrix(values.parents[valueId])) writer.Text(".value");
     }
     return true;
 }
@@ -933,38 +934,22 @@ bool WGSLBuilder::WriteMemoryInstruction(TextWriter& writer, u32 instruction, bo
     if (opcode >= IR::OP_ATOMIC_ADD && opcode <= IR::OP_ATOMIC_CMP_XCHG) {
         return WriteAtomicInstruction(writer, instruction);
     }
-    if (opcode == IR::OP_LOCAL_STORE) {
-        const bool atomic = IsAtomicReference(registerToValue[first]);
+    if (opcode == IR::OP_LOCAL_STORE || opcode == IR::OP_ARRAY_STORE) {
+        const u32 base = registerToValue[opcode == IR::OP_ARRAY_STORE ? destination : first];
+        const bool atomic = IsAtomicReference(base);
+        const bool padded = IsPaddedMatrix(base);
         writer.Indent();
         writer.Text(atomic ? "atomicStore(&" : "");
-        if (!WriteReference(writer, registerToValue[first])) {
-            return false;
+        if (!WriteReference(writer, base)) return false;
+        if (opcode == IR::OP_ARRAY_STORE) {
+            writer.Text("[");
+            if (!WriteOperand(writer, first)) return false;
+            writer.Text("]");
         }
         writer.Text(atomic ? ", " : " = ");
-        if (!WriteOperand(writer, second)) {
-            return false;
-        }
-        writer.Text(atomic ? ");\n" : ";\n");
-        return true;
-    }
-    if (opcode == IR::OP_ARRAY_STORE && destination < ir->registerCount &&
-        registerToValue[destination] != InvalidId &&
-        values.kinds[registerToValue[destination]] != static_cast<u8>(ValueKind::StorageRoot)) {
-        const bool atomic = IsAtomicReference(registerToValue[destination]);
-        writer.Indent();
-        writer.Text(atomic ? "atomicStore(&" : "");
-        if (!WriteReference(writer, registerToValue[destination])) {
-            return false;
-        }
-        writer.Text("[");
-        if (!WriteOperand(writer, first)) {
-            return false;
-        }
-        writer.Text(atomic ? "], " : "] = ");
-        if (!WriteOperand(writer, second)) {
-            return false;
-        }
-        writer.Text(atomic ? ");\n" : ";\n");
+        if (padded) writer.Text("bwsl_pack_mat2(");
+        if (!WriteOperand(writer, second)) return false;
+        writer.Text(atomic || padded ? ");\n" : ";\n");
         return true;
     }
     if (IsCopy(opcode) && !IR::IsConstant(first) && first < ir->registerCount &&
@@ -1278,7 +1263,7 @@ bool WGSLBuilder::StorageShape(CoreType type, u32 structType, u32& alignment, u3
     }
     if (type == CoreType::MAT2) {
         if (!std430Matrices) {
-            return Fail("WGSL mat2x2 has an 8-byte column stride; std140 structs and mat2 buffers use 16");
+            return Fail("WGSL mat2x2 has an 8-byte column stride; std140 structs use 16");
         }
         alignment = 8;
         size = 16;

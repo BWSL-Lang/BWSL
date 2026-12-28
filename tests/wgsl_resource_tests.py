@@ -70,7 +70,8 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     sources = {"uniform_layout": UNIFORMS, "uniform_array_matrix": ARRAY_MATRIX,
-               "uniform_enum_array": UNIFORM_ENUM_ARRAY}
+               "uniform_enum_array": UNIFORM_ENUM_ARRAY,
+               "storage_mat2": (ROOT / "tests/equivalence/test_buffer_mat2_stride.bwsl").read_text()}
     # textureGather reads mip level zero and is valid in every shader stage:
     # https://www.w3.org/TR/WGSL/#texturegather
     for stage, body in (
@@ -144,6 +145,12 @@ def main():
                                                (2 * [1, 0.5, 0.25][index % 3] - 2, [1, 0.5, 0.25][index % 3] + 6)])}]
             else:
                 buffers = None
+            if name == "storage_mat2":
+                # The equivalence suite checks reads and writes. The host also
+                # needs to see the logical matrix type and physical stride.
+                reflection = json.loads((directory / "source.comp.wgsl.bindings.json").read_text())
+                data = next(item for item in reflection["resources"] if item["name"] == "data")
+                checks["matrix_layout"] = (data["elementType"], data["stride"]) == ("MAT2", 32)
             if name == "texture_array_kinds":
                 # Each texture array element is its own WGSL binding at the
                 # array's slot plus its index (#211).
