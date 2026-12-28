@@ -178,20 +178,16 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   program.boolConstants =
       (u8 *)pool->Allocate(8 * sizeof(u8), 64); // Only need 2 (true/false)
   program.floatCount = 0;
-    program.floatCapacity = 256;
-    program.intCapacity = 256;
-    program.uintCapacity = 256;
+  program.floatCapacity = 256;
+  program.intCapacity = 256;
+  program.uintCapacity = 256;
   program.intCount = 0;
   program.uintCount = 0;
   program.boolCount = 0;
 
-  // Allocate builder constant hash arrays for deduplication
-  builder.floatConstantHashes = (u32 *)pool->Allocate(256 * sizeof(u32), 64);
-  builder.intConstantHashes = (u32 *)pool->Allocate(256 * sizeof(u32), 64);
-  builder.uintConstantHashes = (u32 *)pool->Allocate(256 * sizeof(u32), 64);
-  builder.floatConstantCount = 0;
-  builder.intConstantCount = 0;
-  builder.uintConstantCount = 0;
+  builder.floatConstantIndices = {};
+  builder.intConstantIndices = {};
+  builder.uintConstantIndices = {};
 
   // Register info
   program.registerTypes =

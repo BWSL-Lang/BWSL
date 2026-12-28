@@ -2,6 +2,8 @@
 
 #include "core/bwsl_defs.h"
 #include "core/bwsl_mem_pool.h"
+#include "core/bwsl_u32_map.h"
+#include <bit>
 #include "core/bwsl_types.h"
 #include "core/bwsl_value_bounds.h"
 #include <algorithm>
@@ -877,13 +879,10 @@ struct IRBuilder {
     u32* astNodeToInstruction;
     u16* symbolToRegister;
     
-    // Constant deduplication
-    u32* floatConstantHashes;
-    u32* intConstantHashes;
-    u32* uintConstantHashes;
-    u32 floatConstantCount;
-    u32 intConstantCount;
-    u32 uintConstantCount;
+    // Constant indices are one-based here so value zero denotes a miss.
+    U32Map floatConstantIndices;
+    U32Map intConstantIndices;
+    U32Map uintConstantIndices;
     // EmitConstant can't report a located error; IRLowering does when set.
     bool floatConstantLimitExceeded = false;
 
@@ -927,14 +926,10 @@ struct IRBuilder {
     }
     
     u16 EmitConstant(float value) {
-        // Check for existing constant
-        u32 hash = Utils::HashFloat(value);
-        for (u16 i = 0; i < program->floatCount; i++) {
-            if (floatConstantHashes[i] == hash &&
-                program->floatConstants[i] == value) {
-                return MakeFloatConstant(i);
-            }
-        }
+        // Floating-point equality merges signed zeros and never finds NaNs.
+        // Bitcasts can observe every bit of a literal.
+        const u32 bits = std::bit_cast<u32>(value);
+        if (u32 index = floatConstantIndices.Find(bits)) return MakeFloatConstant(index - 1);
 
         if (program->floatCount >= FloatConstantLimit) {
             floatConstantLimitExceeded = true;
@@ -946,15 +941,13 @@ struct IRBuilder {
             u32 newCapacity = std::min(program->floatCapacity * 2, FloatConstantLimit);
             program->floatConstants = (float*)pool->Reallocate(
                 program->floatConstants, newCapacity * sizeof(float), 64);
-            floatConstantHashes = (u32*)pool->Reallocate(
-                floatConstantHashes, newCapacity * sizeof(u32), 64);
             program->floatCapacity = newCapacity;
         }
 
         // Add new constant
         u32 slot = program->floatCount++;
         program->floatConstants[slot] = value;
-        floatConstantHashes[slot] = hash;
+        floatConstantIndices.Set(pool, bits, slot + 1);
         return MakeFloatConstant(slot);
     }
 
@@ -963,9 +956,8 @@ struct IRBuilder {
         u32* values = isUnsigned ? program->uintConstants : program->intConstants;
         u32 count = isUnsigned ? program->uintCount : program->intCount;
         auto make = isUnsigned ? MakeUintConstant : MakeIntConstant;
-        for (u32 i = 0; i < count; i++) {
-            if (values[i] == value) return make(i);
-        }
+        auto& indices = isUnsigned ? uintConstantIndices : intConstantIndices;
+        if (u32 index = indices.Find(value)) return make(index - 1);
         if (count >= IntegerConstantLimit) return 0xFFFF;
         u32& capacity = isUnsigned ? program->uintCapacity : program->intCapacity;
         if (count == capacity) {
@@ -974,6 +966,7 @@ struct IRBuilder {
             (isUnsigned ? program->uintConstants : program->intConstants) = values;
         }
         values[count] = value;
+        indices.Set(pool, value, count + 1);
         (isUnsigned ? program->uintCount : program->intCount) = count + 1;
         return make(count);
     }

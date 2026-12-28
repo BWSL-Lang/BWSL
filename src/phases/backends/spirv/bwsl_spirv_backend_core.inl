@@ -84,15 +84,10 @@ void SPIRVBuilder::Initialize(BWSL_Arena *arena, IR::IRProgram *ir,
   memset(structArrayScratchVarIds, 0, sizeof(structArrayScratchVarIds));
 
   // Initialize constant pools
-  constantCount = 0;
-  floatConstantIds = (u32 *)arena->Allocate(ir->floatCount * sizeof(u32), 64);
-  intConstantIds = (u32 *)arena->Allocate(ir->intCount * sizeof(u32), 64);
-  uintConstantIds = (u32 *)arena->Allocate(ir->intCount * sizeof(u32), 64);
-  constantHashes =
-      (u32 *)arena->Allocate((ir->floatCount + ir->intCount) * sizeof(u32), 64);
-  memset(floatConstantIds, 0, ir->floatCount * sizeof(u32));
-  memset(intConstantIds, 0, ir->intCount * sizeof(u32));
-  memset(uintConstantIds, 0, ir->intCount * sizeof(u32));
+  floatConstantIds = {};
+  intConstantIds = {};
+  uintConstantIds = {};
+  boolTrueId = boolFalseId = 0;
 
   // Initialize sections
   auto initSection = [arena](Section *s, u32 initial_capacity) {
