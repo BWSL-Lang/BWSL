@@ -1668,53 +1668,6 @@ inline u32 IRLowering::GetVectorDimension(CoreType type) {
   return CoreTypeScalarComponentCount(type);
 }
 
-inline CoreType IRLowering::GetVectorTypeWithDimension(CoreType baseType, u32 dim) {
-  // Determine the base element type
-  bool isFloat =
-      (baseType == CoreType::FLOAT || baseType == CoreType::FLOAT2 ||
-       baseType == CoreType::FLOAT3 || baseType == CoreType::FLOAT4);
-  bool isInt = (baseType == CoreType::INT || baseType == CoreType::INT2 ||
-                baseType == CoreType::INT3 || baseType == CoreType::INT4);
-  bool isUint = (baseType == CoreType::UINT || baseType == CoreType::UINT2 ||
-                 baseType == CoreType::UINT3 || baseType == CoreType::UINT4);
-
-  if (isFloat) {
-    switch (dim) {
-    case 1:
-      return CoreType::FLOAT;
-    case 2:
-      return CoreType::FLOAT2;
-    case 3:
-      return CoreType::FLOAT3;
-    case 4:
-      return CoreType::FLOAT4;
-    }
-  } else if (isInt) {
-    switch (dim) {
-    case 1:
-      return CoreType::INT;
-    case 2:
-      return CoreType::INT2;
-    case 3:
-      return CoreType::INT3;
-    case 4:
-      return CoreType::INT4;
-    }
-  } else if (isUint) {
-    switch (dim) {
-    case 1:
-      return CoreType::UINT;
-    case 2:
-      return CoreType::UINT2;
-    case 3:
-      return CoreType::UINT3;
-    case 4:
-      return CoreType::UINT4;
-    }
-  }
-  return baseType; // Return as-is if unknown
-}
-
 inline CoreType IRLowering::LookupCoreType(u32 typeHash) const {
   // Use TypeHashes from bwsl_types.h
   for (u32 i = 0; i < TypeHashes::HASH_TABLE_SIZE; i++) {

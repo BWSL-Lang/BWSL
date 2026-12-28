@@ -1,0 +1,25 @@
+pipeline MixedVectorScalars {
+    resources { output: buffer<int> }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            uint u = input.global_id.x + 2u;
+            int i = int(u);
+            uint2 a = uint2(0x80000000u, 0xffffffffu);
+            int2 b = int2(-8, 9);
+
+            // The component type controls division, remainder and right shift.
+            resources.output[0] = int((a / i).x);
+            resources.output[1] = int((i - a).y);
+            resources.output[2] = (b / u).x;
+            resources.output[3] = int((a >> i).x);
+            resources.output[4] = (b >> u).x;
+            resources.output[5] = (i < a).x ? 1 : 0;
+            resources.output[6] = (u > b).x ? 1 : 0;
+            resources.output[7] = (b % (u + 1u)).x;
+            resources.output[8] = (u - b).y;
+            a += 2;
+            resources.output[9] = int(a.y);
+        }
+    }
+}

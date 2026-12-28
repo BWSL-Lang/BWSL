@@ -76,6 +76,10 @@ CASES = {
     "swizzle_write": ("float4 v=float4(1.0,2.0,3.0,4.0);v.yx=v.zw;output.color=v;", [4,3,3,4]),
     "dynamic_vector_store": ("float4 v=float4(1.0,2.0,3.0,4.0);for(int i=0;i<4;i++){v[i]+=float(i);}output.color=v;", [1,3,5,7]),
     "integer_vector_index": ("int4 v=int4(7,8,9,10);int r=0;for(int i=0;i<4;i++){r+=v[i];}output.color=float4(float(r));", [34]*4),
+    "mixed_vector_scalars": ("int n=int((input.uv.x+1.0)*2.0);uint2 a=uint2(8u,16u);int2 b=int2(-8,8);"
+                             "output.color=float4(float((a>>n).x),float((n+a).y),"
+                             "float((b>>uint(n)).x),float((uint(n)-b).y));",
+                             [v for _ in range(4) for n in range(4) for v in (8>>n,16+n,-8>>n,n-8)]),
     "uint_division": ("uint v=2147483648u;output.color=float4(float(v/2u));", [1073741824]*4),
     "signed_remainder": ("int a=(int((input.uv.x+1.0)*2.0)-2)*3+1;output.color=float4(float(a%3),float(a%(-3)),float((-a)%3),float((-a)%(-3)));",
                          [v for _ in range(4) for pixel in ([-2,-2,2,2],[-2,-2,2,2],[1,1,-1,-1],[1,1,-1,-1]) for v in pixel]),

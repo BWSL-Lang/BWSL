@@ -1,0 +1,8 @@
+pipeline InvalidVectorOperand {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            int2 pair = int2(1, 2);
+            int2 result = pair + 0.5;
+        }
+    }
+}

@@ -401,6 +401,7 @@ ERROR_CASE_TESTS = {
     "vector_array_element_width.bwsl": "cannot implicitly convert int3 to int2; vector widths must match, use a swizzle such as .xy to narrow",
     "vector_array_initializer_width.bwsl": "cannot implicitly convert int3 to int2; vector widths must match, use a swizzle such as .xy to narrow",
     "vector_return_width.bwsl": "cannot implicitly convert int3 to int2; vector widths must match, use a swizzle such as .xy to narrow",
+    "vector_int_float_operand.bwsl": "incompatible component types in binary expression (int2 and float)",
     "vector_binary_width.bwsl": "vector operands have different widths (int2 and int3); use a swizzle or constructor to match them",
     "assign_to_attribute.bwsl": "cannot assign to attributes.* - vertex attributes are read-only",
     "fragment_reads_attribute.bwsl": "Vertex attributes cannot be read in a fragment stage",
