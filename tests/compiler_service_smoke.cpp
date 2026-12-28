@@ -207,6 +207,63 @@ static void CompileVertexDraws(const std::filesystem::path& dir) {
     }
 }
 
+static void CompileOptionalDraws(const std::filesystem::path& dir) {
+    using namespace BWSL;
+    auto source = dir / "Optional.bwsl";
+    auto writeShader = [&](const char* rule) {
+        std::ofstream(source) << R"(pipeline Optional {
+            attributes { position: float2 unused: float weight: float }
+            variants { enabled: bool = true; )" << rule << R"( }
+            weighted :: () -> fragment_function {
+                fragment { output.color = float4(input.score, 7.0, 3.0, 1.0); }
+            }
+            flatFragment :: () -> fragment_function {
+                fragment { output.color = float4(input.score, 13.0, 3.0, 1.0); }
+            }
+            pass "Draw" {
+                use attributes { position, weight? }
+                vertex {
+                    output.position = float4(attributes.position, 0.0, 1.0);
+                    float score = 11.0;
+                    if (variants.has_weight) {
+                        score = attributes.weight * (variants.enabled ? 3.0 : 4.0);
+                    }
+                    output.score = score;
+                }
+                fragment = variants.has_weight ? weighted() : flatFragment()
+            }
+        })";
+    };
+    writeShader("");
+    RenderConfig render;
+    render.passes.emplace_back().descriptor.pipelineName = "Optional";
+    BWSLCompilerServiceCore service;
+    service.Initialize(render, 32 * 1024 * 1024, dir.string());
+    for (bool optimized : {true, false}) {
+        CompilationConfig config;
+        if (!optimized) config.optimizations.enabled = 0;
+        for (u16 mask : {1, 5}) {
+            const auto* v = service.GetOrCompileVariant("Optional", "Draw", mask, config);
+            assert(v && v->attributeBindings.size() == (mask == 1 ? 1 : 2));
+            assert(v == service.GetOrCompileVariant("Optional", "Draw", mask, config));
+            if (mask == 5) assert(v->attributeBindings[1].location == 2);
+            const auto name = std::string(mask == 1 ? "base" : "weighted") + (optimized ? "-on" : "-off");
+            assert(WriteBinaryFile(dir / (name + ".vert.spv"), v->vertexSpirv));
+            assert(WriteBinaryFile(dir / (name + ".frag.spv"), v->fragmentSpirv));
+        }
+    }
+
+    // Reload changes which selections are legal. One illegal mask must
+    // neither reuse stale results nor prevent a different legal request.
+    writeShader("rules { require enabled -> has_weight; }");
+    service.HandleFileChange(source.string());
+    assert(!service.GetOrCompileVariant("Optional", "Draw", 1));
+    assert(service.GetOrCompileVariant("Optional", "Draw", 5));
+    writeShader("");
+    service.HandleFileChange(source.string());
+    assert(service.GetOrCompileVariant("Optional", "Draw", 1));
+}
+
 static void CompileComputeDispatches(const std::filesystem::path& dir) {
     using namespace BWSL;
     // A pass with the same name in an earlier pipeline must not win.
@@ -216,11 +273,15 @@ static void CompileComputeDispatches(const std::filesystem::path& dir) {
     pipeline Work {
         resources { values: buffer<uint> result: buffer<uint> spare: float }
         pass "Run" {
-            use resources { result, spare, values }
+            use resources { result, spare, values? }
             compute "Main" [4,2,2] {
                 uint3 p = input.global_id;
                 uint i = p.x + 8u * (p.y + 2u * p.z);
-                resources.result[i] = 3u * resources.values[i] + i;
+                if (variants.has_resource_values) {
+                    resources.result[i] = 3u * resources.values[i] + i;
+                } else {
+                    resources.result[i] = 99u;
+                }
             }
         }
         pass "Empty" {}
@@ -367,6 +428,7 @@ int main(int argc, char** argv) {
     CheckVariantCache(dir);
     CheckSparseVertexInputs(dir);
     CompileVertexDraws(dir);
+    CompileOptionalDraws(dir);
     CompileComputeDispatches(dir);
     std::ofstream(dir / "Good.bwsl") << "pipeline Good { pass \"Main\" { vertex { output.position=float4(1.0); } fragment { output.color=float4(2.0); } } }";
     std::ofstream(dir / "Bad.bwsl") << "pipeline Bad { pass \"Main\" { vertex { int[2] a; output.position=float4(a[1+2]); } } }";

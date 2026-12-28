@@ -93,6 +93,27 @@ def check_vertex_draws(runner, fixtures):
             print(f'Compiler service {name} vertex draw: PASS')
 
 
+def check_optional_draws(runner, fixtures):
+    positions, weights = fixtures / 'positions.bin', fixtures / 'weights.bin'
+    positions.write_bytes(struct.pack('<6f', -1, -1, 3, -1, -1, 3))
+    weights.write_bytes(struct.pack('<3f', 2, 2, 2))
+    for weighted in (False, True):
+        inputs = ['--raster-ssbo', positions, '0']
+        if weighted:
+            inputs.extend(['--raster-ssbo', weights, '1'])
+        expected = (6., 7., 3., 1.) if weighted else (11., 13., 3., 1.)
+        for opt in ('on', 'off'):
+            name = ('weighted-' if weighted else 'base-') + opt
+            output = fixtures / f'{name}.rgba'
+            subprocess.run([runner, '--raster', '--width', '2', '--height', '2', '--set', '0',
+                            '--vert-spirv', fixtures / f'{name}.vert.spv',
+                            '--frag-spirv', fixtures / f'{name}.frag.spv',
+                            '--output', output, '--output-size', '64', *inputs],
+                           check=True, timeout=30)
+            assert struct.unpack('<16f', output.read_bytes()) == expected * 4, name
+            print(f'Compiler service {name} optional draw: PASS')
+
+
 def check_compute_dispatches(runner, fixtures):
     values = tuple(5 + i * 7 for i in range(32))
     inputs = fixtures / 'compute-in.bin'
@@ -111,4 +132,5 @@ def check_compute_dispatches(runner, fixtures):
 
 if args.runner:
     check_vertex_draws(args.runner.resolve(), fixtures)
+    check_optional_draws(args.runner.resolve(), fixtures)
     check_compute_dispatches(args.runner.resolve(), fixtures)
