@@ -1880,6 +1880,7 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
 
   // The parameters and the body are the method's debug scope.
   DebugScopeGuard scope(builder, methodRef);
+  InlineControlScope control(*this);
 
   u32 selfHash = Utils::HashStr("self");
   auto &self = BindVariable(selfHash, receiverReg);
@@ -2346,6 +2347,7 @@ inline u16 IRLowering::InlineResolvedFunction(
 
   // The parameters and the body are the function's debug scope.
   DebugScopeGuard scope(builder, funcRef);
+  InlineControlScope control(*this);
 
   u32 savedModuleIndex = inlineModuleIndex;
   inlineModuleIndex = foundModuleIndex;

@@ -1,0 +1,54 @@
+pipeline SwitchArmExit {
+    resources { output: buffer<int> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            int a = 0;
+            switch (i) {
+                case 0u, 1u:
+                    {
+                        a += 1;
+                        break if (i == 0u);
+                        a += 2;
+                    }
+                    a += 4;
+                default:
+                    a = 8;
+                    switch (i) {
+                        case 2u:
+                            a += 16;
+                            break;
+                            a += 100;
+                        default:
+                            a += 32;
+                    }
+                    a += 64;
+            }
+
+            int b = 0;
+            switch (1u) {
+                case 1u:
+                    b = 3;
+                    break if (i < 2u);
+                    b += 5;
+                default: b = -1;
+            }
+
+            int c = 0;
+            loop (3) {
+                switch (i) {
+                    case 0u: skip;
+                    case 1u: c++; break;
+                    default: c += 2;
+                }
+                c += 3;
+            }
+            uint base = i * 3u;
+            resources.output[base] = a;
+            resources.output[base + 1u] = b;
+            resources.output[base + 2u] = c;
+        }
+    }
+}

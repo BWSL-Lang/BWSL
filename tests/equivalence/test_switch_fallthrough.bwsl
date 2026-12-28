@@ -4,9 +4,8 @@ pipeline EquivSwitchFallthrough {
         output: buffer<float>
     }
 
-    // Exercises switch fall-through semantics: cases without `break` fall
-    // through to the next case. Backend divergence risk is high here —
-    // GLSL/HLSL/SPIRV have subtly different handling of missing-break.
+    // Each case is independent. A label with an empty body does nothing,
+    // and a case without an explicit break still ends at the next label.
     classify :: (int v) -> float {
         float r = 0.0;
         switch (v) {
@@ -15,12 +14,12 @@ pipeline EquivSwitchFallthrough {
                 break;
             case 1:
             case 2:
-                // Shared case entry — both 1 and 2 land here
+                // Only 2 reaches this arm. Use "case 1, 2:" to share it.
                 r = 10.0;
                 break;
             case 3:
                 r = 100.0;
-                // fall through to case 4
+                // No fallthrough into case 4.
             case 4:
                 r = r + 1000.0;
                 break;

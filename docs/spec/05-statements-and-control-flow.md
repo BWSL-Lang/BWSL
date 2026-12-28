@@ -91,6 +91,11 @@ The parser supports:
 - `skip;`
 - `skip if (cond);`
 
+Inside a loop, `break` exits the innermost loop and `skip` transfers to its
+continuation, including when written in a switch arm. Outside a loop,
+`break` can end the current switch arm early. These statements can only
+target constructs in the same function or method.
+
 ## For and Foreach
 
 The current parser accepts several loop families:
@@ -157,6 +162,10 @@ The current parser accepts:
 - `switch (expr) { ... }`
 - `case` labels with one or more comma-separated values
 - `default`
+
+Each arm ends at the next label or the closing brace. There is no implicit
+fallthrough. Use `case 1, 2:` to share a body between two values. An empty
+arm is valid and runs no statements.
 
 The selector must be an `int`, `uint` or enum value, and case labels must be
 integer, enum or bool constants. Constant expressions such as `case 1u + 2u:`
