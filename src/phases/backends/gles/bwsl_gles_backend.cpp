@@ -819,6 +819,66 @@ void GLESBuilder::EmitMain() {
     out.Lit("}\n");
 }
 
+void GLESBuilder::EmitLoopBreak(const LoopScope& loop) {
+    if (loop.switchExit != NO_BLOCK) {
+        out.NL(indent); out.Lit("bwsl_switch_exit_"); out.Uint(loop.switchExit); out.Lit(" = true;");
+    }
+    out.NL(indent); out.Lit("break;");
+}
+
+bool GLESBuilder::EmitSwitch(u32 block, u32 terminal, u32 merge, const LoopScope* loop, u32 depth) {
+    const u32 id = ir->metadata[terminal];
+    const u32 count = ir->GetSwitchCaseCount(id);
+    const u16 selector = Op(terminal, 0);
+    const bool unsignedSelector = selector < regCount && ir->registerTypes &&
+        ir->registerTypes[selector] == static_cast<u16>(CoreType::UINT);
+
+    // In GLSL a break targets the innermost switch or loop. Propagate a
+    // loop exit past each enclosing switch, leaving normal case exits alone.
+    LoopScope arm{};
+    if (loop) {
+        arm = *loop;
+        arm.switchExit = terminal;
+        out.NL(indent); out.Lit("bool bwsl_switch_exit_"); out.Uint(terminal); out.Lit(" = false;");
+    }
+    out.NL(indent); out.Lit("switch ("); EmitExpr(selector); out.Lit(") {"); ++indent;
+    bool reachesMerge = false;
+    for (u32 first = 0; first <= count;) {
+        const bool fallback = first == count;
+        const u32 end = fallback ? count + 1 : ir->SwitchArmEnd(id, first);
+        if (fallback) {
+            out.NL(indent); out.Lit("default:");
+        } else {
+            for (u32 c = first; c < end; ++c) {
+                out.NL(indent); out.Lit("case ");
+                const s32 value = ir->GetSwitchCaseValue(id, c);
+                if (unsignedSelector) {
+                    out.Uint(static_cast<u32>(value)); out.Chr('u');
+                } else {
+                    out.Int(value);
+                }
+                out.Chr(':');
+            }
+        }
+        out.Lit(" {"); ++indent;
+        const u32 target = fallback ? ir->GetSwitchDefaultTarget(id) : ir->GetSwitchCaseTarget(id, first);
+        if (EmitBlockEdge(block, target < ir->instructionCount ? cfg->instToBlock[target] : NO_BLOCK,
+                          merge, loop ? &arm : nullptr, depth)) {
+            out.NL(indent); out.Lit("break;");
+            reachesMerge = true;
+        }
+        --indent; out.NL(indent); out.Chr('}');
+        first = end;
+    }
+    --indent; out.NL(indent); out.Chr('}');
+    if (loop) {
+        out.NL(indent); out.Lit("if (bwsl_switch_exit_"); out.Uint(terminal); out.Lit(") {"); ++indent;
+        EmitLoopBreak(*loop);
+        --indent; out.NL(indent); out.Chr('}');
+    }
+    return reachesMerge;
+}
+
 bool GLESBuilder::EmitBlockEdge(u32 fromBlock, u32 toBlock, u32 stopBlock,
                                 const LoopScope* loop, u32 depth) {
     if (toBlock == NO_BLOCK || toBlock >= cfg->blockCount) {
@@ -831,7 +891,7 @@ bool GLESBuilder::EmitBlockEdge(u32 fromBlock, u32 toBlock, u32 stopBlock,
     --indent; out.NL(indent); out.Chr('}');
     if (loop) {
         if (toBlock == loop->merge) {
-            out.NL(indent); out.Lit("break;");
+            EmitLoopBreak(*loop);
             return false;
         }
         if (toBlock == loop->header) {
@@ -910,33 +970,7 @@ bool GLESBuilder::EmitStructuredRegion(u32 block, u32 stopBlock,
             continue;
         }
         if (op == IR::OP_SWITCH) {
-            // Case bodies are mutually exclusive, with no source fallthrough.
-            // Using if/else also lets a case's loop break/skip target its loop
-            // directly, without an intervening GLSL switch catching the break.
-            u32 data = ir->metadata[terminal];
-            u32 count = ir->GetSwitchCaseCount(data);
-            bool reachesMerge = false;
-            for (u32 c = 0; c < count; ++c) {
-                out.NL(indent); out.Str(c ? "else if (" : "if (");
-                EmitExpr(Op(terminal, 0)); out.Lit(" == ");
-                u16 selector = Op(terminal, 0);
-                bool unsignedSelector = selector < regCount && ir->registerTypes &&
-                    ir->registerTypes[selector] == static_cast<u16>(CoreType::UINT);
-                if (unsignedSelector) {
-                    out.Uint(static_cast<u32>(ir->GetSwitchCaseValue(data, c))); out.Chr('u');
-                } else out.Int(ir->GetSwitchCaseValue(data, c));
-                out.Lit(") {"); ++indent;
-                u32 target = ir->GetSwitchCaseTarget(data, c);
-                reachesMerge |= EmitBlockEdge(block, target < ir->instructionCount ? cfg->instToBlock[target] : NO_BLOCK,
-                                               merge, loop, depth);
-                --indent; out.NL(indent); out.Chr('}');
-            }
-            if (count) { out.Lit(" else {"); ++indent; }
-            u32 target = ir->GetSwitchDefaultTarget(data);
-            reachesMerge |= EmitBlockEdge(block, target < ir->instructionCount ? cfg->instToBlock[target] : NO_BLOCK,
-                                           merge, loop, depth);
-            if (count) { --indent; out.NL(indent); out.Chr('}'); }
-            if (!reachesMerge) return false;
+            if (!EmitSwitch(block, terminal, merge, loop, depth)) return false;
             block = merge;
             continue;
         }

@@ -204,7 +204,6 @@ struct IRProgram {
     alignas(64) u32* continueInfo;   // Continue target for loops (instruction index), 0xFFFFFFFF = none
 
     // Switch case data (for multi-way branches)
-    alignas(64) u32* switchInstructionIndices;  // Which instructions are switches
     alignas(64) u32* switchCaseOffsets;         // [switchCount+1] CSR format for case ranges
     alignas(64) s32* switchCaseValues;          // Flattened case values (signed for negative cases)
     alignas(64) u32* switchCaseTargets;         // Flattened target instructions
@@ -363,6 +362,16 @@ struct IRProgram {
 
     u32 GetSwitchCaseTarget(u32 switchId, u32 caseIdx) const {
         return switchCaseTargets[switchCaseOffsets[switchId] + caseIdx];
+    }
+
+    // Lowering emits an arm's labels consecutively with a shared target.
+    // Text backends emit that body once, including its edge's phi copies.
+    u32 SwitchArmEnd(u32 switchId, u32 first) const {
+        const u32 count = GetSwitchCaseCount(switchId);
+        const u32 target = GetSwitchCaseTarget(switchId, first);
+        u32 end = first + 1;
+        while (end < count && GetSwitchCaseTarget(switchId, end) == target) ++end;
+        return end;
     }
 
     u32 GetSwitchDefaultTarget(u32 switchId) const {

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -203,11 +204,12 @@ struct StringBuilder {
 
     // Integer (no snprintf)
     void Int(s32 v) {
-        if (v < 0) { Chr('-'); Uint(0u - static_cast<u32>(v)); return; }
-        if (v == 0) { Chr('0'); return; }
-        char buf[12]; u32 n = 0;
-        while (v > 0) { buf[n++] = '0' + (v % 10); v /= 10; }
-        while (n > 0) Chr(buf[--n]);
+        if (v == std::numeric_limits<s32>::min()) {
+            Lit("(-2147483647 - 1)");
+        } else {
+            if (v < 0) Chr('-');
+            Uint(static_cast<u32>(v < 0 ? -v : v));
+        }
     }
 
     // Unsigned
@@ -467,7 +469,10 @@ private:
         u32 merge;
         u32 continuation;
         bool inContinuation;
+        u32 switchExit = NO_BLOCK;
     };
+    void EmitLoopBreak(const LoopScope& loop);
+    bool EmitSwitch(u32 block, u32 terminal, u32 merge, const LoopScope* loop, u32 depth);
     bool EmitBlockEdge(u32 fromBlock, u32 toBlock, u32 stopBlock,
                        const LoopScope* loop, u32 depth);
     bool EmitStructuredRegion(u32 block, u32 stopBlock,

@@ -192,7 +192,7 @@ struct ControlScope {
     u32 loopHeader = InvalidId;
     u32 loopContinue = InvalidId;
     u32 loopMerge = InvalidId;
-    u32 switchMerge = InvalidId;
+    u32 switchExit = InvalidId; // Relay a loop break through a nested switch.
     bool continuing = false;
 };
 
@@ -301,6 +301,8 @@ private:
     bool PrepareControl();
     bool ValidateOutputAssignments();
     bool WriteRegion(TextWriter& writer, u32 block, u32 stop, ControlScope scope, u32 depth);
+    void WriteLoopBreak(TextWriter& writer, ControlScope scope);
+    bool WriteSwitch(TextWriter& writer, u32 block, u32 merge, ControlScope scope, u32 depth);
     bool WriteTransfer(TextWriter& writer, u32 from, u32 target, u32 stop,
                        ControlScope scope, u32 depth);
     bool WritePhiCopies(TextWriter& writer, u32 from, u32 to);

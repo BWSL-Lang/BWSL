@@ -163,7 +163,6 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
          initialSize * sizeof(u32)); // 0xFFFFFFFF = no continue target
 
   // Allocate switch metadata only for stages containing a runtime switch.
-  program.switchInstructionIndices = nullptr;
   program.switchCaseOffsets = nullptr;
   program.switchCaseValues = nullptr;
   program.switchCaseTargets = nullptr;

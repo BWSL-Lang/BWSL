@@ -30,6 +30,21 @@ CASES = {
             }
             result += 10u;
         }''', lambda index: 17),
+    "nested_switch_loop_exit": ('''uint result = 0u;
+        for (uint i = 0u; i < 8u; i++) {
+            switch (i) {
+                case 1u, 2u, 4u: {
+                    switch (i) {
+                        case 1u: skip;
+                        case 4u: break;
+                        default: result += 2u;
+                    }
+                    result += 5u;
+                }
+                default: result += 1u;
+            }
+            result += 10u;
+        }''', lambda index: 39),
     "signed_switch": ('''int key = int(id % 3u) - 1; uint result = 0u;
         switch (key) {
             case -1: { result = 11u; }

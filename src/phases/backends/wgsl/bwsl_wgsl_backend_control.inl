@@ -310,6 +310,86 @@ bool WGSLBuilder::WriteCondition(TextWriter& writer, u16 operand) {
     return true;
 }
 
+void WGSLBuilder::WriteLoopBreak(TextWriter& writer, ControlScope scope) {
+    if (scope.switchExit != InvalidId) {
+        writer.Indent();
+        writer.Text("bwsl_switch_exit_");
+        writer.Number(scope.switchExit);
+        writer.Text(" = true;\n");
+    }
+    writer.Indent();
+    writer.Text("break;\n");
+}
+
+bool WGSLBuilder::WriteSwitch(TextWriter& writer, u32 block, u32 merge, ControlScope scope, u32 depth) {
+    const u32 last = cfg->lastInst[block];
+    const u32 id = ir->metadata[last];
+    if (id >= ir->switchCount || merge == InvalidId) {
+        return Fail("WGSL switch is missing structured case metadata");
+    }
+    const u16 selector = ir->GetOperand(last, 0);
+    CoreType type = CoreType::INVALID;
+    if (!OperandType(selector, type)) return false;
+
+    // A BWSL break inside a loop targets the loop. A WGSL break exits the
+    // nearest switch first. Propagate the exit at each switch boundary.
+    ControlScope arm = scope;
+    if (scope.loopMerge != InvalidId) {
+        arm.switchExit = last;
+        writer.Indent();
+        writer.Text("var bwsl_switch_exit_");
+        writer.Number(last);
+        writer.Text(" = false;\n");
+    }
+    writer.Indent();
+    writer.Text("switch (");
+    if (!WriteOperand(writer, selector)) return false;
+    writer.Text(") {\n");
+    ++writer.indentation;
+    const u32 count = ir->GetSwitchCaseCount(id);
+    for (u32 first = 0; first <= count;) {
+        const bool fallback = first == count;
+        const u32 end = fallback ? count + 1 : ir->SwitchArmEnd(id, first);
+        writer.Indent();
+        writer.Text(fallback ? "default" : "case ");
+        if (!fallback) {
+            for (u32 c = first; c < end; ++c) {
+                if (c != first) writer.Text(", ");
+                const s32 value = ir->GetSwitchCaseValue(id, c);
+                if (type == CoreType::UINT) {
+                    writer.Number(static_cast<u32>(value));
+                    writer.Text("u");
+                } else {
+                    writer.SignedLiteral(value);
+                }
+            }
+        }
+        writer.Text(": {\n");
+        ++writer.indentation;
+        const u32 target = fallback ? ir->GetSwitchDefaultTarget(id) : ir->GetSwitchCaseTarget(id, first);
+        if (!WriteTransfer(writer, block, cfg->instToBlock[target], merge, arm, depth)) return false;
+        --writer.indentation;
+        writer.Indent();
+        writer.Text("}\n");
+        first = end;
+    }
+    --writer.indentation;
+    writer.Indent();
+    writer.Text("}\n");
+    if (arm.switchExit != InvalidId) {
+        writer.Indent();
+        writer.Text("if (bwsl_switch_exit_");
+        writer.Number(last);
+        writer.Text(") {\n");
+        ++writer.indentation;
+        WriteLoopBreak(writer, scope);
+        --writer.indentation;
+        writer.Indent();
+        writer.Text("}\n");
+    }
+    return true;
+}
+
 bool WGSLBuilder::WriteTransfer(TextWriter& writer, u32 from, u32 target, u32 stop,
                                  ControlScope scope, u32 depth) {
     if (target >= cfg->blockCount || !WritePhiCopies(writer, from, target)) {
@@ -322,8 +402,7 @@ bool WGSLBuilder::WriteTransfer(TextWriter& writer, u32 from, u32 target, u32 st
         if (scope.continuing) {
             return Fail("WGSL continuing exits require a final conditional break");
         }
-        writer.Indent();
-        writer.Text("break;\n");
+        WriteLoopBreak(writer, scope);
         return true;
     }
     if (target == scope.loopContinue || target == scope.loopHeader) {
@@ -456,69 +535,7 @@ bool WGSLBuilder::WriteRegion(TextWriter& writer, u32 block, u32 stop,
                 }
             }
         } else if (opcode == IR::OP_SWITCH) {
-            u32 switchId = 0;
-            while (switchId < ir->switchCount && ir->switchInstructionIndices[switchId] != last) {
-                ++switchId;
-            }
-            if (switchId == ir->switchCount || merge == InvalidId) {
-                return Fail("WGSL switch is missing structured case metadata");
-            }
-            const u32 begin = ir->switchCaseOffsets[switchId];
-            const u32 end = ir->switchCaseOffsets[switchId + 1];
-            for (u32 item = begin; item <= end; ++item) {
-                if (item < end) {
-                    bool duplicate = false;
-                    for (u32 earlier = begin; earlier < item; ++earlier) {
-                        duplicate |= ir->switchCaseTargets[earlier] == ir->switchCaseTargets[item];
-                    }
-                    if (duplicate) {
-                        continue;
-                    }
-                }
-                writer.Indent();
-                if (item == begin) {
-                    writer.Text(item == end ? "{\n" : "if (");
-                } else {
-                    writer.Text(item == end ? "else {\n" : "else if (");
-                }
-                if (item < end) {
-                    bool first = true;
-                    CoreType selectorType = CoreType::INVALID;
-                    if (!OperandType(ir->GetOperand(last, 0), selectorType)) {
-                        return false;
-                    }
-                    for (u32 value = item; value < end; ++value) {
-                        if (ir->switchCaseTargets[value] != ir->switchCaseTargets[item]) {
-                            continue;
-                        }
-                        writer.Text(first ? "" : " || ");
-                        if (!WriteOperand(writer, ir->GetOperand(last, 0))) {
-                            return false;
-                        }
-                        writer.Text(" == ");
-                        const s32 literal = ir->switchCaseValues[value];
-                        if (selectorType == CoreType::INT && literal < 0) {
-                            writer.Text("-");
-                            writer.Number(0u - static_cast<u32>(literal));
-                        } else {
-                            writer.Number(static_cast<u32>(literal));
-                        }
-                        writer.Text(selectorType == CoreType::UINT ? "u" : "i");
-                        first = false;
-                    }
-                    writer.Text(") {\n");
-                }
-                ++writer.indentation;
-                const u32 target = cfg->instToBlock[item == end ? ir->switchDefaultTargets[switchId] : ir->switchCaseTargets[item]];
-                ControlScope caseScope = scope;
-                caseScope.switchMerge = merge;
-                if (!WriteTransfer(writer, block, target, merge, caseScope, depth)) {
-                    return false;
-                }
-                --writer.indentation;
-                writer.Indent();
-                writer.Text("}\n");
-            }
+            if (!WriteSwitch(writer, block, merge, scope, depth)) return false;
             block = merge;
             continue;
         } else {
