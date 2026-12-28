@@ -190,13 +190,10 @@ static bool IsVectorConstructor(u32 nameHash, LiteralValue::Type* outType = null
     return false;
 }
 
-void CompileTimeEvaluatorSoA::Init(EvalStateSoA* state, Parser* parser, AST* ast, EvalCache* cache, BWSL_Arena* arena) {
-    state->arena = arena;
+void CompileTimeEvaluatorSoA::Init(EvalStateSoA* state, Parser* parser, AST* ast) {
     state->parser = parser;
     state->ast = ast;
-    state->cache = cache;
-    state->nodeStackPtr = 0;
-    state->valueStackPtr = 0;
+    state->depth = 0;
     state->hasError = false;
     state->errorMsg[0] = '\0';
     state->errorLine = 0;
@@ -213,38 +210,6 @@ void CompileTimeEvaluatorSoA::SetError(EvalStateSoA* state, const char* msg) {
     state->hasError = true;
     strncpy(state->errorMsg, msg, sizeof(state->errorMsg) - 1);
     state->errorMsg[sizeof(state->errorMsg) - 1] = '\0';
-}
-
-void CompileTimeEvaluatorSoA::PushNode(EvalStateSoA* state, NodeRef node) {
-    if (state->nodeStackPtr < EvalStateSoA::MAX_STACK_DEPTH) {
-        state->nodeStack[state->nodeStackPtr++] = node;
-    } else {
-        SetError(state, "Eval stack overflow");
-    }
-}
-
-NodeRef CompileTimeEvaluatorSoA::PopNode(EvalStateSoA* state) {
-    if (state->nodeStackPtr > 0) {
-        return state->nodeStack[--state->nodeStackPtr];
-    }
-    return NodeRef::Null();
-}
-
-void CompileTimeEvaluatorSoA::PushValue(EvalStateSoA* state, const LiteralValue& value) {
-    if (state->valueStackPtr < EvalStateSoA::MAX_STACK_DEPTH) {
-        state->valueStack[state->valueStackPtr++] = value;
-    } else {
-        SetError(state, "Value stack overflow");
-    }
-}
-
-bool CompileTimeEvaluatorSoA::PopValue(EvalStateSoA* state, LiteralValue* value) {
-    if (state->valueStackPtr > 0) {
-        *value = state->valueStack[--state->valueStackPtr];
-        return true;
-    }
-    SetError(state, "Value stack underflow");
-    return false;
 }
 
 bool CompileTimeEvaluatorSoA::PerformIntOp(BinaryOpType op, int left, int right, int* result) {
@@ -365,7 +330,20 @@ bool CompileTimeEvaluatorSoA::PerformBoolOp(BinaryOpType op, bool left, bool rig
     }
 }
 
+// Apply the same depth limit to both traversals, including constant
+// expressions which no longer pass through the AST cloner.
+struct EvalDepthGuard {
+    EvalStateSoA* state;
+    explicit EvalDepthGuard(EvalStateSoA* s) : state(s) { ++state->depth; }
+    ~EvalDepthGuard() { --state->depth; }
+};
+
 bool CompileTimeEvaluatorSoA::CanEvaluateNode(EvalStateSoA* state, NodeRef node) {
+    if (state->depth >= EvalStateSoA::MAX_DEPTH) {
+        SetError(state, "Expression nesting too deep for constant evaluation");
+        return false;
+    }
+    EvalDepthGuard depth(state);
     if (node.IsNull()) return false;
 
     switch (node.Type()) {
@@ -1124,6 +1102,11 @@ bool CompileTimeEvaluatorSoA::EvaluateFunctionCall(EvalStateSoA* state, NodeRef 
 }
 
 bool CompileTimeEvaluatorSoA::EvaluateNode(EvalStateSoA* state, NodeRef node, LiteralValue* outValue) {
+    if (state->depth >= EvalStateSoA::MAX_DEPTH) {
+        SetError(state, "Expression nesting too deep for constant evaluation");
+        return false;
+    }
+    EvalDepthGuard depth(state);
     if (node.IsNull()) {
         SetError(state, "Null node in evaluation");
         return false;

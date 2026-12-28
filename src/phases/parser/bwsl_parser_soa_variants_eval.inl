@@ -1,87 +1,9 @@
 // Part of bwsl_parser_soa.cpp. Include from that file only.
-// Compile-time eval bindings, variant resolution, eval expansion, and control-flow statements.
+// Variant resolution, eval syntax, and control-flow statements.
 #pragma once
 #include "bwsl_parser_soa.cpp"
 
-//==============================================================================
-// Eval statement parsing
-//==============================================================================
-
 namespace BWSL {
-
-void Parser::PushEvalBindingScope() {
-    evalBindingScopeStarts.push_back(static_cast<u32>(evalBindings.size()));
-}
-
-void Parser::PopEvalBindingScope() {
-    if (evalBindingScopeStarts.empty()) return;
-    evalBindings.resize(evalBindingScopeStarts.back());
-    evalBindingScopeStarts.pop_back();
-}
-
-void Parser::AddEvalBinding(u32 nameHash, const LiteralValue& value) {
-    EvalBinding binding{};
-    binding.nameHash = nameHash;
-    binding.isShadow = false;
-    binding.value = value;
-    evalBindings.push_back(binding);
-}
-
-void Parser::AddEvalShadow(u32 nameHash) {
-    EvalBinding binding{};
-    binding.nameHash = nameHash;
-    binding.isShadow = true;
-    evalBindings.push_back(binding);
-}
-
-bool Parser::LookupEvalBinding(u32 nameHash, LiteralValue* outValue) const {
-    for (size_t i = evalBindings.size(); i > 0; --i) {
-        const EvalBinding& binding = evalBindings[i - 1];
-        if (binding.nameHash != nameHash) continue;
-        if (binding.isShadow) return false;
-        if (outValue) *outValue = binding.value;
-        return true;
-    }
-    return false;
-}
-
-void Parser::UpdateEvalBinding(u32 nameHash, const LiteralValue& value) {
-    for (size_t i = evalBindings.size(); i > 0; --i) {
-        EvalBinding& binding = evalBindings[i - 1];
-        if (binding.nameHash != nameHash) continue;
-        if (!binding.isShadow) {
-            binding.value = value;
-            return;
-        }
-        break;
-    }
-    AddEvalBinding(nameHash, value);
-}
-
-void Parser::BuildVisibleEvalSubstitutions(std::vector<ParamSubstitution>& outSubs) const {
-    outSubs.clear();
-    outSubs.reserve(evalBindings.size());
-
-    std::vector<u32> seen;
-    seen.reserve(evalBindings.size());
-
-    for (size_t i = evalBindings.size(); i > 0; --i) {
-        const EvalBinding& binding = evalBindings[i - 1];
-        bool alreadySeen = false;
-        for (u32 hash : seen) {
-            if (hash == binding.nameHash) {
-                alreadySeen = true;
-                break;
-            }
-        }
-        if (alreadySeen) continue;
-
-        seen.push_back(binding.nameHash);
-        if (!binding.isShadow) {
-            outSubs.push_back({binding.nameHash, binding.value});
-        }
-    }
-}
 
 bool Parser::IsOptionalAttributeFeature(NodeRef pipeline, u8 attributeIndex) const {
     if (pipeline.IsNull() || attributeIndex >= 32) return false;
@@ -304,7 +226,7 @@ bool Parser::ResolvePipelineVariants(NodeRef pipeline, std::string* outError) {
         }
 
         LiteralValue value;
-        if (!EvaluateNodeWithEvalBindings(decl.defaultExpr, &value)) {
+        if (!EvaluateConstantExpression(decl.defaultExpr, &value)) {
             std::string msg = "Variant default must be a compile-time constant";
             ClearActiveVariantSelection();
             return fail(msg);
@@ -374,11 +296,11 @@ bool Parser::ResolvePipelineVariants(NodeRef pipeline, std::string* outError) {
         const VariantRuleData& rule = pipelineData.variantRules[i];
         LiteralValue lhsValue;
         LiteralValue rhsValue;
-        if (!EvaluateNodeWithEvalBindings(rule.lhs, &lhsValue)) {
+        if (!EvaluateConstantExpression(rule.lhs, &lhsValue)) {
             ClearActiveVariantSelection();
             return fail("Variant rule left-hand side must be a compile-time boolean expression");
         }
-        if (!EvaluateNodeWithEvalBindings(rule.rhs, &rhsValue)) {
+        if (!EvaluateConstantExpression(rule.rhs, &rhsValue)) {
             ClearActiveVariantSelection();
             return fail("Variant rule right-hand side must be a compile-time boolean expression");
         }
@@ -600,8 +522,8 @@ bool Parser::BuildVariantSelection(NodeRef pipeline, const VariantSelectionData*
         const VariantRuleData& rule = pipelineData.variantRules[i];
         LiteralValue lhsValue;
         LiteralValue rhsValue;
-        if (!EvaluateNodeWithEvalBindings(rule.lhs, &lhsValue) ||
-            !EvaluateNodeWithEvalBindings(rule.rhs, &rhsValue)) {
+        if (!EvaluateConstantExpression(rule.lhs, &lhsValue) ||
+            !EvaluateConstantExpression(rule.rhs, &rhsValue)) {
             ClearActiveVariantSelection();
             return fail("Failed to evaluate variant legality rules for the requested selection");
         }
@@ -833,413 +755,25 @@ NodeRef Parser::MakeLiteralNodeFromValue(const LiteralValue& value, u32 line, u3
     }
 }
 
-bool Parser::EvaluateNodeWithEvalBindings(NodeRef node, LiteralValue* outValue) {
+bool Parser::EvaluateConstantExpression(NodeRef node, LiteralValue* outValue) {
+    // The parser has no interpreter-local bindings. Ordinary constants can
+    // be read from the original syntax tree, preserving its source metadata.
+    if (!activeVariantBindings.empty() || passBlockRemapActive) {
+        node = CloneNodeWithParams(node, nullptr, 0);
+    }
     if (node.IsNull()) return false;
-
-    std::vector<ParamSubstitution> substitutions;
-    BuildVisibleEvalSubstitutions(substitutions);
-    NodeRef substituted = CloneNodeWithParams(node, substitutions.data(),
-                                              static_cast<u32>(substitutions.size()));
-    if (substituted.IsNull()) return false;
-
     EvalStateSoA evalState;
-    CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
-
-    if (!CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, substituted)) {
+    CompileTimeEvaluatorSoA::Init(&evalState, this, ast);
+    if (!CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, node)) {
+        if (evalState.hasError) Error(evalState.errorMsg);
         return false;
     }
-    return CompileTimeEvaluatorSoA::EvaluateNode(&evalState, substituted, outValue);
+    return CompileTimeEvaluatorSoA::EvaluateNode(&evalState, node, outValue);
 }
 
-bool Parser::BindCompileTimeVariable(NodeRef varDecl) {
-    const VariableDeclData& decl = ast->GetVariableDecl(varDecl);
-    Symbol* sym = SymbolTable::LookupAny(&symbolTable, decl.name);
-    if (!sym || sym->kind != SymbolKind::VARIABLE) {
-        Error("Failed to resolve compile-time declaration");
-        return false;
-    }
-
-    VariableData& varData = symbolTable.variables[sym->index];
-    varData.isMutableEval = decl.isEval || !decl.isConst;
-
-    if (decl.initializer.IsNull()) {
-        if (!varData.isEval) {
-            Error("Compile-time declarations in eval blocks must be initialized");
-            return false;
-        }
-
-        varData.isConst = true;
-        UpdateEvalBinding(decl.name.nameHash, varData.evalValue);
-        return true;
-    }
-
-    LiteralValue value;
-    if (!EvaluateNodeWithEvalBindings(decl.initializer, &value)) {
-        Error("Compile-time declarations in eval blocks must have compile-time constant initializers");
-        return false;
-    }
-
-    if (!CoerceLiteralToType(varData.typeInfo, &value)) {
-        Error("Type mismatch in compile-time declaration");
-        return false;
-    }
-
-    varData.isConst = true;
-    varData.isEval = true;
-    varData.hasEvalValue = true;
-    varData.evalValue = value;
-    UpdateEvalBinding(decl.name.nameHash, value);
-    return true;
-}
-
-bool Parser::ExecuteCompileTimeAssignment(NodeRef assignment) {
-    const AssignmentData& assign = ast->GetAssignment(assignment);
-    if (assign.target.Type() != ASTNodeType::IDENTIFIER) {
-        return false;
-    }
-
-    const IdentifierData& ident = ast->GetIdentifier(assign.target);
-    LiteralValue currentValue;
-    if (!LookupEvalBinding(ident.name.nameHash, &currentValue)) {
-        return false;
-    }
-
-    LiteralValue newValue;
-    if (!EvaluateNodeWithEvalBindings(assign.value, &newValue)) {
-        Error("Compile-time assignments in eval blocks must use compile-time values");
-        return false;
-    }
-
-    Symbol* sym = SymbolTable::LookupAny(&symbolTable, ident.name);
-    if (sym && sym->kind == SymbolKind::VARIABLE) {
-        VariableData& varData = symbolTable.variables[sym->index];
-        if (!CoerceLiteralToType(varData.typeInfo, &newValue)) {
-            Error("Type mismatch in compile-time assignment");
-            return false;
-        }
-        varData.isEval = true;
-        varData.hasEvalValue = true;
-        varData.evalValue = newValue;
-    }
-
-    UpdateEvalBinding(ident.name.nameHash, newValue);
-    return true;
-}
-
-bool Parser::ExpandEvalStatementsFromBlock(NodeRef blockNode, BlockData& outBlock) {
-    if (blockNode.IsNull()) return true;
-
-    const BlockData& block = ast->GetBlock(blockNode);
-    PushEvalBindingScope();
-    for (u32 i = 0; i < block.statements.count; i++) {
-        if (!ExpandEvalStatement(block.statements[i], outBlock)) {
-            PopEvalBindingScope();
-            return false;
-        }
-    }
-    PopEvalBindingScope();
-    return true;
-}
-
-bool Parser::ExpandEvalStatement(NodeRef stmt, BlockData& outBlock) {
-    if (stmt.IsNull()) return true;
-
-    if (evalExpansionBudget == 0) {
-        Error("Eval expansion exceeded total budget "
-              "(100000 statements). Check for combinatorially nested "
-              "eval loops.");
-        return false;
-    }
-    evalExpansionBudget--;
-
-    auto cloneWithBindings = [&](NodeRef node) -> NodeRef {
-        std::vector<ParamSubstitution> substitutions;
-        BuildVisibleEvalSubstitutions(substitutions);
-        return CloneNodeWithParams(node, substitutions.data(),
-                                   static_cast<u32>(substitutions.size()));
-    };
-
-    auto literalToInt = [&](const LiteralValue& value, s32* outInt) -> bool {
-        switch (value.type) {
-            case LiteralValue::INT:
-                *outInt = static_cast<s32>(value.intValue);
-                return true;
-            case LiteralValue::UINT:
-                if (value.uintValue > static_cast<unsigned int>(INT_MAX)) {
-                    return false;
-                }
-                *outInt = static_cast<s32>(value.uintValue);
-                return true;
-            default:
-                return false;
-        }
-    };
-
-    switch (stmt.Type()) {
-        case ASTNodeType::BLOCK:
-            return ExpandEvalStatementsFromBlock(stmt, outBlock);
-
-        case ASTNodeType::VARIABLE_DECL: {
-            const VariableDeclData& decl = ast->GetVariableDecl(stmt);
-            if (decl.isConst) {
-                return BindCompileTimeVariable(stmt);
-            }
-
-            if (LookupEvalBinding(decl.name.nameHash, nullptr)) {
-                Error("Runtime declarations in eval blocks cannot shadow compile-time bindings");
-                return false;
-            }
-
-            NodeRef cloned = cloneWithBindings(stmt);
-            if (cloned.IsValid()) {
-                outBlock.statements.Push(arena, cloned);
-            }
-            AddEvalShadow(decl.name.nameHash);
-            return true;
-        }
-
-        case ASTNodeType::ASSIGNMENT:
-            if (ExecuteCompileTimeAssignment(stmt)) {
-                return true;
-            }
-            break;
-
-        case ASTNodeType::IF_STATEMENT: {
-            const BlockData& ifData = ast->GetBlock(stmt);
-            if (ifData.statements.count == 0) return true;
-
-            LiteralValue condValue;
-            if (!EvaluateNodeWithEvalBindings(ifData.statements[0], &condValue)) {
-                Error("Conditions in eval blocks must be compile-time constants");
-                return false;
-            }
-
-            bool conditionTrue = false;
-            if (!ConvertLiteralToBool(condValue, &conditionTrue)) {
-                Error("Eval block conditions must resolve to bool, int, uint, or float");
-                return false;
-            }
-
-            if (conditionTrue && ifData.statements.count >= 2) {
-                return ExpandEvalStatement(ifData.statements[1], outBlock);
-            }
-            if (!conditionTrue && ifData.statements.count >= 3) {
-                return ExpandEvalStatement(ifData.statements[2], outBlock);
-            }
-            return true;
-        }
-
-        case ASTNodeType::FOR_RANGE: {
-            const ForRangeData& loop = ast->GetForRange(stmt);
-            LiteralValue startValue, endValue, stepValue;
-            if (!EvaluateNodeWithEvalBindings(loop.rangeStart, &startValue) ||
-                !EvaluateNodeWithEvalBindings(loop.rangeEnd, &endValue)) {
-                Error("Eval for ranges must be compile-time constants");
-                return false;
-            }
-
-            s32 start = 0;
-            s32 end = 0;
-            s32 step = 1;
-            if (!literalToInt(startValue, &start) || !literalToInt(endValue, &end)) {
-                Error("Eval for ranges must resolve to integers");
-                return false;
-            }
-
-            if (!loop.step.IsNull()) {
-                if (!EvaluateNodeWithEvalBindings(loop.step, &stepValue) ||
-                    !literalToInt(stepValue, &step)) {
-                    Error("Eval for steps must resolve to integers");
-                    return false;
-                }
-            }
-
-            if (step == 0) {
-                Error("Eval for step must not be zero");
-                return false;
-            }
-
-            if (loop.iteratorVar.Type() != ASTNodeType::IDENTIFIER) {
-                Error("Eval for iterator must be an identifier");
-                return false;
-            }
-
-            const IdentifierData& iteratorIdent = ast->GetIdentifier(loop.iteratorVar);
-            u32 iterationCount = 0;
-            constexpr u32 MAX_EVAL_ITERATIONS = 10000;
-
-            auto continueLoop = [&](s32 value) -> bool {
-                if (step > 0) {
-                    return loop.inclusive ? value <= end : value < end;
-                }
-                return loop.inclusive ? value >= end : value > end;
-            };
-
-            for (s32 i = start; continueLoop(i); i += step) {
-                if (++iterationCount > MAX_EVAL_ITERATIONS) {
-                    Error("Eval for exceeded iteration limit");
-                    return false;
-                }
-
-                LiteralValue iteratorValue{};
-                iteratorValue.type = LiteralValue::INT;
-                iteratorValue.intValue = static_cast<int>(i);
-
-                PushEvalBindingScope();
-                AddEvalBinding(iteratorIdent.name.nameHash, iteratorValue);
-                if (!ExpandEvalStatement(loop.body, outBlock)) {
-                    PopEvalBindingScope();
-                    return false;
-                }
-                PopEvalBindingScope();
-            }
-            return true;
-        }
-
-        case ASTNodeType::FOR_COLLECTION: {
-            const ForCollectionData& loop = ast->GetForCollection(stmt);
-            if (loop.iteratorVar.Type() != ASTNodeType::IDENTIFIER) {
-                Error("Eval collection iterator must be an identifier");
-                return false;
-            }
-
-            const IdentifierData& iteratorIdent = ast->GetIdentifier(loop.iteratorVar);
-            for (u32 i = 0; i < loop.length; i++) {
-                LiteralValue iteratorValue{};
-                iteratorValue.type = LiteralValue::INT;
-                iteratorValue.intValue = static_cast<int>(i);
-
-                PushEvalBindingScope();
-                AddEvalBinding(iteratorIdent.name.nameHash, iteratorValue);
-                if (!ExpandEvalStatement(loop.body, outBlock)) {
-                    PopEvalBindingScope();
-                    return false;
-                }
-                PopEvalBindingScope();
-            }
-            return true;
-        }
-
-        case ASTNodeType::FOR_CSTYLE:
-        {
-            const ForCStyleData& loop = ast->GetForCStyle(stmt);
-            if (!loop.isWhile) {
-                Error("C-style for loops are not yet supported inside eval blocks");
-                return false;
-            }
-
-            constexpr u32 MAX_EVAL_ITERATIONS = 10000;
-            u32 iterationCount = 0;
-            while (true) {
-                LiteralValue conditionValue;
-                if (!EvaluateNodeWithEvalBindings(loop.condition, &conditionValue)) {
-                    Error("Eval while conditions must be compile-time constants");
-                    return false;
-                }
-
-                bool conditionTrue = false;
-                if (!ConvertLiteralToBool(conditionValue, &conditionTrue)) {
-                    Error("Eval while conditions must resolve to bool, int, uint, or float");
-                    return false;
-                }
-                if (!conditionTrue) return true;
-
-                if (++iterationCount > MAX_EVAL_ITERATIONS) {
-                    Error("Eval while exceeded iteration limit");
-                    return false;
-                }
-                if (!ExpandEvalStatement(loop.body, outBlock)) {
-                    return false;
-                }
-            }
-        }
-
-        case ASTNodeType::LOOP: {
-            const LoopData& loop = ast->GetLoop(stmt);
-            constexpr u32 MAX_EVAL_ITERATIONS = 10000;
-            u32 iterationCount = 0;
-
-            auto checkUntilCondition = [&](bool* outDone) -> bool {
-                *outDone = false;
-                if (loop.untilCondition.IsNull()) return true;
-                LiteralValue untilValue;
-                if (!EvaluateNodeWithEvalBindings(loop.untilCondition, &untilValue)) {
-                    Error("Eval loop until conditions must be compile-time constants");
-                    return false;
-                }
-
-                if (!ConvertLiteralToBool(untilValue, outDone)) {
-                    Error("Eval loop until conditions must resolve to bool, int, uint, or float");
-                    return false;
-                }
-                return true;
-            };
-
-            if (!loop.count.IsNull()) {
-                LiteralValue countValue;
-                s32 count = 0;
-                if (!EvaluateNodeWithEvalBindings(loop.count, &countValue) ||
-                    !literalToInt(countValue, &count)) {
-                    Error("Eval loop counts must resolve to integers");
-                    return false;
-                }
-                if (count < 0) {
-                    Error("Eval loop count must not be negative");
-                    return false;
-                }
-
-                for (s32 i = 0; i < count; i++) {
-                    if (++iterationCount > MAX_EVAL_ITERATIONS) {
-                        Error("Eval loop exceeded iteration limit");
-                        return false;
-                    }
-                    if (!ExpandEvalStatement(loop.body, outBlock)) {
-                        return false;
-                    }
-                    bool done = false;
-                    if (!loop.untilCondition.IsNull()) {
-                        if (!checkUntilCondition(&done)) {
-                            return false;
-                        }
-                        if (done) break;
-                    }
-                }
-                return true;
-            }
-
-            if (loop.untilCondition.IsNull()) {
-                Error("Infinite eval loops require an until condition");
-                return false;
-            }
-
-            while (true) {
-                if (++iterationCount > MAX_EVAL_ITERATIONS) {
-                    Error("Eval loop exceeded iteration limit");
-                    return false;
-                }
-                if (!ExpandEvalStatement(loop.body, outBlock)) {
-                    return false;
-                }
-                bool done = false;
-                if (!checkUntilCondition(&done)) {
-                    return false;
-                }
-                if (done) {
-                    return true;
-                }
-            }
-        }
-
-        default:
-            break;
-    }
-
-    NodeRef cloned = cloneWithBindings(stmt);
-    if (cloned.IsValid()) {
-        outBlock.statements.Push(arena, cloned);
-    }
-    return true;
-}
+//==============================================================================
+// Eval statement parsing. Execution belongs to the comptime interpreter.
+//==============================================================================
 
 NodeRef Parser::ParseEvalBlock() {
     SourceLocation loc = getLocation(stream->GetOffset(current));
@@ -1289,15 +823,6 @@ NodeRef Parser::ParseEvalStatement() {
                 paramMasks.data(), static_cast<u32>(paramMasks.size()));
             if (sym && sym->kind == SymbolKind::FUNCTION) {
                 symbolTable.functions[sym->index].isEval = true;
-
-                // Cache for compile-time calls
-                u32 funcHash = ast->GetFunction(func).name.nameHash;
-                if (context->evalCache.functionCount < 64) {
-                    context->evalCache.functionHashes[context->evalCache.functionCount] = funcHash;
-                    context->evalCache.functionIndices[context->evalCache.functionCount] =
-                        static_cast<uintptr_t>(func.packed);
-                    context->evalCache.functionCount++;
-                }
             }
         }
         return func;
@@ -1702,11 +1227,11 @@ NodeRef Parser::FoldSwitchConstant(NodeRef source) {
     if (source.IsNull() || source.Type() == ASTNodeType::LITERAL ||
         source.Type() == ASTNodeType::IDENTIFIER) return source;
     LiteralValue folded;
-    if (!EvaluateNodeWithEvalBindings(source, &folded) ||
+    if (!EvaluateConstantExpression(source, &folded) ||
         (folded.type != LiteralValue::INT && folded.type != LiteralValue::UINT &&
          folded.type != LiteralValue::BOOL && folded.type != LiteralValue::FLOAT)) return source;
     NodeRef literal = MakeLiteralNodeFromValue(folded, ast->GetLine(source), ast->GetColumn(source));
-    ast->switchConstants.Set(arena, source.packed, literal.Index() + 1);
+    ast->foldedOperands.Set(arena, source.packed, literal.Index() + 1);
     return literal;
 }
 

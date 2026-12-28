@@ -107,7 +107,7 @@ NodeRef Parser::BindSpecializationCall(NodeRef expr, NodeRef pipeline, const Pas
     std::vector<LiteralValue> args(count);
     if (count) {
         EvalStateSoA evalState;
-        CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
+        CompileTimeEvaluatorSoA::Init(&evalState, this, ast);
         for (u32 i = 0; i < count; ++i) {
             if (!CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, call.arguments[i]) ||
                 !CompileTimeEvaluatorSoA::EvaluateNode(&evalState, call.arguments[i], &args[i])) {
@@ -175,7 +175,7 @@ NodeRef Parser::ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, 
         const TernaryExprData& ternary = ast->GetTernaryExpression(expr);
 
         EvalStateSoA evalState;
-        CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
+        CompileTimeEvaluatorSoA::Init(&evalState, this, ast);
 
         LiteralValue condValue;
         if (!CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, ternary.condition)) {
@@ -249,15 +249,11 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
         return NodeRef::Null();
     }
 
-    // Share the eval-expansion budget with node-level cloning. A single
-    // CloneNodeWithParams call can build a huge tree (deep ternary
-    // expressions, wide function calls), and without a node-count cap a
-    // clone inside an eval loop can exhaust the arena even when the outer
-    // expansion budget isn't yet depleted.
-    if (evalExpansionBudget == 0) {
+    if (!cloneBudget) {
+        Error("Specialization exceeded the AST clone budget");
         return NodeRef::Null();
     }
-    evalExpansionBudget--;
+    --cloneBudget;
 
     struct DepthGuard {
         u32& d;
@@ -413,6 +409,7 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
             // variable decls and reallocate the array under a reference.
             const VariableDeclData src = ast->GetVariableDecl(node);
             NodeRef initializer = CloneNodeWithParams(src.initializer, subs, subCount);
+            if (src.isConst) ast->CopyFoldedOperand(src.initializer, initializer);
             NodeRef cloned = ASTFactory::MakeVariableDecl(ast, src.name, src.type, initializer, src.isConst,
                                                           line, col, src.storageClass, src.arrayDimensions,
                                                           src.arrayLength, src.arrayElementTypeHash);
@@ -463,7 +460,7 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
             NodeRef condition = CloneNodeWithParams(src.condition, subs, subCount);
             if (!activeVariantBindings.empty()) {
                 EvalStateSoA evalState;
-                CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
+                CompileTimeEvaluatorSoA::Init(&evalState, this, ast);
                 LiteralValue condValue;
                 if (CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, condition) &&
                     CompileTimeEvaluatorSoA::EvaluateNode(&evalState, condition, &condValue)) {
@@ -493,7 +490,7 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
             NodeRef condition = CloneNodeWithParams(statements[0], subs, subCount);
             if (!activeVariantBindings.empty()) {
                 EvalStateSoA evalState;
-                CompileTimeEvaluatorSoA::Init(&evalState, this, ast, &context->evalCache, ast->arena);
+                CompileTimeEvaluatorSoA::Init(&evalState, this, ast);
                 LiteralValue condValue;
                 if (CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, condition) &&
                     CompileTimeEvaluatorSoA::EvaluateNode(&evalState, condition, &condValue)) {
@@ -527,7 +524,7 @@ NodeRef Parser::CloneNodeWithParams(NodeRef node, const ParamSubstitution* subs,
             auto clone = [&](NodeRef child) { return CloneNodeWithParams(child, subs, subCount); };
             auto operand = [&](NodeRef value) {
                 NodeRef copy = clone(value);
-                if (ast->SwitchOperand(value) == value) FoldSwitchConstant(copy);
+                if (ast->FoldedOperand(value) == value) FoldSwitchConstant(copy);
                 return copy;
             };
             return ASTClone::CloneSwitch(ast, node, operand, clone);

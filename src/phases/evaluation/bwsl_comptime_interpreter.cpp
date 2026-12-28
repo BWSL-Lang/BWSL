@@ -316,8 +316,7 @@ static bool EvalUpdateHook(void* user, u32 nameHash, const LiteralValue& value) 
 static bool EvalExpression(ComptimeState* state, NodeRef expr, LiteralValue* outValue,
                            bool includeStageInputs = true) {
     EvalStateSoA evalState;
-    CompileTimeEvaluatorSoA::Init(&evalState, state->parser, state->ast,
-                                  &state->context->evalCache, state->arena);
+    CompileTimeEvaluatorSoA::Init(&evalState, state->parser, state->ast);
     evalState.comptimeUser = state;
     evalState.lookupComptimeBinding = includeStageInputs ? EvalLookupHook<true> : EvalLookupHook<false>;
     evalState.updateComptimeBinding = EvalUpdateHook;
@@ -482,8 +481,9 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
             return CloneBlockLike(state, node, true);
         case ASTNodeType::VARIABLE_DECL: {
             const VariableDeclData src = state->ast->GetVariableDecl(node);
+            NodeRef initializer = src.isConst ? state->ast->FoldedOperand(src.initializer) : src.initializer;
             NodeRef cloned = ASTFactory::MakeVariableDecl(state->ast, src.name, src.type,
-                                                          CloneNode(state, src.initializer),
+                                                          CloneNode(state, initializer),
                                                           src.isConst, line, col, src.storageClass,
                                                           src.arrayDimensions, src.arrayLength,
                                                           src.arrayElementTypeHash);
@@ -571,7 +571,7 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
             auto operand = [&](NodeRef value) {
                 NodeRef copy = CloneNode(state, value);
                 if (copy.IsNull() || copy.Type() == ASTNodeType::LITERAL ||
-                    copy.Type() == ASTNodeType::IDENTIFIER || ast.SwitchOperand(value) != value) return copy;
+                    copy.Type() == ASTNodeType::IDENTIFIER || ast.FoldedOperand(value) != value) return copy;
                 // A substituted eval variable or call can make an expression
                 // constant for the first time, including in an unrolled loop.
                 LiteralValue folded;
@@ -579,7 +579,7 @@ static NodeRef CloneNodeImpl(ComptimeState* state, NodeRef node, bool statement)
                     (folded.type == LiteralValue::INT || folded.type == LiteralValue::UINT ||
                      folded.type == LiteralValue::BOOL || folded.type == LiteralValue::FLOAT)) {
                     NodeRef literal = MakeLiteralNode(&ast, folded, ast.GetLine(copy), ast.GetColumn(copy));
-                    ast.switchConstants.Set(state->arena, copy.packed, literal.Index() + 1);
+                    ast.foldedOperands.Set(state->arena, copy.packed, literal.Index() + 1);
                 }
                 return copy;
             };

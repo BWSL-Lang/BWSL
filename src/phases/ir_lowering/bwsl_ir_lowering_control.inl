@@ -693,7 +693,7 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
   // `outIsFloat` (if given) is then set when the label is a float constant.
   auto GetCaseLiteralValue = [&](NodeRef valueRef, s32 *outVal,
                                  bool *outIsFloat = nullptr) -> bool {
-    valueRef = ast->SwitchOperand(valueRef);
+    valueRef = ast->FoldedOperand(valueRef);
     auto readScalar = [&](const LiteralValue &value) {
       switch (value.type) {
       case LiteralValue::INT: *outVal = value.intValue; return true;
