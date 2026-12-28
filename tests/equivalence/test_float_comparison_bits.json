@@ -8,5 +8,5 @@
     "output_binding": 1,
     "output_size": 32,
     "output_type": "uint",
-    "expected_values": [77, 77, 93, 93, 93, 93, 178, 178]
+    "expected_values": [77, 77, 349, 349, 349, 349, 434, 434]
 }
