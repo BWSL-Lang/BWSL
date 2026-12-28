@@ -1,0 +1,29 @@
+pipeline LexicalArrays {
+    const int[2] table = {3, 4};
+    resources { output: buffer<int> }
+
+    lookup :: (uint index) -> int { return table[index]; }
+    nested :: (int[2] table, uint index) -> int {
+        return lookup(index) + table[index];
+    }
+    scalar :: (int table) -> int {
+        return lookup(uint(table));
+    }
+
+    pass "P" {
+        use resources { output }
+        const int[2] offsets = {7, 8};
+        offset :: (uint index) -> int { return offsets[index]; }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int[2] table = {20, 30};
+            int offsets = 50;
+            uint base = i * 5u;
+            resources.output[base] = lookup(i);
+            resources.output[base + 1u] = nested(table, i);
+            resources.output[base + 2u] = scalar(int(i));
+            resources.output[base + 3u] = offset(i) + offsets;
+            resources.output[base + 4u] = table[i];
+        }
+    }
+}

@@ -105,9 +105,7 @@ static void CompileOneStage(CompilationContext& context, Parser& parser,
     lowering.optimizations.enabled |= Optimizations::Bit(OptimizationId::LOOP_UNROLLING);
 
     lowering.LowerGlobalArrayConstants(stageData.body, pass);
-    for (u32 i = 0; i < pass.consts.count; i++) {
-        lowering.LowerStatement(pass.consts[i]);
-    }
+    lowering.LowerPassConstants(pass);
 
     const BlockData& block = context.ast.GetBlock(stageData.body);
     for (u32 i = 0; i < block.statements.count; i++) {

@@ -1871,6 +1871,7 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
     }
   }
 
+  inlineDepth++;
   BindingScope parameters(*this);
   auto savedNodeRegisters = std::exchange(nodeRegisters, {});
   u32 savedStructMethodTypeHash = currentStructMethodTypeHash;
@@ -1943,7 +1944,6 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
   inlineReturnCounter = 0;
   inlineReturnFlagReads = 0;
   inlineModuleIndex = methodModuleIndex;
-  inlineDepth++;
   if (inlineStackDepth < MAX_INLINE_DEPTH) {
     inlineStackPacked[inlineStackDepth++] = methodRef.packed;
   }
@@ -2334,6 +2334,7 @@ inline u16 IRLowering::InlineResolvedFunction(
     return ReportInlineDepthExceeded(ref);
   }
 
+  inlineDepth++;
   BindingScope parameters(*this);
   auto savedNodeRegisters = std::exchange(nodeRegisters, {});
   u32 savedStructMethodTypeHash = currentStructMethodTypeHash;
@@ -2425,7 +2426,6 @@ inline u16 IRLowering::InlineResolvedFunction(
                           builder.EmitConstantBool(false));
   inlineReturnCounter = 0;
   inlineReturnFlagReads = 0;
-  inlineDepth++;
   if (inlineStackDepth < MAX_INLINE_DEPTH) {
     inlineStackPacked[inlineStackDepth++] = funcRef.packed;
   }
