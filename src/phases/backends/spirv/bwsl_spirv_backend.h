@@ -53,9 +53,8 @@ struct SPIRVBuilder {
     u32 structTypeCount;
 
     // Struct field type IDs - stores the SPIR-V type ID for each field of each struct
-    // Indexed by [structIndex * MAX_FIELDS_PER_STRUCT + fieldIndex]
-    static constexpr u32 MAX_FIELDS_PER_STRUCT = 32;
-    alignas(64) u32* structFieldTypeIds;  // SPIR-V type IDs for each field (may be array types)
+    u32* structFieldTypeIds[64] = {};  // Per-struct arena slice of field SPIR-V type IDs
+    u32 structFieldCounts[64] = {};    // Field count per cached struct
 
     // Track registers that hold struct field array values
     // When OP_STRUCT_EXTRACT extracts an array field, mark the dest register here

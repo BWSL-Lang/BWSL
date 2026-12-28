@@ -1849,11 +1849,13 @@ static std::string BuildWebGLSidecarJson(const PassData& pass,
 
     std::string json = "{\n";
     if (includeAttributes) {
+        const std::vector<ReflectedAttributeBinding> attributes =
+            BuildResolvedAttributeReflection(ast, pipeline, &pass, sourceBase);
         json += "  \"attributes\": {\n";
-        for (u32 i = 0; i < pass.usedAttributes.count; i++) {
-            std::string attrName = pass.usedAttributes[i].ToString(sourceBase);
-            json += "    \"" + EscapeJsonString(attrName) + "\": " + std::to_string(i);
-            if (i + 1 < pass.usedAttributes.count) json += ",";
+        for (size_t i = 0; i < attributes.size(); i++) {
+            json += "    \"" + EscapeJsonString(attributes[i].name) + "\": " +
+                    std::to_string(attributes[i].location);
+            if (i + 1 < attributes.size()) json += ",";
             json += "\n";
         }
         json += "  },\n";
@@ -1866,9 +1868,11 @@ static std::string BuildWebGLSidecarJson(const PassData& pass,
     return json;
 }
 
-static std::string BuildResourceBindingsJson(const std::string& passName,
-                                             const std::vector<ReflectedResourceBinding>& bindings) {
-    return ReflectionJson::BuildPrettyResourceBindingsJson(passName, bindings);
+static std::string BuildResourceBindingsJson(
+    const std::string& passName,
+    const std::vector<ReflectedResourceBinding>& bindings,
+    const std::vector<ReflectedAttributeBinding>* attributes = nullptr) {
+    return ReflectionJson::BuildPrettyResourceBindingsJson(passName, bindings, attributes);
 }
 
 // Get SPIR-V disassembly using spirv-dis
@@ -4396,8 +4400,13 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
                                                reflectionConfig,
                                                reflectionSamplerUses.empty() ? nullptr : &reflectionSamplerUses);
 
+            std::vector<ReflectedAttributeBinding> attributes;
+            if (!pass.vertexShader.IsNull()) {
+                attributes = BuildResolvedAttributeReflection(&context.ast, &pipeline, &pass, sourceBase);
+            }
             std::string bindingsPath = outputStemPath + ".bindings.json";
-            std::string bindingsJson = BuildResourceBindingsJson(passName, bindings);
+            std::string bindingsJson = BuildResourceBindingsJson(
+                passName, bindings, attributes.empty() ? nullptr : &attributes);
             if (WriteTextFile(bindingsPath, bindingsJson)) {
                 if (!config.errorsJson) {
                     printf("  -> %s\n", bindingsPath.c_str());

@@ -892,7 +892,7 @@ namespace {
         const std::vector<bool>& isConstrained,
         const ArenaString& returnTypeName,
         TypeMask returnConstraint,
-        s8 returnMatchesParam
+        s32 returnMatchesParam
     ) {
         GenericFunctionData gfn;
         gfn.name = decl.name;
@@ -921,14 +921,14 @@ namespace {
     }
 
     // Find which parameter index a return type constraint matches (for -> T style returns)
-    s8 FindMatchingParamForReturn(
+    s32 FindMatchingParamForReturn(
         const ArenaArray<std::pair<ArenaString, ArenaString>>& params,
         const ArenaString& returnTypeName,
         const std::vector<bool>& isConstrained
     ) {
         for (u32 i = 0; i < params.count; i++) {
             if (isConstrained[i] && params[i].second.nameHash == returnTypeName.nameHash) {
-                return static_cast<s8>(i);
+                return static_cast<s32>(i);
             }
         }
         return -1;  // Not matching any parameter

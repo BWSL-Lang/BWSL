@@ -627,6 +627,29 @@ private:
             }
         }
 
+        for (u32 i = 0; i < ast_.modules.count; i++) {
+            const ModuleNodeData& module = ast_.modules[i];
+            for (u32 j = 0; j < module.functions.count; j++) {
+                NodeRef fnRef = module.functions[j];
+                if (fnRef.Type() != ASTNodeType::FUNCTION) continue;
+                const FunctionDeclData& fn = ast_.GetFunction(fnRef);
+                if (fn.body.IsValid() && fn.body.Type() == ASTNodeType::PASS) {
+                    SetOwner(fn.body, NodeId(fnRef), ResolveName(fn.name));
+                }
+            }
+        }
+        for (u32 i = 0; i < ast_.pipelines.count; i++) {
+            const PipelineData& pipeline = ast_.GetPipeline(NodeRef(ASTNodeType::PIPELINE, i));
+            for (u32 j = 0; j < pipeline.functions.count; j++) {
+                NodeRef fnRef = pipeline.functions[j];
+                if (fnRef.Type() != ASTNodeType::FUNCTION) continue;
+                const FunctionDeclData& fn = ast_.GetFunction(fnRef);
+                if (fn.body.IsValid() && fn.body.Type() == ASTNodeType::PASS) {
+                    SetOwner(fn.body, NodeId(fnRef), ResolveName(fn.name));
+                }
+            }
+        }
+
         for (u32 i = 0; i < ast_.passes.count; i++) {
             NodeRef ref(ASTNodeType::PASS, i);
             const PassData& pass = ast_.GetPass(ref);
@@ -1274,7 +1297,9 @@ private:
         if (ref.IsNull()) return;
         const PassData& pass = ast_.GetPass(ref);
         const std::string previousPass = currentPass_;
+        const std::string previousOwner = currentOwner_;
         currentPass_ = NodeId(ref);
+        currentOwner_ = currentPass_;
 
         for (u32 i = 0; i < pass.usedAttributes.count; i++) {
             auto attribute = attributes_.find(ScopedKey(currentPipeline_, ResolveName(pass.usedAttributes[i])));
@@ -1295,6 +1320,7 @@ private:
         PopScope();
 
         currentPass_ = previousPass;
+        currentOwner_ = previousOwner;
     }
 
     void VisitStage(NodeRef ref, ASTNodeType stage) {

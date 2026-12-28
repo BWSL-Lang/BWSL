@@ -67,10 +67,9 @@ void SPIRVBuilder::Initialize(BWSL_Arena *arena, IR::IRProgram *ir,
   memset(structTypeIds, 0, 64 * sizeof(u32));
   memset(structTypeHashes, 0, 64 * sizeof(u32));
 
-  // Initialize struct field type IDs (64 structs * 32 fields each)
-  structFieldTypeIds =
-      (u32 *)arena->Allocate(64 * MAX_FIELDS_PER_STRUCT * sizeof(u32), 64);
-  memset(structFieldTypeIds, 0, 64 * MAX_FIELDS_PER_STRUCT * sizeof(u32));
+  // Initialize per-struct field type ID slices (allocated on demand per struct)
+  memset(structFieldTypeIds, 0, sizeof(structFieldTypeIds));
+  memset(structFieldCounts, 0, sizeof(structFieldCounts));
 
   // Initialize struct array field tracking (tracks registers holding struct
   // field arrays)

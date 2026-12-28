@@ -650,9 +650,10 @@ NodeRef Parser::ClonePassWithParamsAndRemap(NodeRef passRef, const ParamSubstitu
     for (u32 i = 0; i < srcPass.functions.count; i++) {
         NodeRef fnRef = srcPass.functions[i];
         const FunctionDeclData& srcFn = ast->GetFunction(fnRef);
-        std::string fnName = srcFn.name.isHashOnly()
-            ? ReverseLookup::GetString(srcFn.name.nameHash)
-            : srcFn.name.ToString(sourceBase());
+        std::string fnName = srcFn.name.ToString();
+        if (fnName.empty() && !srcFn.name.isHashOnly()) {
+            fnName = srcFn.name.ToString(sourceBase());
+        }
         NodeRef newFn = ASTFactory::MakeFunction(ast, fnName, srcFn.returnType,
                                                 ast->GetLine(fnRef), ast->GetColumn(fnRef));
         FunctionDeclData& dstFn = ast->GetFunction(newFn);
@@ -1219,9 +1220,10 @@ NodeRef Parser::ClonePassWithActiveVariants(NodeRef passRef) {
     for (u32 i = 0; i < srcPass.functions.count; i++) {
         NodeRef fnRef = srcPass.functions[i];
         const FunctionDeclData& srcFn = ast->GetFunction(fnRef);
-        std::string fnName = srcFn.name.isHashOnly()
-            ? ReverseLookup::GetString(srcFn.name.nameHash)
-            : srcFn.name.ToString(sourceBase());
+        std::string fnName = srcFn.name.ToString();
+        if (fnName.empty() && !srcFn.name.isHashOnly()) {
+            fnName = srcFn.name.ToString(sourceBase());
+        }
         NodeRef newFn = ASTFactory::MakeFunction(ast, fnName, srcFn.returnType,
                                                 ast->GetLine(fnRef), ast->GetColumn(fnRef));
         FunctionDeclData& dstFn = ast->GetFunction(newFn);
@@ -1339,9 +1341,10 @@ NodeRef Parser::SpecializePipelineForVariants(NodeRef pipeline,
     for (u32 i = 0; i < srcPipeline.functions.count; i++) {
         NodeRef fnRef = srcPipeline.functions[i];
         const FunctionDeclData& srcFn = ast->GetFunction(fnRef);
-        std::string fnName = srcFn.name.isHashOnly()
-            ? ReverseLookup::GetString(srcFn.name.nameHash)
-            : srcFn.name.ToString(sourceBase());
+        std::string fnName = srcFn.name.ToString();
+        if (fnName.empty() && !srcFn.name.isHashOnly()) {
+            fnName = srcFn.name.ToString(sourceBase());
+        }
         NodeRef newFn = ASTFactory::MakeFunction(ast, fnName, srcFn.returnType,
                                                 ast->GetLine(fnRef), ast->GetColumn(fnRef));
         FunctionDeclData& dstFn = ast->GetFunction(newFn);

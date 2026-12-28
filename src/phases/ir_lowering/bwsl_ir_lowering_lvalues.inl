@@ -1279,10 +1279,14 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
 
           const char *nameStr = nullptr;
           char nameBuf[32] = {0};
-          if (sourceBase && !baseAccess.member.isHashOnly()) {
-            auto sv = baseAccess.member.view(sourceBase);
-            size_t len = sv.length() < 31 ? sv.length() : 31;
-            memcpy(nameBuf, sv.data(), len);
+          std::string resolvedName = baseAccess.member.ToString();
+          if (resolvedName.empty() && sourceBase &&
+              !baseAccess.member.isHashOnly()) {
+            resolvedName = baseAccess.member.ToString(sourceBase);
+          }
+          if (!resolvedName.empty()) {
+            size_t len = resolvedName.length() < 31 ? resolvedName.length() : 31;
+            memcpy(nameBuf, resolvedName.data(), len);
             nameBuf[len] = '\0';
             nameStr = nameBuf;
           }
@@ -1404,10 +1408,13 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
         // Extract name string for GLES output
         const char *nameStr = nullptr;
         char nameBuf[32] = {0};
-        if (sourceBase && !access.member.isHashOnly()) {
-          auto sv = access.member.view(sourceBase);
-          size_t len = sv.length() < 31 ? sv.length() : 31;
-          memcpy(nameBuf, sv.data(), len);
+        std::string resolvedName = access.member.ToString();
+        if (resolvedName.empty() && sourceBase && !access.member.isHashOnly()) {
+          resolvedName = access.member.ToString(sourceBase);
+        }
+        if (!resolvedName.empty()) {
+          size_t len = resolvedName.length() < 31 ? resolvedName.length() : 31;
+          memcpy(nameBuf, resolvedName.data(), len);
           nameBuf[len] = '\0';
           nameStr = nameBuf;
         }

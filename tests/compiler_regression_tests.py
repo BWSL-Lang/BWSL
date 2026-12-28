@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Regression tests for structs >32 fields, >16 parameters, module constants
+used above their declaration, module pass blocks, nested uniform struct array
+indexing, and attribute reflection locations."""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def _write_lf(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+    return path
+
+
+def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(part) for part in cmd],
+        cwd=cwd,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        timeout=60,
+    )
+
+
+def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tuple[int, int]:
+    compiler = Path(compiler).resolve()
+    passed = 0
+    failed = 0
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal passed, failed
+        if ok:
+            passed += 1
+            if verbose:
+                print(f"  PASS {name}")
+        else:
+            failed += 1
+            print(f"  FAIL {name}: {detail}")
+
+    with tempfile.TemporaryDirectory(prefix="bwsl_regressions_") as tmp:
+        root = Path(tmp)
+        mods = root / "mods"
+        mods.mkdir()
+
+        # 1. Uniform struct with >32 members (36 float4 fields).
+        fields = "\n".join(f"        float4 f{i};" for i in range(36))
+        src = _write_lf(root / "big_struct.bwsl", f"""pipeline BigStruct {{
+    struct Big {{
+{fields}
+    }}
+    attributes {{ position: float3 }}
+    resources {{ s: Big }}
+    pass "Main" {{
+        use attributes {{ position }}
+        use resources {{ s }}
+        outputs {{ color: float4 }}
+        vertex {{ output.position = float4(attributes.position, 1.0); }}
+        fragment {{ output.color = resources.s.f0 + resources.s.f32 + resources.s.f35; }}
+    }}
+}}
+""")
+        out = root / "out_big"
+        out.mkdir()
+        res = _run([compiler, src, "-spv", "-gles", "-validation", "strict", "-o", out], root)
+        check("struct_over_32_fields", res.returncode == 0, res.stdout)
+
+        # 2. Module function with >16 parameters (20 float parameters).
+        params = ", ".join(f"float p{i}" for i in range(20))
+        expr = " + ".join(f"p{i}" for i in range(20))
+        args = ", ".join(f"{float(i)}" for i in range(20))
+        _write_lf(mods / "ManyParams.bwsl", f"""module ManyParams {{
+    fn20 :: ({params}) -> float {{ return {expr}; }}
+}}
+""")
+        src = _write_lf(root / "many_params.bwsl", f"""pipeline ManyParamsPipe {{
+    import ManyParams
+    attributes {{ position: float3 }}
+    pass "Main" {{
+        use attributes {{ position }}
+        outputs {{ color: float4 }}
+        vertex {{ output.position = float4(attributes.position, 1.0); }}
+        fragment {{ output.color = float4(ManyParams::fn20({args}), 0.0, 0.0, 1.0); }}
+    }}
+}}
+""")
+        out = root / "out_params"
+        out.mkdir()
+        res = _run([compiler, src, "-modules", mods, "-gles", "-validation", "strict", "-o", out], root)
+        check("function_over_16_params", res.returncode == 0, res.stdout)
+
+        # 2b. Generic function with >16 parameters exercises TryResolveGenericFunction pool path.
+        gparams = ", ".join(f"T p{i}" for i in range(18))
+        gexpr = " + ".join(f"p{i}" for i in range(18))
+        gargs = ", ".join(f"{float(i)}" for i in range(18))
+        src = _write_lf(root / "generic_many_params.bwsl", f"""pipeline GenericManyParams {{
+    constraint T = float | int;
+    attributes {{ position: float3 }}
+    pass "Main" {{
+        use attributes {{ position }}
+        outputs {{ color: float4 }}
+        gsum :: ({gparams}) -> T {{ return {gexpr}; }}
+        vertex {{ output.position = float4(attributes.position, 1.0); }}
+        fragment {{ output.color = float4(gsum({gargs}), 0.0, 0.0, 1.0); }}
+    }}
+}}
+""")
+        out = root / "out_gparams"
+        out.mkdir()
+        res = _run([compiler, src, "-gles", "-validation", "strict", "-o", out], root)
+        check("generic_over_16_params", res.returncode == 0, res.stdout)
+
+        # 2c. Generic return type matching parameter index 256 avoids s8 wrap.
+        g257_params = ", ".join([*(f"int p{i}" for i in range(256)), "F tail"])
+        g257_args = ", ".join([*(str(i) for i in range(256)), "float2(0.5, 0.25)"])
+        src = _write_lf(root / "generic_return_256.bwsl", f"""pipeline GenericReturn256 {{
+    constraint F = float2;
+    attributes {{ position: float3 }}
+    pass "Main" {{
+        use attributes {{ position }}
+        outputs {{ color: float4 }}
+        pickTail :: ({g257_params}) -> F {{ return tail; }}
+        vertex {{ output.position = float4(attributes.position, 1.0); }}
+        fragment {{
+            float2 v = pickTail({g257_args});
+            output.color = float4(v.x, v.y, 0.0, 1.0);
+        }}
+    }}
+}}
+""")
+        out = root / "out_g257"
+        out.mkdir()
+        res = _run([compiler, src, "-gles", "-validation", "strict", "-o", out], root)
+        frag_text = (out / "generic_return_256.frag").read_text() if res.returncode == 0 else ""
+        check(
+            "generic_return_param_index_256",
+            res.returncode == 0 and "0.5" in frag_text and "0.25" in frag_text,
+            frag_text if res.returncode == 0 else res.stdout,
+        )
+
+        # 3a. Module scalar, vector, and array constants declared below use.
+        _write_lf(mods / "ConstOrder.bwsl", """module ConstOrder {
+    getAll :: (int i) -> float4 {
+        return float4(SCALAR_C, VEC_C.x, VEC_C.y, ARR_C[i]);
+    }
+    const float SCALAR_C = 1.5;
+    const float2 VEC_C = float2(2.0, 3.0);
+    const float[2] ARR_C = { 4.0, 5.0 };
+}
+""")
+        src = _write_lf(root / "const_order.bwsl", """// PIPELINE_MARKER
+pipeline ConstOrderPipe {
+    import ConstOrder
+    attributes { position: float3 }
+    resources { idx: int }
+    pass "Main" {
+        use attributes { position }
+        use resources { idx }
+        outputs { color: float4 }
+        vertex { output.position = float4(attributes.position, 1.0); }
+        fragment { output.color = ConstOrder::getAll(resources.idx); }
+    }
+}
+""")
+        out = root / "out_const"
+        out.mkdir()
+        res = _run([compiler, src, "-modules", mods, "-gles", "-validation", "strict", "-o", out], root)
+        check("module_const_used_above_decl", res.returncode == 0, res.stdout)
+
+        # 3b. Unknown identifier inside a module reports the real name.
+        _write_lf(mods / "BadIdent.bwsl", """module BadIdent {
+    badFn :: () -> float {
+        return NO_SUCH_NAME;
+    }
+}
+""")
+        src = _write_lf(root / "bad_ident.bwsl", """// PIPELINE_MARKER_MUST_NOT_LEAK
+pipeline BadIdentPipe {
+    import BadIdent
+    attributes { position: float3 }
+    pass "Main" {
+        use attributes { position }
+        outputs { color: float4 }
+        vertex { output.position = float4(attributes.position, 1.0); }
+        fragment { output.color = float4(BadIdent::badFn(), 0.0, 0.0, 1.0); }
+    }
+}
+""")
+        res = _run([compiler, src, "-modules", mods, "-gles", "-check"], root)
+        ok = (
+            res.returncode != 0
+            and "NO_SUCH_NAME" in res.stdout
+            and "PIPELINE_MARKER_MUST_NOT_LEAK" not in res.stdout
+        )
+        check("module_unknown_identifier_diagnostic", ok, res.stdout)
+
+        # 4. Module pass_block keeps real varying names and resolves pass helpers.
+        _write_lf(mods / "PassBlockMod.bwsl", """module PassBlockMod {
+    myBlock :: () -> pass_block {
+        pass {
+            outputs { color: float4 }
+            helper :: (float3 v) -> float3 { return v * 0.5; }
+            vertex {
+                output.myVarying = float3(1.0, 2.0, 3.0);
+                output.position = float4(0.0, 0.0, 0.0, 1.0);
+            }
+            fragment {
+                output.color = float4(helper(input.myVarying), 1.0);
+            }
+        }
+    }
+}
+""")
+        src = _write_lf(root / "mod_pass_block.bwsl", """pipeline ModPassBlock {
+    import PassBlockMod
+    attributes { position: float3 }
+    pass "Main" = PassBlockMod::myBlock();
+}
+""")
+        out = root / "out_pb"
+        out.mkdir()
+        res = _run([compiler, src, "-modules", mods, "-gles", "-validation", "strict", "-o", out], root)
+        vert_text = (out / "mod_pass_block.vert").read_text() if res.returncode == 0 else ""
+        frag_text = (out / "mod_pass_block.frag").read_text() if res.returncode == 0 else ""
+        ok = (
+            res.returncode == 0
+            and "out vec3 v_myVarying;" in vert_text
+            and "in vec3 v_myVarying;" in frag_text
+        )
+        check("module_pass_block_varying_and_helper", ok, res.stdout or vert_text + "\n" + frag_text)
+
+        # 5. Nested uniform struct array indexed by a variable doesn't copy the struct.
+        src = _write_lf(root / "nested_uniform_array.bwsl", """pipeline NestedUniformArray {
+    struct Deep {
+        float4[8] vals;
+    }
+    struct Terrain {
+        float4[8] dens;
+        Deep deep;
+        float4 a;
+        float4 b;
+        float4 c;
+    }
+    struct Cam {
+        Terrain terrain;
+    }
+    attributes { position: float3 }
+    resources {
+        cam: Cam
+        n: int
+    }
+    pass "Main" {
+        use attributes { position }
+        use resources { cam, n }
+        outputs { color: float4 }
+        vertex { output.position = float4(attributes.position, 1.0); }
+        fragment {
+            float4 acc = resources.cam.terrain.a;
+            for (int i = 0; i < resources.n; i++) {
+                acc += resources.cam.terrain.dens[2 * i];
+                acc += resources.cam.terrain.deep.vals[i];
+            }
+            output.color = acc;
+        }
+    }
+}
+""")
+        out = root / "out_nested"
+        out.mkdir()
+        res = _run([compiler, src, "-gles", "-validation", "strict", "-o", out], root)
+        frag_text = (out / "nested_uniform_array.frag").read_text() if res.returncode == 0 else ""
+        has_struct_copy = bool(re.search(r"\bTerrain\s+_\d+\s*=", frag_text))
+        has_direct_index = (
+            "bwsl_u_cam.terrain.dens[" in frag_text
+            and "bwsl_u_cam.terrain.deep.vals[" in frag_text
+        )
+        check(
+            "nested_uniform_struct_array_no_copy",
+            res.returncode == 0 and not has_struct_copy and has_direct_index,
+            res.stdout or frag_text,
+        )
+
+        # 6. Attribute reflection uses declaration locations in vert.json and bindings.json.
+        src = _write_lf(root / "attr_locations.bwsl", """pipeline AttrLocations {
+    attributes {
+        position: float3
+        unused: float2
+        color: float4
+    }
+    pass "Main" {
+        use attributes { position, color }
+        outputs { outColor: float4 }
+        vertex {
+            output.c = attributes.color;
+            output.position = float4(attributes.position, 1.0);
+        }
+        fragment { output.outColor = input.c; }
+    }
+}
+""")
+        out = root / "out_attr"
+        out.mkdir()
+        res = _run([compiler, src, "-gles", "-bindings", "-o", out], root)
+        ok = False
+        detail = res.stdout
+        if res.returncode == 0:
+            sidecar = json.loads((out / "attr_locations.vert.json").read_text())
+            bindings = json.loads((out / "attr_locations.bindings.json").read_text())
+            attrs = bindings.get("attributes", [])
+            ok = (
+                sidecar.get("attributes") == {"position": 0, "color": 2}
+                and attrs == [
+                    {"name": "position", "type": "float3", "location": 0},
+                    {"name": "color", "type": "float4", "location": 2},
+                ]
+            )
+            detail = f"sidecar={sidecar} bindings={bindings}"
+        check("attribute_reflection_locations", ok, detail)
+
+    print(f"Compiler regressions: {passed} passed, {failed} failed")
+    return passed, failed
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) != 2:
+        raise SystemExit(f"usage: {sys.argv[0]} <path-to-bwslc>")
+    _, failed = run_compiler_regression_suite(Path(sys.argv[1]), verbose=True)
+    raise SystemExit(1 if failed else 0)
