@@ -122,3 +122,7 @@ python3 tests/run_tests.py --dxc "$BWSL_DXC" --hlsl-spirv-opt "$(command -v spir
 ```
 
 `BWSL_HLSL_SPIRV_OPT` supplies the same optimizer choice to focused QA scripts.
+For HLSL containing generated cbuffer padding, both optimizer paths run
+`--eliminate-dead-members` after `-O`. DXIL allows unused fields in the
+last row of an array. Removing them from the Vulkan translation keeps
+the live fields at their DXIL offsets and permits strict SPIR-V validation.

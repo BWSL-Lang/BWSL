@@ -34,6 +34,13 @@ def run_p1_regression_tests(compiler: Path, output: Path) -> tuple[int, int]:
             self.assertFalse(compare_bytes(ref, struct.pack("<f", 1.1), spec)[0])
             self.assertFalse(compare_bytes(ref, b"", spec)[0])
 
+        def test_wgsl_comparison_requires_the_entire_result(self):
+            from wgsl_equivalence_tests import compare
+            self.assertEqual(compare([1, 2], [1, 2], "uint", 0), [])
+            for actual, expected in (([], [1]), ([1, 2], [1]), ([1], [1, 2])):
+                with self.subTest(actual=actual, expected=expected):
+                    self.assertTrue(compare(actual, expected, "uint", 0))
+
         def test_missing_backends_fail_by_default(self):
             self.assertEqual(missing_equivalence_backends({}, ["spirv"]), ["glsl", "hlsl"])
             self.assertEqual(missing_equivalence_backends({}, ["spirv", "hlsl", "glsl"]), [])

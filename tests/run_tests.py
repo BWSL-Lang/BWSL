@@ -2120,17 +2120,25 @@ def convert_hlsl_to_spirv(hlsl_file: Path, out_spv: Path,
 
     # An explicitly selected standalone optimizer bypasses DXC's bundled
     # SPIRV-Tools optimizer. DXIL validation still uses normal optimization.
+    # DX layout uses the tail of a cbuffer array's last row. BWSL puts
+    # unused padding fields there to keep subsequent DXIL offsets correct.
+    # Vulkan reserves the entire row, so remove dead members after lowering
+    # aggregate copies. Live fields retain their original Offset decorations.
+    strip_padding = "bwsl_pad" in src
+    dxc_options = ["-O0"] if HLSL_SPIRV_OPT else (
+        ["-Oconfig=-O,--eliminate-dead-members"] if strip_padding else [])
     unoptimized = out_spv.with_suffix(".unoptimized.spv") if HLSL_SPIRV_OPT else out_spv
     result = run_command([
         DXC, "-spirv", "-T", profile, "-E", "main",
         "-fvk-use-dx-layout", "-fspv-target-env=vulkan1.1",
-        *(["-O0"] if HLSL_SPIRV_OPT else []),
+        *dxc_options,
         str(input_path), "-Fo", str(unoptimized),
     ])
     if result.returncode != 0:
         return False, result.stdout.strip() or f"DXC exited with code {result.returncode}"
     if HLSL_SPIRV_OPT:
-        result = run_command([HLSL_SPIRV_OPT, "-O", str(unoptimized), "-o", str(out_spv)])
+        options = ["-O", "--eliminate-dead-members"] if strip_padding else ["-O"]
+        result = run_command([HLSL_SPIRV_OPT, *options, str(unoptimized), "-o", str(out_spv)])
         if result.returncode != 0:
             return False, result.stdout.strip() or f"spirv-opt exited with code {result.returncode}"
     return True, ""

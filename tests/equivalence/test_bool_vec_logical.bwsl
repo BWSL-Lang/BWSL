@@ -27,8 +27,8 @@ pipeline EquivBoolVecLogical {
             if (andv.x)  acc = acc + 2.0;
             if (orv.x)   acc = acc + 4.0;
             if (neq.x)   acc = acc + 8.0;
-            if (notLt.y) acc = acc + 0.1;
-            if (orv.z)   acc = acc + 0.01;
+            if (notLt.y) acc = acc + 16.0;
+            if (orv.z)   acc = acc + 32.0;
 
             resources.output[idx] = acc;
         }
