@@ -71,6 +71,38 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         wgsl = (out / "alias_chain.comp.wgsl").read_text() if res.returncode == 0 else ""
         check("enum_alias_chain", res.returncode == 0 and "23u" in wgsl, res.stdout + wgsl)
 
+        # Switch and label tables grow independently. The outer switch must
+        # retain its own targets when a nested arm grows both tables.
+        labels = ", ".join(f"{i}u" for i in range(1, 81))
+        many = "switch (i) { case 0u: n++; default: n += 2u; }\n" * 24
+        for name, body in (
+            ("wide_switch", f"switch (i) {{ case {labels}: n++; default: n += 2u; }}"),
+            ("many_switches", many),
+            ("growing_switch", f"""switch (i) {{
+                case 0u: {many}
+                case {labels}: n += 3u;
+                default: n += 4u;
+            }}"""),
+        ):
+            src = _write_lf(root / f"{name}.bwsl", f"""pipeline SwitchTables {{
+    resources {{ output: buffer<uint> }}
+    pass "P" {{
+        use resources {{ output }}
+        compute "C" [2, 1, 1] {{
+            uint i = input.global_id.x;
+            uint n = 0u;
+            {body}
+            resources.output[i] = n;
+        }}
+    }}
+}}
+""")
+            out = root / name
+            res = _run([compiler, src, "-spv", "-wgsl", "-validation", "strict", "-o", out], root)
+            wgsl = (out / f"{name}.comp.wgsl").read_text() if res.returncode == 0 else ""
+            check(name, res.returncode == 0 and
+                  (name == "many_switches" or "80u" in wgsl), res.stdout + wgsl)
+
         src = _write_lf(root / "alias_payload.bwsl", """pipeline Payload {
     enum Item { None, Some(uint value) }
     using Option = Item

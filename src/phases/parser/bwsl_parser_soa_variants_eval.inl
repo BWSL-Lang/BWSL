@@ -1708,8 +1708,22 @@ NodeRef Parser::ParseSwitch() {
 
     // Create switch node
     NodeRef switchNode = ASTFactory::MakeSwitch(ast, expression, line, col);
-    SwitchData& switchData = ast->GetSwitch(switchNode);
-    std::vector<u32> seenCaseValues;
+    std::unordered_set<u32> seenCaseValues;
+
+    // A nested statement may grow either the block or switch table. Keep
+    // node IDs across parsing and reacquire each entry before appending.
+    auto parseBody = [&]() {
+        NodeRef body = ASTFactory::MakeBlock(ast, line, col);
+        SymbolTable::EnterScope(&symbolTable);
+        while (!Check(TokenType::CASE) && !Check(TokenType::DEFAULT) &&
+               !Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
+            ProgressGuard progress(this);
+            NodeRef stmt = ParseStatement();
+            if (stmt.IsValid()) ast->GetBlock(body).statements.Push(arena, stmt);
+        }
+        SymbolTable::ExitScope(&symbolTable);
+        return body;
+    };
 
     // Parse switch body
     Consume(TokenType::LEFT_BRACE, "Expected '{' after switch expression");
@@ -1718,8 +1732,7 @@ NodeRef Parser::ParseSwitch() {
         ProgressGuard _pg_(this);
         if (Match(TokenType::CASE)) {
             // Parse comma-separated case values
-            ArenaArray<NodeRef> caseValues;
-            caseValues.Init(arena, 4);
+            NodeRef caseNode = ASTFactory::MakeSwitchCase(ast, NodeRef::Null(), false, line, col);
             
             do {
                 NodeRef caseValue = ParseExpression();
@@ -1728,60 +1741,25 @@ NodeRef Parser::ParseSwitch() {
                     (constant.type == LiteralValue::INT || constant.type == LiteralValue::UINT)) {
                     u32 value = constant.type == LiteralValue::UINT
                                     ? constant.uintValue : static_cast<u32>(constant.intValue);
-                    if (std::find(seenCaseValues.begin(), seenCaseValues.end(), value) != seenCaseValues.end())
+                    if (!seenCaseValues.insert(value).second)
                         Error("Duplicate switch case value");
-                    seenCaseValues.push_back(value);
                 }
-                caseValues.Push(arena, caseValue);
+                ast->GetSwitchCase(caseNode).values.Push(arena, caseValue);
             } while (Match(TokenType::COMMA) &&
                      !Check(TokenType::COLON));
             
             Consume(TokenType::COLON, "Expected ':' after case value(s)");
 
-            // Parse case body (statements until next case/default/closing brace)
-            NodeRef caseBody = ASTFactory::MakeBlock(ast, loc.line, loc.column);
-            BlockData& bodyBlock = ast->GetBlock(caseBody);
-
-            SymbolTable::EnterScope(&symbolTable);
-            while (!Check(TokenType::CASE) && !Check(TokenType::DEFAULT) &&
-                   !Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
-                NodeRef stmt = ParseStatement();
-                if (stmt.IsValid()) {
-                    bodyBlock.statements.Push(arena, stmt);
-                }
-            }
-            SymbolTable::ExitScope(&symbolTable);
-
-            // Create case node and add all values
-            NodeRef caseNode = ASTFactory::MakeSwitchCase(ast, caseBody, false, line, col);
-            SwitchCaseData& caseData = ast->GetSwitchCase(caseNode);
-            for (u32 v = 0; v < caseValues.count; v++) {
-                caseData.values.Push(arena, caseValues[v]);
-            }
-            switchData.cases.Push(arena, caseNode);
-
+            NodeRef caseBody = parseBody();
+            ast->GetSwitchCase(caseNode).body = caseBody;
+            ast->GetSwitch(switchNode).cases.Push(arena, caseNode);
         } else if (Match(TokenType::DEFAULT)) {
-            if (switchData.defaultCase.IsValid()) Error("Duplicate switch default case");
+            if (ast->GetSwitch(switchNode).defaultCase.IsValid()) Error("Duplicate switch default case");
             Consume(TokenType::COLON, "Expected ':' after 'default'");
 
-            // Parse default body
-            NodeRef defaultBody = ASTFactory::MakeBlock(ast, loc.line, loc.column);
-            BlockData& bodyBlock = ast->GetBlock(defaultBody);
-
-            SymbolTable::EnterScope(&symbolTable);
-            while (!Check(TokenType::CASE) && !Check(TokenType::DEFAULT) && !Check(TokenType::RIGHT_BRACE) &&
-                   !Check(TokenType::EOF_TOKEN)) {
-                NodeRef stmt = ParseStatement();
-                if (stmt.IsValid()) {
-                    bodyBlock.statements.Push(arena, stmt);
-                }
-            }
-            SymbolTable::ExitScope(&symbolTable);
-
-            // Create default case node and store in switch
+            NodeRef defaultBody = parseBody();
             NodeRef defaultNode = ASTFactory::MakeSwitchCase(ast, defaultBody, true, line, col);
-            switchData.defaultCase = defaultNode;
-
+            ast->GetSwitch(switchNode).defaultCase = defaultNode;
         } else {
             Error("Expected 'case' or 'default' in switch statement");
             Advance();

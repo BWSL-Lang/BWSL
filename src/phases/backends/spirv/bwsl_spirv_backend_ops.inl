@@ -4625,7 +4625,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
 
     // Build OpSwitch: selector, default_label, then pairs of (literal, label)
     // Total words: 3 + 2*caseCount
-    if (currentFunctionSize + 3 + 2 * caseCount > currentFunctionCapacity) {
+    while (currentFunctionSize + 3 + 2 * caseCount > currentFunctionCapacity) {
       GrowCurrentFunction();
     }
 

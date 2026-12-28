@@ -553,6 +553,17 @@ struct IRLowering {
   void UnrollForRange(NodeRef ref, const UnrollCheckpoint &checkpoint, const LoopShape &shape,
                       CoreType iterType);
 
+  // The pool owns old allocations. Keep indices rather than raw pointers
+  // across recursive lowering, where nested declarations can grow a table.
+  template <typename T>
+  void GrowTable(T *&items, u32 used, u32 capacity) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    auto *next = static_cast<T *>(pool->Allocate(sizeof(T) * capacity, 64));
+    if (used) memcpy(next, items, sizeof(T) * used);
+    memset(next + used, 0, sizeof(T) * (capacity - used));
+    items = next;
+  }
+
   void LowerSwitch(NodeRef ref);
 
   //==========================================================================
