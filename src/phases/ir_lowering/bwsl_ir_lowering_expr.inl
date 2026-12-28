@@ -31,7 +31,7 @@ inline u16 IRLowering::LowerNonArrayExpression(NodeRef ref) {
 
 inline u16 IRLowering::LowerExpression(NodeRef ref, ExpressionUse use) {
     SourceNodeGuard sourceGuard(builder, ref);
-  if (ref.IsNull())
+  if (ref.IsNull() || loweringStopped)
     return 0;
 
   // Recursion guard. Nested function-call / binary-op / ternary AST can
@@ -41,6 +41,7 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, ExpressionUse use) {
   // far below the ~1MB thread stack (each frame ~200 bytes).
   static constexpr u32 MAX_LOWER_DEPTH = 1024;
   if (lowerDepth >= MAX_LOWER_DEPTH) {
+    StopLoweringAt(ref, "Expression nesting limit exceeded (1024 levels). Split or simplify the expression.\n");
     return 0;
   }
   LowerDepthGuard _guard(lowerDepth);
@@ -1461,8 +1462,35 @@ inline u16 IRLowering::LowerMatrixBinaryOp(NodeRef ref, u16 dest, u16 left, u16 
 }
 
 inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
+  // The parser builds a left-deep tree for a flat chain. Walk down to the
+  // first operand and unwind in source order without consuming a stack frame
+  // per operator. A nested right operand can use the same scratch array.
+  const u32 start = pendingBinaryOps.count;
+  NodeRef first = ast->GetBinaryOp(ref).left;
+  while (first.Type() == ASTNodeType::BINARY_OP &&
+         nodeRegisters.Get(first.packed) == IR::UnusedOperand) {
+    pendingBinaryOps.Push(pool, ref);
+    ref = first;
+    first = ast->GetBinaryOp(ref).left;
+  }
+
+  u16 value = LowerNonArrayExpression(first);
+  while (pendingBinaryOps.count > start) {
+    SourceNodeGuard guard(builder, ref);
+    value = LowerBinaryWithLeft(ref, value);
+    if (value == IR::UnusedOperand || loweringStopped) {
+      pendingBinaryOps.count = start;
+      return IR::UnusedOperand;
+    }
+    nodeRegisters.Set(ref.packed, value);
+    ref = pendingBinaryOps.Back();
+    pendingBinaryOps.Pop();
+  }
+  return LowerBinaryWithLeft(ref, value);
+}
+
+inline u16 IRLowering::LowerBinaryWithLeft(NodeRef ref, u16 left) {
   const BinaryOpData &binop = ast->GetBinaryOp(ref);
-  u16 left = LowerNonArrayExpression(binop.left);
   const bool logical = binop.op == BinaryOpType::AND || binop.op == BinaryOpType::OR;
   if (logical && !(mask(GetRegisterType(left)) & TypeMasks::BOOL_VECTORS)) {
     left = EnsureBoolCondition(left, binop.left);

@@ -67,6 +67,16 @@ def integer_shader(count: int, unsigned: bool = False) -> str:
         "resources.output[idx]=float(acc); }}}\n")
 
 
+def binary_chain_shader(pairs: int) -> str:
+    # One expression. Left-associative source chains should not consume
+    # one level of the lowering recursion budget per operator.
+    return (
+        "pipeline Chain { resources { inbuf: buffer<float> output: buffer<float> }\n"
+        'pass "Compute" { use resources {inbuf,output} compute "Main" [8,1,1] {\n'
+        "uint idx=input.global_id.x; float x=resources.inbuf[idx];\n"
+        "resources.output[idx] = x\n" + " + 1.0 - 0.25\n" * pairs + "; }}}\n")
+
+
 BURST = "burst :: (float x, float delta) -> float {\n" + "x=x+delta;\n" * 64 + "return x;}\n"
 
 
@@ -180,7 +190,8 @@ def run_register_namespace_tests(compiler: Path, output: Path,
     additions = 9000
 
     def compile_shader(name: str, code: str, internals: bool = False, json_errors: bool = False,
-                       direct_gles: bool = False, wgsl: bool = False, all_targets: bool = False):
+                       direct_gles: bool = False, wgsl: bool = False, all_targets: bool = False,
+                       unoptimized: bool = False):
         source = output / f"{name}.bwsl"
         source.write_text(code, encoding="utf-8")
         target = output / name
@@ -191,6 +202,7 @@ def run_register_namespace_tests(compiler: Path, output: Path,
              *(["-gles-direct"] if direct_gles else []),
              *(["-wgsl"] if wgsl else []),
              *(["-all"] if all_targets else []),
+             *(["--optimizations", "off"] if unoptimized else []),
              *(["-errors-json"] if json_errors else [])],
             capture_output=True, text=True, timeout=60)
         return result, target
@@ -291,6 +303,7 @@ def run_register_namespace_tests(compiler: Path, output: Path,
 
         def assert_located_error(self, result, message):
             report = json.loads(result.stdout)
+            self.assertEqual(report["errorCount"], 1, report)
             errors = [d for d in report["diagnostics"] if message in d["message"]]
             self.assertEqual(len(errors), 1, report)
             self.assertGreater(errors[0]["line"], 0, errors)
@@ -300,6 +313,37 @@ def run_register_namespace_tests(compiler: Path, output: Path,
             result, target = compile_shader("lowering_overflow", lowering_overflow_shader(), json_errors=True)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assert_located_error(result, f"Shader register limit exceeded ({REGISTER_LIMIT} registers)")
+            self.assertFalse(any(target.glob("*.spv")))
+
+        def test_flat_binary_chain_preserves_input_and_every_operation(self):
+            pairs = 550
+            for off in (False, True):
+                name = f"flat_chain_{off}"
+                result, target = compile_shader(name, binary_chain_shader(pairs), internals=True,
+                                                unoptimized=off)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                ir = json.loads((target / f"{name}.comp.internals.json").read_text())["ir"]
+                self.assertEqual(re.findall(r"\bF(ADD|SUB)\s+r", ir), ["ADD", "SUB"] * pairs)
+                if runner:
+                    values = [-4., -1.5, 0., 0.25, 1., 9., 10.5, 23.]
+                    self.assertEqual(run_compute(target / f"{name}.comp.spv", values),
+                                     tuple(x + 0.75 * pairs for x in values))
+
+        def test_independent_type_errors_still_report_separately(self):
+            source = binary_chain_shader(0).replace(
+                "resources.output[idx] = x", "float wrong = true; int other = float4(1.0)")
+            result, _ = compile_shader("separate_errors", source, json_errors=True)
+            self.assertEqual(result.returncode, 1)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["errorCount"], 2, report)
+            self.assertIn("cannot implicitly convert bool to float", result.stdout)
+            self.assertIn("cannot implicitly convert float4 to int", result.stdout)
+
+        def test_nesting_limit_does_not_substitute_register_zero(self):
+            source = binary_chain_shader(0).replace("= x\n;", "= x" + ".x" * 1030 + ";")
+            result, target = compile_shader("nested_components", source, json_errors=True)
+            self.assertEqual(result.returncode, 1)
+            self.assert_located_error(result, "Expression nesting limit exceeded")
             self.assertFalse(any(target.glob("*.spv")))
 
         def test_integer_pools_grow_and_stop_before_tag_collision(self):

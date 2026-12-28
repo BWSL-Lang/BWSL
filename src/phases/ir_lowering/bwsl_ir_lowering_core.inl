@@ -46,6 +46,7 @@ inline std::string IRLowering::DiagnosticPassName() const {
 
 inline void IRLowering::ReportErrorAt(NodeRef node, const char *message,
                                       DiagnosticMessageId messageId) {
+    if (loweringStopped) return;
     if (message) {
         const DiagnosticSpan span = SourceSpan(node);
         std::string locatedMessage = message;
@@ -68,6 +69,7 @@ inline void IRLowering::ReportErrorAt(NodeRef node, const char *message,
 
 inline void IRLowering::ReportWarningAt(NodeRef node, const std::string &message,
                                         DiagnosticMessageId messageId, const char *file) {
+    if (loweringStopped) return;
     const DiagnosticSpan span = SourceSpan(node);
     if (diagnosticStream) {
         diagnosticStream->AddRaw(DiagnosticSeverity::Warning, DiagnosticPhase::Lowering, message,
@@ -104,6 +106,10 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   builder.currentInstruction = 0;
     builder.currentSourceNode = 0xFFFFFFFF;
   builder.nextRegister = 0;
+  builder.floatConstantLimitExceeded = false;
+  pendingBinaryOps = {};
+  lowerDepth = 0;
+  loweringStopped = false;
   recursionDiagnosed = false;
   inlineDepthDiagnosed = false;
   hadError = false;
@@ -545,7 +551,7 @@ inline void IRLowering::LowerStageBody(NodeRef body, u32 first) {
   readOutputMask = 0;
   if (!body.IsNull()) {
     const BlockData &block = ast->GetBlock(body);
-    for (u32 i = 0; i < block.statements.count; ++i)
+    for (u32 i = 0; i < block.statements.count && !loweringStopped; ++i)
       LowerStatement(block.statements[i]);
   }
   if (hadError) return;

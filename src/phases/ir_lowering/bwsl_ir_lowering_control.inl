@@ -5,6 +5,7 @@
 namespace BWSL::IR {
 
 inline void IRLowering::LowerStatement(NodeRef ref) {
+    if (loweringStopped) return;
     SourceNodeGuard sourceGuard(builder, ref);
   if (implicitReturnStatement.IsValid() && ref.packed == implicitReturnStatement.packed) {
     // A call yields a value unless the function returns nothing.
@@ -69,14 +70,14 @@ inline void IRLowering::LowerStatement(NodeRef ref) {
     LowerExpression(ref);
     break;
   }
-  if (builder.floatConstantLimitExceeded && !hadError) {
-    ReportErrorAt(ref, "Float constant limit exceeded (16384 values). Split or simplify the shader.\n");
+  if (builder.floatConstantLimitExceeded && !loweringStopped) {
+    StopLoweringAt(ref, "Float constant limit exceeded (16384 values). Split or simplify the shader.\n");
   }
 }
 
 inline void IRLowering::LowerStatements(const BlockData& block, u32 first,
                                         bool guardReturns) {
-    for (u32 i = first; i < block.statements.count; i++) {
+    for (u32 i = first; i < block.statements.count && !loweringStopped; i++) {
         NodeRef statement = block.statements[i];
         bool hasRest = i + 1 < block.statements.count;
         bool guardBreaks = currentSwitchArm && currentSwitchArm->exitFlag != IR::UnusedOperand;

@@ -211,6 +211,7 @@ struct IRLowering {
   // binary/function-call trees from fuzzer inputs) blows the thread stack
   // without a cap. Guarded in LowerExpression with MAX_LOWER_DEPTH.
   u32 lowerDepth = 0;
+  PoolArray<NodeRef> pendingBinaryOps;
 
     struct SourceNodeGuard {
         IRBuilder& builder;
@@ -485,6 +486,12 @@ struct IRLowering {
   // Tracks lowering-stage diagnostics that should fail the compile even
   // when external SPIR-V validation tooling is unavailable.
   bool hadError = false;
+  // Capacity failures leave no valid operands for further diagnostics.
+  bool loweringStopped = false;
+  void StopLoweringAt(NodeRef node, const char* message) {
+    ReportErrorAt(node, message);
+    loweringStopped = true;
+  }
   bool suppressErrorOutput = false;
   std::vector<std::string> diagnostics;
   DiagnosticStream *diagnosticStream = nullptr;
@@ -1005,6 +1012,7 @@ struct IRLowering {
   u16 LowerLiteral(NodeRef ref);
 
   u16 LowerBinaryOp(NodeRef ref);
+  u16 LowerBinaryWithLeft(NodeRef ref, u16 left);
   u16 LowerMatrixBinaryOp(NodeRef ref, u16 dest, u16 left, u16 right);
 
   u16 LowerArrayAccess(NodeRef ref);
