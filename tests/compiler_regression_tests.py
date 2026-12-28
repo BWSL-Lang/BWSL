@@ -52,15 +52,15 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         handle_shader = """pipeline Handles {
     struct Pair { float a; float b; }
     enum Item { Empty, Value(uint x) }
-    resources { tex: texture2D samp: sampler img: image2D result: buffer<float4> }
-    fetch :: (texture2D t, sampler s) -> float4 {
+    resources { tex: texture2D samp: sampler img: image2D result: buffer<float4> tiles: texture2D[4] }
+    fetch :: (texture2D t, sampler s, uint i) -> float4 {
         BODY
         return sample_lod(t, s, float2(0.5), 0.0);
     }
     pass "P" {
-        use resources { tex, samp, img, result }
+        use resources { tex, samp, img, result, tiles }
         compute "C" [1, 1, 1] {
-            resources.result[0] = fetch(resources.tex, resources.samp);
+            resources.result[0] = fetch(resources.tex, resources.samp, input.global_id.x);
         }
     }
 }
@@ -80,6 +80,9 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             ("texture_lod", "texture_size(t, resources.tex);", "expected a numeric argument"),
             ("missing_coordinates", "sample_lod(t, s, 0.0);", "expects 4 arguments"),
             ("extra_sample_argument", "sample_lod(t, float2(0.0), 0.0, 1.0);", "expects 3 arguments"),
+            # One source call has one error, even with a branch per texture.
+            ("array_sample_argument", "sample_lod(resources.tiles[i], s, 0.0);", "expects 4 arguments"),
+            ("array_sample_index", "texture_size(resources.tiles[1.0]);", "index must be an int or uint"),
             ("numeric_image", "store(1u, int2(0), float4(1.0));", "writes to a storage image"),
         ):
             source = _write_lf(root / f"{name}.bwsl", handle_shader.replace("BODY", body))
