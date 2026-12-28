@@ -563,10 +563,7 @@ static ShaderOutput CompileShaderStage(
     lowering.LowerGlobalArrayConstants(shaderBody, pass);
     lowering.LowerPassConstants(pass);
 
-    const BlockData& block = context.ast.GetBlock(shaderBody);
-    for (u32 i = 0; i < block.statements.count; i++) {
-        lowering.LowerStatement(block.statements[i]);
-    }
+    lowering.LowerStageBody(shaderBody);
 
     if (lowering.hadError) {
         output.error = "IR lowering failed";
@@ -577,11 +574,6 @@ static ShaderOutput CompileShaderStage(
         varyingContext->vertexStageLowered = true;
     }
 
-    // Ensure return
-    if (lowering.program.instructionCount == 0 ||
-        lowering.program.opcodes[lowering.program.instructionCount - 1] != OP_RET) {
-        lowering.builder.EmitInstruction(OP_RET, 0, 0);
-    }
     if (Optimizations::IsEnabled(g_optimizations, OptimizationId::SPLIT_STRUCTS)) {
         Optimization::SplitLocalStructs(&lowering.builder);
     }

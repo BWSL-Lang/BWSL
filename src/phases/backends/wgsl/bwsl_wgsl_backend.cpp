@@ -1520,8 +1520,7 @@ bool WGSLBuilder::PrepareInstruction(u32 instruction) {
         return OperandType(destination, storedType) && PrepareOutput(instruction, first, storedType);
     }
     if (opcode == IR::OP_LOAD_OUTPUT) {
-        // bwsl_output is zero-initialized, so an output read before it is
-        // assigned reads zero; SPIR-V leaves that value undefined.
+        // bwsl_output starts at zero, including for IR constructed directly.
         if (first >= 32) {
             return Fail("WGSL stage output slot is out of bounds");
         }

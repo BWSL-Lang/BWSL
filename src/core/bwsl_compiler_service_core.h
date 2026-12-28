@@ -679,20 +679,12 @@ private:
         }
         
         // Lower the shader body
-        const BlockData& block = ast.GetBlock(shaderStage.body);
-        for (u32 i = 0; i < block.statements.count; i++) {
-            lowering.LowerStatement(block.statements[i]);
-        }
+        lowering.LowerStageBody(shaderStage.body);
         if (lowering.hadError) return false;
         if (stage == ShaderStage::Vertex && passVaryings) {
             passVaryings->vertexStageLowered = true;
         }
         
-        // Ensure return at end
-        if (lowering.program.instructionCount == 0 ||
-            lowering.program.opcodes[lowering.program.instructionCount - 1] != IR::OP_RET) {
-            lowering.builder.EmitInstruction(IR::OP_RET, 0, 0);
-        }
         if (Optimizations::IsEnabled(config.optimizations, OptimizationId::SPLIT_STRUCTS)) {
             Optimization::SplitLocalStructs(&lowering.builder);
         }

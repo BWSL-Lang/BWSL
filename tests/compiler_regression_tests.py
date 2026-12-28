@@ -133,8 +133,6 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
                 ("bool", "output.color = true;", "fragment color outputs must be numeric"),
                 ("struct", "output.color = Pair(1.0, 2.0);", "fragment color outputs must be numeric"),
                 ("matrix", "output.color = mat2(1.0);", "fragment color outputs must be numeric"),
-                ("unassigned", "output.color = output.color + float4(1.0);",
-                 "output.color is read before its first assignment"),
                 ("unknown_read", "output.color = output.typo;", "undeclared output"),
                 ("width", "output.color = float2(1.0); output.color = float4(0.0);",
                  "first assigned as float2, now assigned float4"),

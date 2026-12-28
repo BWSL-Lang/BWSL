@@ -13,7 +13,10 @@ pipeline OutputUpdates {
             output.color = float4(float2(input.values), input.weight, 0.25);
             output.color.xy = output.color.yx;
             output.color[2] += 2.0;
-            output.depth = 0.125;
+            switch (int(input.position.x)) {
+                case 0: { output.depth = 0.125; }
+                default: {}
+            }
             output.depth += output.color.w;
         }
     }

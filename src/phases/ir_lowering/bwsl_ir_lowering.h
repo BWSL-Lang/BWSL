@@ -8,6 +8,7 @@
 #include "core/bwsl_optimizations.h"
 #include "phases/ir_generation/bwsl_ir_analysis.h" // For OutputSlot constants
 #include "phases/ir_generation/bwsl_ir_gen.h"
+#include "phases/optimization/bwsl_ir_edit.h"
 #include "core/bwsl_mem_pool.h"
 #include "core/bwsl_resource_reflection.h"
 #include "core/bwsl_symbol_table.h"
@@ -528,9 +529,10 @@ struct IRLowering {
 
   // Current pass varying context for vertex-to-fragment data flow
   PassVaryingContext *currentPassVaryings = nullptr;
-  // Slots overlap between stages. Only writes in this stage establish a
-  // readable value, including the type of the implicit fragment color.
-  std::array<CoreType, 32> writtenOutputTypes{};
+  // Slots overlap between stages. The implicit color has no declaration,
+  // so its type is established by its first use in this stage.
+  std::array<CoreType, 32> stageOutputTypes{};
+  u32 readOutputMask = 0;
 
   // Source base for string extraction (used for varying names in GLES output)
   const char *sourceBase = nullptr;
@@ -563,6 +565,8 @@ struct IRLowering {
   void LowerPass(NodeRef passRef);
 
   void LowerShaderStage(NodeRef stageRef);
+  void LowerStageBody(NodeRef body, u32 first = 0);
+  void InitializeReadOutputs(u32 first);
   void RecordWorkgroupSize();
 
   void LowerBlock(NodeRef blockRef);

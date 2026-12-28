@@ -1453,6 +1453,7 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
 
           u16 outputReg = AllocateRegister();
           SetRegisterType(outputReg, outputType);
+          readOutputMask |= 1u << slot;
           builder.EmitInstruction(OP_LOAD_OUTPUT, outputReg, slot);
           program.metadata[builder.currentInstruction - 1] = outputNameHash;
 
@@ -2704,15 +2705,18 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
       ReportErrorAt(ref, "Error: fragment output load refers to an undeclared output\n");
       return InvalidValue();
     }
-    if (slot == INVALID_INDEX || writtenOutputTypes[slot] == CoreType::INVALID) {
+    if (slot == INVALID_INDEX) {
       ReportErrorAt(ref, ("Error: output." + access.member.ToString() +
                           " is read before its first assignment in this stage\n").c_str());
       return InvalidValue();
     }
+    if (stageOutputTypes[slot] == CoreType::INVALID)
+      stageOutputTypes[slot] = PartialOutputType(nameHash);
+    readOutputMask |= 1u << slot;
     u16 dest = AllocateRegister();
     builder.EmitInstruction(OP_LOAD_OUTPUT, dest, (u16)slot);
     program.metadata[builder.currentInstruction - 1] = nameHash;
-    SetRegisterType(dest, writtenOutputTypes[slot]);
+    SetRegisterType(dest, stageOutputTypes[slot]);
     return dest;
   }
 
@@ -3198,12 +3202,12 @@ inline u32 IRLowering::ResolveOutputSlotForStore(
       ReportError("Error: interpolation decorators can only be used on vertex-to-fragment varyings\n");
     }
     const u32 slot = GetBuiltinOutputSlot(nameHash);
-    const CoreType previous = writtenOutputTypes[slot];
+    const CoreType previous = stageOutputTypes[slot];
     if (previous != CoreType::INVALID && previous != valueType) {
       reportTypeConflict(previous);
       return INVALID_INDEX;
     }
-    writtenOutputTypes[slot] = valueType;
+    stageOutputTypes[slot] = valueType;
     return slot;
   }
   if (interpolation == InterpolationMode::NoPerspective &&
@@ -3254,7 +3258,7 @@ inline u32 IRLowering::ResolveOutputSlotForStore(
     }
     u32 slot = OutputSlot::VARYING0 + varyingIndex;
     if (slot < 32) {
-      writtenOutputTypes[slot] = valueType;
+      stageOutputTypes[slot] = valueType;
       program.outputInterpolations[slot] = static_cast<u8>(
           currentPassVaryings->GetInterpolation(varyingIndex));
       program.outputSamplings[slot] = static_cast<u8>(
@@ -3314,8 +3318,8 @@ inline u32 IRLowering::FindOutputSlot(u32 nameHash) {
 
 inline CoreType IRLowering::PartialOutputType(u32 nameHash) {
   const u32 slot = FindOutputSlot(nameHash);
-  if (slot != INVALID_INDEX && writtenOutputTypes[slot] != CoreType::INVALID)
-    return writtenOutputTypes[slot];
+  if (slot != INVALID_INDEX && stageOutputTypes[slot] != CoreType::INVALID)
+    return stageOutputTypes[slot];
   const CoreType declared = GetBuiltinOutputType(nameHash);
   if (declared != CoreType::INVALID) return declared;
   // Preserve the existing type of a first write through a swizzle.
