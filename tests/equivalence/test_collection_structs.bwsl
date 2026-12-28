@@ -1,0 +1,31 @@
+pipeline CollectionStructs {
+    resources { output: buffer<int> }
+    struct Item { int value; };
+    enum Mode : int {
+        A = 5, B = 7,
+        score :: (int n) -> int { return self + n; }
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            Item[2] items = {Item(3), Item(6)};
+            int sum = 0;
+            for (item in items) {
+                item.value += 2;
+                sum += item.value;
+            }
+            Mode[2] modes = {Mode::A, Mode::B};
+            int score = 0;
+            for (mode in modes) {
+                score += mode.score(int(i));
+                break if (i == 0u);
+            }
+            uint base = i * 3u;
+            resources.output[base] = sum;
+            resources.output[base + 1u] = items[i].value;
+            resources.output[base + 2u] = score;
+        }
+    }
+}

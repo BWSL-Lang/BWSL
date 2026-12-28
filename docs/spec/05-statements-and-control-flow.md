@@ -124,6 +124,13 @@ The current parser accepts several loop families:
   foreach (x in 0..w, y in 0..h) { ... }
   ```
 
+A runtime collection loop visits the elements of a fixed-size array in
+row-major order. It evaluates the collection expression once. Each iteration
+binds a copy of the current element to the iterator name or to `it` when
+the name is omitted. Assigning to the iterator leaves the original element
+unchanged. The iterator is in scope only inside the body, even if its name
+is also the name of the array.
+
 A range evaluates and captures its start, end and step once on entry, in that
 order. The default step is one. Positive steps visit increasing values and
 negative signed steps visit decreasing values; a runtime-computed step follows

@@ -454,26 +454,28 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
 
   BindingScope loopScope(*this);
 
-  // Get base register for the collection
+  // The parser cannot know the length of every collection expression.
+  // The bound register also covers parameters, fields and module constants.
   u16 collectionReg = LowerExpression(forLoop.collection);
-
-  // Allocate index register, initialize to 0
-  u16 indexReg = AllocateRegister();
-  SetRegisterType(indexReg, CoreType::INT); // Loop index is always INT
-  builder.EmitInstruction(OP_STORE_REG, indexReg, EmitConstantInt(0));
-
-  // Allocate iterator variable register (holds current element)
-  u16 iterReg = AllocateRegister();
-  // Note: iterReg type depends on collection element type, left unset for now
-  if (!forLoop.iteratorVar.IsNull()) {
-    // iteratorVar is stored as an identifier in the AST
-    const IdentifierData &iterVar = ast->GetIdentifier(forLoop.iteratorVar);
-    BindVariable(iterVar.name.nameHash, iterReg).initialized = true;
-    program.registerNameHashes[iterReg] = iterVar.name.nameHash;
+  StructArrayValueInfo array{};
+  u32 length = 0;
+  if (GetArrayValue(collectionReg, &array)) {
+    length = array.length;
+  } else if (IR::IsRegister(collectionReg)) {
+    u32 storage = program.registerStorageInfo[collectionReg];
+    u32 index = storage >> IRProgram::STORAGE_BINDING_SHIFT;
+    if ((storage & IRProgram::STORAGE_IS_SHARED) && index < program.sharedVarCount)
+      length = program.sharedArraySizes[index];
+  }
+  if (!length) {
+    ReportErrorAt(forLoop.collection, "Error: a collection loop requires a fixed-size array\n");
+    return;
   }
 
-  // Length comes from the struct (resolved at parse time)
-  u16 lengthReg = EmitConstantInt(forLoop.length);
+  u16 indexReg = AllocateRegister();
+  SetRegisterType(indexReg, CoreType::INT);
+  builder.EmitInstruction(OP_STORE_REG, indexReg, EmitConstantInt(0));
+  u16 lengthReg = EmitConstantInt(length);
 
   u32 loopHeader = builder.currentInstruction;
 
@@ -490,8 +492,26 @@ inline void IRLowering::LowerForCollection(NodeRef ref) {
 
   u32 bodyStart = builder.currentInstruction;
 
-  // Load current element: iter = collection[index]
-  builder.EmitInstruction(OP_ARRAY_LOAD, iterReg, collectionReg, indexReg);
+  u16 iterReg = EmitIndexedLoad(collectionReg, indexReg, NodeRef::Null());
+  u32 nameHash;
+  if (forLoop.iteratorVar.Type() == ASTNodeType::IDENTIFIER) {
+    nameHash = ast->GetIdentifier(forLoop.iteratorVar).name.nameHash;
+  } else if (forLoop.iteratorVar.Type() == ASTNodeType::VARIABLE_DECL) {
+    const auto &decl = ast->GetVariableDecl(forLoop.iteratorVar);
+    if (!decl.initializer.IsNull() || ResolveCoreTypeFromHash(decl.type.nameHash) != GetRegisterType(iterReg)) {
+      ReportErrorAt(forLoop.iteratorVar, "Error: a collection iterator must match the element type and have no initializer\n");
+      return;
+    }
+    nameHash = decl.name.nameHash;
+  } else {
+    ReportErrorAt(forLoop.iteratorVar, "Error: expected a collection iterator name\n");
+    return;
+  }
+  auto &iterator = BindVariable(nameHash, iterReg);
+  iterator.initialized = true;
+  iterator.structHash = program.registerStructTypes[iterReg];
+  program.registerNameHashes[iterReg] = nameHash;
+  variableDepth[iterReg] = controlDepth;
 
   // Body - track loop depth for nested if-statement merge handling
   loopDepth++;
