@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1477,9 +1478,7 @@ def run_compiler_batch(
     if not files:
         return {}
 
-    args = [
-        str(bwslc),
-        *(str(path) for path in files),
+    options = [
         "-o",
         str(output_dir),
         "-modules",
@@ -1489,16 +1488,22 @@ def run_compiler_batch(
     ]
 
     try:
-        result = subprocess.run(
-            args,
-            cwd=root,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
+        # A growing error suite can exceed the Windows command-line limit.
+        # Use the same manifest path on every host and keep one invocation
+        # per group so files still share the compiler's module cache.
+        with tempfile.TemporaryDirectory(prefix="bwsl_batch_") as tmp:
+            manifest = Path(tmp) / "inputs.txt"
+            manifest.write_text("".join(f"{root / path}\n" for path in files), encoding="utf-8")
+            result = subprocess.run(
+                [str(bwslc), "-manifest", str(manifest), *options],
+                cwd=root,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
     except subprocess.TimeoutExpired as exc:
         stdout = exc.stdout if isinstance(exc.stdout, str) else ""
         stderr = exc.stderr if isinstance(exc.stderr, str) else ""
