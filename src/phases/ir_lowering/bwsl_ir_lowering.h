@@ -609,7 +609,6 @@ struct IRLowering {
 
   void LowerSkip(NodeRef ref);
 
-  void LowerDiscard();
 
   void PushLoopContext();
 

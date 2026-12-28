@@ -57,7 +57,12 @@ inline void IRLowering::LowerStatement(NodeRef ref) {
     LowerSkip(ref);
     break;
   case ASTNodeType::DISCARD_STATEMENT:
-    LowerDiscard();
+    // A helper's stage is only known at its call site.
+    if (currentStage != ShaderStage::Fragment) {
+      ReportErrorAt(ref, "Error: discard is only available in fragment shaders\n");
+    } else {
+      builder.EmitInstruction(OP_DISCARD, 0, 0);
+    }
     break;
   default:
     // Other expression statements
@@ -151,13 +156,6 @@ inline void IRLowering::LowerSkip(NodeRef ref) {
   u32 jumpIdx = builder.currentInstruction;
   builder.EmitInstruction(OP_JUMP, 0, 0);
   loopExits.Push(pool, {jumpIdx, true});
-}
-
-inline void IRLowering::LowerDiscard() {
-  // Emit discard instruction - terminates fragment shader execution
-  // This is a terminator instruction (like return) that ends the current
-  // block
-  builder.EmitInstruction(OP_DISCARD, 0, 0);
 }
 
 inline void IRLowering::PushLoopContext() {
