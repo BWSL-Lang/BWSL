@@ -39,13 +39,18 @@ pipeline UI {
         pxRange: float
         texture: texture2D
         textureSampler: sampler
-        windowSize: float2
-        shadowOffsetY: float
-        shadowBlur: float
-        borderColor1: float4
-        borderColor2: float4
-        shadowPadding: float2
-        rotationSpeed: float
+        windowStyle: WindowStyle
+    }
+
+    // The focused window uses one uniform for its style and geometry.
+    struct WindowStyle {
+        float2 windowSize
+        float shadowOffsetY
+        float shadowBlur
+        float4 borderColor1
+        float4 borderColor2
+        float2 shadowPadding
+        float rotationSpeed
     }
 
 import Math
@@ -63,7 +68,7 @@ attributes {
 // Main UI Pass
 // ============================================
 pass "UIPass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, opacity }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -92,7 +97,7 @@ pass "UIPass" {
 // SDF Text Pass (Signed Distance Field)
 // ============================================
 pass "SDFTextPass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, sdfAtlas, atlasSampler, outlineWidth, outlineColor, shadowEnabled, shadowOffset, atlasSize, shadowOpacity, shadowColor, opacity }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -154,7 +159,7 @@ pass "SDFTextPass" {
 // For high-quality text rendering with msdf-atlas-gen generated atlases
 // ============================================
 pass "MSDFTextPass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, fontAtlas, atlasSampler, pxRange, opacity }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -199,7 +204,7 @@ pass "MSDFTextPass" {
 // Nine-Slice UI Pass
 // ============================================
 pass "NineSlicePass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, atlasTexture, atlasSampler }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -226,7 +231,7 @@ pass "NineSlicePass" {
 // Rounded Rectangle Pass (Procedural)
 // ============================================
 pass "RoundedRectPass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, rectSize, cornerRadii, borderWidth, borderColor, opacity }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -300,7 +305,7 @@ pass "RoundedRectPass" {
 // For rendering render targets, thumbnails, and other textures in UI
 // ============================================
 pass "TexturedPass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, texture, textureSampler, opacity }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -339,7 +344,7 @@ pass "TexturedPass" {
 // Progress Bar Pass
 // ============================================
 pass "ProgressBarPass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, progress, backgroundColor, fillColor, hue }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -375,7 +380,7 @@ pass "ProgressBarPass" {
 // for a given Hue value passed via resources.hue
 // ============================================
 pass "ColorSVPass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, hue }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -432,7 +437,7 @@ pass "ColorSVPass" {
 // Renders a horizontal rainbow gradient (full hue spectrum)
 // ============================================
 pass "ColorHuePass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -490,7 +495,7 @@ pass "ColorHuePass" {
 // over a checkerboard background pattern
 // ============================================
 pass "ColorAlphaPass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, baseColor, rectSize }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -533,7 +538,7 @@ pass "ColorAlphaPass" {
 // Renders a checkerboard pattern for alpha preview backgrounds
 // ============================================
 pass "CheckerboardPass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, rectSize }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -571,7 +576,7 @@ pass "CheckerboardPass" {
 // Renders a color preview with optional checkerboard for alpha
 // ============================================
 pass "ColorPreviewPass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, previewColor, rectSize }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -610,7 +615,7 @@ pass "ColorPreviewPass" {
 // Focused Window Pass (gradient stroke + soft drop shadow)
 // ============================================
 pass "FocusedWindowPass" {
-        use resources { screenSize, atlasSize, opacity, time, isSDFText, outlineWidth, outlineColor, shadowEnabled, shadowOffset, shadowOpacity, shadowColor, elementSize, sliceBorders, sourceSlice, rectSize, cornerRadii, borderWidth, borderColor, progress, backgroundColor, fillColor, useGradient, gradientStart, gradientEnd, shineEnabled, hue, baseColor, previewColor, atlasTexture, sdfAtlas, atlasSampler, fontAtlas, pxRange, texture, textureSampler, windowSize, shadowOffsetY, shadowBlur, borderColor1, borderColor2, shadowPadding, rotationSpeed }
+    use resources { screenSize, borderWidth, windowStyle, cornerRadii, time, shadowColor, opacity }
     use attributes { position, texcoord, color }
 
     vertex {
@@ -628,9 +633,9 @@ pass "FocusedWindowPass" {
 
     fragment {
         float borderWidth      = resources.borderWidth;
-        float2 windowSize      = resources.windowSize;
+        float2 windowSize      = resources.windowStyle.windowSize;
         float radius           = resources.cornerRadii.x;
-        float2 shadowPadding   = resources.shadowPadding;
+        float2 shadowPadding   = resources.windowStyle.shadowPadding;
         float2 expandedSize    = float2(windowSize.x + borderWidth * 2.0, windowSize.y + shadowPadding.y + borderWidth);
         float2 posExpanded     = input.texCoord * expandedSize;
         float2 posWindow       = posExpanded - float2(borderWidth, shadowPadding.y);
@@ -646,20 +651,20 @@ pass "FocusedWindowPass" {
         float innerEdge        = smoothstep(-smoothing, smoothing, dist - borderWidth);
         float borderAlpha      = outerEdge - innerEdge;
 
-        float angle            = resources.time * resources.rotationSpeed;
+        float angle            = resources.time * resources.windowStyle.rotationSpeed;
         float2 dir             = float2(cos(angle), sin(angle));
         float2 safeWindowSize  = float2(max(windowSize.x, 1.0), max(windowSize.y, 1.0));
         float2 gradPos         = (posWindow / safeWindowSize) - 0.5;
         float t                = clamp(dot(gradPos, dir) + 0.5, 0.0, 1.0);
-        float4 borderColor     = lerp(resources.borderColor1, resources.borderColor2, t);
+        float4 borderColor     = lerp(resources.windowStyle.borderColor1, resources.windowStyle.borderColor2, t);
 
-        float2 shadowPos       = posWindow + float2(0.0, resources.shadowOffsetY);
+        float2 shadowPos       = posWindow + float2(0.0, resources.windowStyle.shadowOffsetY);
         float2 shadowCentered  = shadowPos - halfSize;
         float2 shadowQ         = abs(shadowCentered) - halfSize + radius;
         float distShadow       = min(max(shadowQ.x, shadowQ.y), 0.0) + length(max(shadowQ, 0.0)) - radius;
 
         float shadowMask       = select(0.0, 1.0, distShadow >= 0.0);
-        float shadowAlpha      = (1.0 - smoothstep(0.0, resources.shadowBlur + smoothing, distShadow)) * shadowMask;
+        float shadowAlpha      = (1.0 - smoothstep(0.0, resources.windowStyle.shadowBlur + smoothing, distShadow)) * shadowMask;
         shadowAlpha            *= resources.shadowColor.a;
 
         float borderAlphaFinal = borderAlpha * resources.opacity;

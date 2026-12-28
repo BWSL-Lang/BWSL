@@ -166,15 +166,15 @@ calculateVelocity :: (float4 currentPos, float4 previousPos) -> float2 {
 // Sample shadow map with PCF filtering
 sampleShadowPCF :: (float3 shadowCoords, uint cascadeIndex, float bias) -> float {
     float shadow = 0.0;
-    float texelSize = 1.0 / float(resources.shadowData.shadowMapSize);
-    float filterRadius = resources.shadowData.shadowFilterRadius;
+    float texelSize = 1.0 / float(resources.shadowData[0].shadowMapSize);
+    float filterRadius = resources.shadowData[0].shadowFilterRadius;
 
     // 3x3 PCF kernel
     for (int x = -1; x <= 1; x = x + 1) {
         for (int y = -1; y <= 1; y = y + 1) {
             float2 offset = float2(float(x), float(y)) * texelSize * filterRadius;
             float3 samplePos = float3(shadowCoords.xy + offset, float(cascadeIndex));
-            float shadowDepth = sample(resources.shadowMapArray, resources.shadowSampler, samplePos).r;
+            float shadowDepth = sample_lod(resources.shadowMapArray, resources.shadowSampler, samplePos, 0.0).r;
             shadow = shadow + ((shadowCoords.z - bias > shadowDepth) ? 0.0 : 1.0);
         }
     }
@@ -184,7 +184,7 @@ sampleShadowPCF :: (float3 shadowCoords, uint cascadeIndex, float bias) -> float
 // Find cascade and sample CSM
 sampleCascadedShadow :: (float3 worldPos, float3 N, float3 L) -> float {
     float viewDepth = length(resources.cameraPosition - worldPos);
-    ShadowData shadow = resources.shadowData;
+    ShadowData shadow = resources.shadowData[0];
 
     // Find cascade
     uint cascadeIndex = 0u;
@@ -225,13 +225,13 @@ samplePointShadow :: (float3 worldPos, float3 lightPos, uint lightIndex) -> floa
     float3 fragToLight = worldPos - lightPos;
     float currentDepth = length(fragToLight);
     float farPlane = resources.pointShadowFarPlane;
-    float bias = resources.shadowData.shadowBias * currentDepth;
+    float bias = resources.shadowData[0].shadowBias * currentDepth;
 
     float closestDepth;
     if (lightIndex == 0u) {
-        closestDepth = sample(resources.pointShadowCube0, resources.shadowSampler, fragToLight).r * farPlane;
+        closestDepth = sample_lod(resources.pointShadowCube0, resources.shadowSampler, fragToLight, 0.0).r * farPlane;
     } else {
-        closestDepth = sample(resources.pointShadowCube1, resources.shadowSampler, fragToLight).r * farPlane;
+        closestDepth = sample_lod(resources.pointShadowCube1, resources.shadowSampler, fragToLight, 0.0).r * farPlane;
     }
 
     return (currentDepth - bias > closestDepth) ? 0.0 : 1.0;
@@ -241,7 +241,7 @@ samplePointShadow :: (float3 worldPos, float3 lightPos, uint lightIndex) -> floa
 // Shadow Pass - Depth Only
 // ============================================
 pass "ShadowPass" {
-        use resources { viewMatrix, projectionMatrix, previousViewProjMatrix, lightViewProjMatrix, taaJitter, drawMetadata, transformBuffer, materialBuffer, cameraPosition, ambientColor, albedoTexture, normalMap, roughnessMap, metallicMap, aoMap, textureSampler, materialTextureArray, materialSampler, lightCount, lightBuffer, shadowData, shadowMapArray, shadowSampler, pointShadowCube0, pointShadowCube1, pointShadowFarPlane }
+    use resources { viewMatrix, projectionMatrix, previousViewProjMatrix, lightViewProjMatrix, taaJitter, drawMetadata, transformBuffer, materialBuffer, cameraPosition, ambientColor, albedoTexture, normalMap, roughnessMap, metallicMap, aoMap, textureSampler, materialTextureArray, materialSampler, lightCount, lightBuffer, shadowData, shadowMapArray, shadowSampler, pointShadowCube0, pointShadowCube1, pointShadowFarPlane }
     use attributes { position }
 
     vertex {
@@ -264,7 +264,11 @@ pass "ShadowPass" {
 // Opaque Pass - PBR Rendering with Material Buffer
 // ============================================
 pass "OpaquePass" {
-        use resources { viewMatrix, projectionMatrix, previousViewProjMatrix, lightViewProjMatrix, taaJitter, drawMetadata, transformBuffer, materialBuffer, cameraPosition, ambientColor, albedoTexture, normalMap, roughnessMap, metallicMap, aoMap, textureSampler, materialTextureArray, materialSampler, lightCount, lightBuffer, shadowData, shadowMapArray, shadowSampler, pointShadowCube0, pointShadowCube1, pointShadowFarPlane }
+    outputs {
+        color: float4
+        velocity: float2
+    }
+    use resources { viewMatrix, projectionMatrix, previousViewProjMatrix, lightViewProjMatrix, taaJitter, drawMetadata, transformBuffer, materialBuffer, cameraPosition, ambientColor, albedoTexture, normalMap, roughnessMap, metallicMap, aoMap, textureSampler, materialTextureArray, materialSampler, lightCount, lightBuffer, shadowData, shadowMapArray, shadowSampler, pointShadowCube0, pointShadowCube1, pointShadowFarPlane }
     use attributes { position, normal, texcoord, tangent, bitangent }
 
     vertex {
@@ -292,7 +296,9 @@ pass "OpaquePass" {
 
         // Calculate clip space position
         float4 worldPos4 = float4(output.worldPos, 1.0);
-        output.position = resources.projectionMatrix * resources.viewMatrix * worldPos4;
+        // Keep both velocity inputs in clip space, before applying jitter.
+        output.currentPosition = resources.projectionMatrix * resources.viewMatrix * worldPos4;
+        output.position = output.currentPosition;
 
         // Store previous frame position for velocity
         output.previousPosition = resources.previousViewProjMatrix * worldPos4;
@@ -381,29 +387,29 @@ pass "OpaquePass" {
 
         // Loop over all lights
         for (uint i = 0u; i < numLights; i = i + 1u) {
-            uint lightType = resources.lightBuffer.types[i];
-            float3 lightColor = resources.lightBuffer.colors[i];
-            float intensity = resources.lightBuffer.intensities[i];
+            uint lightType = resources.lightBuffer[0].types[i];
+            float3 lightColor = resources.lightBuffer[0].colors[i];
+            float intensity = resources.lightBuffer[0].intensities[i];
 
             float3 L;
             float attenuation = 1.0;
             float shadowFactor = 1.0;
 
             if (lightType == LIGHT_DIRECTIONAL) {
-                L = normalize(resources.lightBuffer.directions[i]);
+                L = normalize(resources.lightBuffer[0].directions[i]);
                 // Sample CSM shadow for directional light
                 shadowFactor = sampleCascadedShadow(input.worldPos, N, L);
             }
             else if (lightType == LIGHT_POINT) {
-                float3 lightPos = resources.lightBuffer.positions[i];
+                float3 lightPos = resources.lightBuffer[0].positions[i];
                 float3 toLight = lightPos - input.worldPos;
                 float dist = length(toLight);
                 L = toLight / dist;
 
                 // Point light attenuation
-                float c = resources.lightBuffer.constantAttenuations[i];
-                float l = resources.lightBuffer.linearAttenuations[i];
-                float q = resources.lightBuffer.quadraticAttenuations[i];
+                float c = resources.lightBuffer[0].constantAttenuations[i];
+                float l = resources.lightBuffer[0].linearAttenuations[i];
+                float q = resources.lightBuffer[0].quadraticAttenuations[i];
                 attenuation = 1.0 / (c + l * dist + q * dist * dist);
 
                 // Point shadow (first 2 point lights only)
@@ -414,19 +420,19 @@ pass "OpaquePass" {
             }
             else if (lightType == LIGHT_AREA) {
                 // Area light with soft falloff
-                float3 lightPos = resources.lightBuffer.positions[i];
+                float3 lightPos = resources.lightBuffer[0].positions[i];
                 float3 toLight = lightPos - input.worldPos;
                 float dist = length(toLight);
                 L = toLight / dist;
 
-                float radius = resources.lightBuffer.radii[i];
+                float radius = resources.lightBuffer[0].radii[i];
                 float sinTMax = clamp(radius / dist, 0.0, 1.0);
                 float cosTMax = sqrt(1.0 - sinTMax * sinTMax);
                 float coverage = 1.0 - cosTMax;
 
-                float c = resources.lightBuffer.constantAttenuations[i];
-                float l = resources.lightBuffer.linearAttenuations[i];
-                float q = resources.lightBuffer.quadraticAttenuations[i];
+                float c = resources.lightBuffer[0].constantAttenuations[i];
+                float l = resources.lightBuffer[0].linearAttenuations[i];
+                float q = resources.lightBuffer[0].quadraticAttenuations[i];
                 attenuation = coverage / (c + l * dist + q * dist * dist);
             }
             else {
@@ -453,7 +459,7 @@ pass "OpaquePass" {
         finalColor = Color::linearToSRGB(finalColor);
 
         output.color = float4(finalColor, 1.0);
-        output.velocity = calculateVelocity(input.position, input.previousPosition);
+        output.velocity = calculateVelocity(input.currentPosition, input.previousPosition);
     }
 }
 

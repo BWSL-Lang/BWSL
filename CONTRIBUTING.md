@@ -62,6 +62,11 @@ node tests/wasm_smoke.mjs
 python3 tests/run_compiler_service_smoke.py
 ```
 
+The [engine examples](tests/from_engine/README.md) run in the regular shader
+suite and in `tests/wgsl_render_tests.py`. Keep the expected pass names in
+`tests/engine_shaders.py` current when adding or renaming a pass. These checks
+catch missing stages, including in otherwise successful compilations.
+
 Equivalence tests require every backend by default. Add `expected_values` to
 numerical regression specs so matching compiler mistakes cannot pass by agreeing
 across backends. The suite labels comparisons without an independent expectation
