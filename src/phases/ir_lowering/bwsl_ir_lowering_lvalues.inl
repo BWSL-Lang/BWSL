@@ -787,11 +787,18 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
   const VariableDeclData &varDecl = ast->GetVariableDecl(ref);
   const u32 nameHash = bindingNameHash ? bindingNameHash : varDecl.name.nameHash;
 
-  Symbol *sym = SymbolTable::LookupByHash(
-      const_cast<SymbolTableData *>(symbols), varDecl.name.nameHash);
-  const VariableData *varData = bindingData ? bindingData :
-      ((sym && sym->kind == SymbolKind::VARIABLE) ?
-          &symbols->variables[sym->index] : nullptr);
+  // Parser scopes for locals have already been popped. A same-named
+  // pipeline constant can still be in the table, but its storage and
+  // dimensions do not describe the local declaration.
+  const VariableData *varData = bindingData;
+  if (!varData) {
+    Symbol *sym = SymbolTable::LookupByHash(
+        const_cast<SymbolTableData *>(symbols), varDecl.name.nameHash);
+    if (sym && sym->kind == SymbolKind::VARIABLE) {
+      const auto &data = symbols->variables[sym->index];
+      if (data.constDecl.packed == ref.packed) varData = &data;
+    }
+  }
   bool isShared = (varDecl.storageClass == StorageClass::Shared) ||
                   (varData && varData->storageClass == StorageClass::Shared);
   bool isArray = varData && IsArray(varData->typeInfo);
