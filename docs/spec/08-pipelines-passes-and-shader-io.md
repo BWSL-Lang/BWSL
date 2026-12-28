@@ -188,6 +188,10 @@ caller's `has_meshNormal`. Optional resources follow the same rule using
 
 ## `use attributes`
 
+Attribute names must be unique within a pipeline or module, including
+across multiple `attributes` blocks. Each pass may list an attribute once,
+even when it splits the list across several `use attributes` blocks.
+
 Graphics passes opt into attribute use with:
 
 ```bwsl
@@ -211,6 +215,11 @@ fields. The pass still reserves its full declared input range when assigning
 resource bindings, so a separate fragment build uses the same layout.
 
 ## `use resources`
+
+Resource names must be unique within a pipeline or module. A pass may
+list a resource only once across all its `use resources` blocks. Adding
+`?` changes optionality and still refers to the same resource. Other
+passes can use it independently.
 
 Passes opt into resource use with:
 

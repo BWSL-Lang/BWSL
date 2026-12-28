@@ -130,6 +130,47 @@ pipeline P { import Shared }""", [(3, "resources", "module"), (4, "variants", "m
                   diagnostics[0]["phase"] == "parse" and "Vertex attributes must use" in
                   diagnostics[0]["message"], result.stdout)
 
+        # Point at the second identifier, even with a leading decorator or a
+        # trailing '?'. A new block in the same scope does not reset names.
+        for label, prefix, name, suffix, message in (
+            ("attribute", "pipeline E { attributes { position:float } attributes {",
+             "position", ":float3 } }", "Duplicate attribute declaration"),
+            ("resource", "pipeline E { resources { seed:float",
+             "seed", ":uint } }", "Duplicate resource declaration"),
+            ("module_resource", "module M { resources { seed:float",
+             "seed", ":float } }", "Duplicate resource declaration"),
+            ("module_attribute", "module AttrGroup { attributes { uv:float2 } }\nsubmodule E extends AttrGroup { attributes {",
+             "uv", ":float3 } }\npipeline U { import AttrGroup }", "Duplicate attribute declaration"),
+            ("resource_use", 'pipeline E { resources { seed:float } pass "P" { use resources { seed,',
+             "seed", "? } } }", "Duplicate resource in 'use resources'"),
+            ("resource_lists", 'pipeline E { resources { seed:float } pass "P" { use resources { seed? } use resources {',
+             "seed", " } } }", "Duplicate resource in 'use resources'"),
+            ("attribute_lists", 'pipeline E { attributes { position:float } pass "P" { use attributes { position } use attributes {',
+             "position", "? } } }", "Duplicate attribute in 'use attributes'"),
+            ("pass_block", "module ResourceBlock { resources { seed:float } make :: () -> pass_block { pass { use resources { seed?,",
+             "seed", " } } } }", "Duplicate resource in 'use resources'"),
+        ):
+            indent = "    @bounds(>=0,<=1) " if label in ("attribute", "resource") else "    "
+            source = _write_lf(root / f"duplicate_{label}.bwsl", prefix + "\n" + indent + name + suffix)
+            result = _run([compiler, source, "-check", "-errors-json"], root)
+            diagnostics = json.loads(result.stdout)["diagnostics"]
+            check(f"duplicate_{label}", result.returncode != 0 and len(diagnostics) == 1 and
+                  diagnostics[0]["phase"] == "parse" and message in diagnostics[0]["message"] and
+                  diagnostics[0]["line"] == prefix.count("\n") + 2 and
+                  diagnostics[0]["column"] == len(indent) + 1, result.stdout)
+
+        source = _write_lf(root / "distinct_owners.bwsl", """module A { resources { seed:uint } }
+module B { resources { seed:int } }
+pipeline E {
+    attributes { position:float seed:float }
+    resources { seed:float }
+    pass "A" { use resources { seed } vertex { output.position = float4(resources.seed); } }
+    pass "B" { use resources { seed } vertex { output.position = float4(resources.seed); } }
+}
+""")
+        result = _run([compiler, source, "-check", "-errors-json"], root)
+        check("distinct_owners", result.returncode == 0, result.stdout)
+
         # A new block continues location numbering. The alias denotes the
         # physical input type in both the generated shader and reflection.
         source = _write_lf(root / "locations.bwsl", """pipeline Locations {
