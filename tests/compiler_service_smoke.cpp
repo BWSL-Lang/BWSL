@@ -121,6 +121,12 @@ static void CheckSparseVertexInputs(const std::filesystem::path& dir) {
     BWSLCompilerServiceCore service;
     service.Initialize(render, 32 * 1024 * 1024, dir.string());
     static_assert(AttributeMask(VertexAttributeType::CUSTOM_15) == 0x8000);
+    u16 resolvedMask = 0;
+    assert(service.ResolveAttributeMask("Streams", {"axis", "position", "position", "color"}, resolvedMask));
+    assert(resolvedMask == 0x8001);
+    assert(service.ResolveAttributeMask("Streams", {"uv", "axis", "a7"}, resolvedMask));
+    assert(resolvedMask == 0x8082);
+    assert(!service.ResolveAttributeMask("Unknown", {"position"}, resolvedMask) && resolvedMask == 0);
     const std::vector<VertexAttributeType> inputs{VertexAttributeType::CUSTOM_15,
                                                   VertexAttributeType::POSITION};
     CompilationConfig config;

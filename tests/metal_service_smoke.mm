@@ -4,10 +4,12 @@
 
 using Mode = BWSL::VertexInputMode;
 
-static void WriteShader(const std::filesystem::path& dir, const std::string& name, int gain) {
+static void WriteShader(const std::filesystem::path& dir, const std::string& name, int gain,
+                        bool reorder = false) {
+    const char* streams = reorder ? "weight: float unused: float" : "unused: float weight: float";
     std::ofstream(dir / (name + ".bwsl")) << "pipeline " << name << R"( {
         resources { tint: float4 }
-        attributes { position: float2 unused: float weight: float }
+        attributes { position: float2 )" << streams << R"( }
         pass "Main" {
             use attributes { position, unused, weight }
             use resources { tint }
@@ -138,7 +140,7 @@ int main(int argc, char** argv) {
         if (!device) return 77;
         std::filesystem::path dir = argv[1];
         RenderConfig config;
-        for (auto name : {"Stream", "StreamExtra"}) {
+        for (auto name : {"Stream", "StreamExtra", "Named"}) {
             WriteShader(dir, name, 1);
             config.passes.emplace_back().descriptor.pipelineName = name;
         }
@@ -180,6 +182,42 @@ int main(int argc, char** argv) {
         Draw(device, *separate, 3);
         Draw(device, *unified, 3);
         assert(service.GetOrCompileVariant("StreamExtra", "Main", 7)->vertexLib == other);
+        const std::vector<std::string> attributes{"weight", "position", "weight", "unrelated"};
+        auto named = [&]() { return service.GetOrCompileVariant("Named", "Main", attributes); };
+        auto* first = named();
+        assert(first && first->attributeMask == 5 && first->coreVariant->attributeMask == 5);
+        Draw(device, *first, 1);
+        id<MTLLibrary> updated = nil;
+        service.SetPipelineUpdateCallback([&](const std::string& pipeline, const std::string& pass,
+                                             id<MTLLibrary> vert, id<MTLLibrary> frag) {
+            assert(pipeline == "Named" && pass == "Main" && vert && frag && !updated);
+            updated = vert;
+        });
+        WriteShader(dir, "Named", 2, true);
+        service.HandleFileChange((dir / "Named.bwsl").string());
+        auto* second = named();
+        assert(second && second->attributeMask == 3 && second->vertexLib == updated);
+        assert(second == service.GetOrCompileVariant("Named", "Main", 3));
+        Draw(device, *second, 2);
+        // The numeric and named requests currently share a library and
+        // should publish only once. A second reorder separates them.
+        updated = nil;
+        WriteShader(dir, "Named", 4, true);
+        service.HandleFileChange((dir / "Named.bwsl").string());
+        assert(updated && named()->vertexLib == updated);
+        NSMutableSet* libraries = [NSMutableSet set];
+        service.SetPipelineUpdateCallback([&](const std::string& pipeline, const std::string& pass,
+                                             id<MTLLibrary> vert, id<MTLLibrary> frag) {
+            assert(pipeline == "Named" && pass == "Main" && vert && frag);
+            [libraries addObject:vert];
+        });
+        WriteShader(dir, "Named", 5);
+        service.HandleFileChange((dir / "Named.bwsl").string());
+        auto* byName = named();
+        auto* byMask = service.GetOrCompileVariant("Named", "Main", 3);
+        assert(byName && byMask && byName != byMask && byName->attributeMask == 5);
+        assert([libraries containsObject:byName->vertexLib] && [libraries containsObject:byMask->vertexLib]);
+        Draw(device, *byName, 5);
         auto compute = [&]() { return service.GetOrCompileVariant("Pulse", "Run", 0); };
         auto* pulse = compute();
         assert(pulse && pulse == compute());
@@ -201,6 +239,6 @@ int main(int argc, char** argv) {
         Dispatch(device, *pulse, 5);
         service.Shutdown();
         assert(!service.GetDevice());
-        std::puts("Metal service: four draws, two dispatches, cache separation and hot reload passed");
+        std::puts("Metal service: seven draws, two dispatches, cache separation and hot reload passed");
     }
 }
