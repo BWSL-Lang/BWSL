@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from equivalence_common import compare_bytes, ordered_compute_outputs
-from raster_reference import raster_reference
+from raster_reference import compare_raster_colors, raster_reference
 
 
 RED = "\033[0;31m"
@@ -2668,10 +2668,9 @@ def run_raster_equiv_test(test_name: str, test_out: Path, spec: dict,
     except (ValueError, KeyError, IndexError) as error:
         print(f"[{RED}FAIL{NC}] {test_name} (raster reference: {error})")
         return False
-    if colors is not None:
-        expected = values_to_bytes(spec.get("output_type", "float"), colors)
+    if colors:
         for backend, data in outputs.items():
-            ok, msg = compare_bytes(expected, data, spec)
+            ok, msg = compare_raster_colors(colors, data, spec)
             if not ok:
                 test_failed = True
                 details.append(f"{backend} expected: {msg}")
@@ -2719,7 +2718,7 @@ def run_raster_equiv_test(test_name: str, test_out: Path, spec: dict,
         extra.append("depth")
     if vbo_spec is not None:
         extra.append("vbo")
-    oracle = "CPU oracle" if colors is not None else "differential only"
+    oracle = "CPU oracle" if colors else "differential only"
     tag = ", ".join(["raster", oracle, *extra])
     print(f"[{GREEN}PASS{NC}] {test_name} ({backend_names}, {tag})")
     return True
