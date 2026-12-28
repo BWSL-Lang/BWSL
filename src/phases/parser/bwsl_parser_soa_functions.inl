@@ -990,28 +990,17 @@ NodeRef Parser::ParseFunction(bool isEval) {
     bool isGenericFunction = CheckForConstrainedParams(&symbolTable, decl.parameters,
                                                         constraintMasks, isConstrained);
 
-    // Check if return type is also a constraint
-    ArenaString returnTypeName = customReturnTypeName.empty()
-        ? ArenaString::MakeHashOnly("")
-        : ArenaString::MakeHashOnly(customReturnTypeName);
-    TypeMask returnConstraint = 0;
-    s32 returnMatchesParam = -1;
-
+    // A constrained result needs a concrete argument to specialize it.
     if (!customReturnTypeName.empty()) {
-        returnConstraint = SymbolTable::LookupConstraint(&symbolTable, returnTypeName);
-        if (returnConstraint != 0) {
-            // Return type is a constraint - check if it matches a parameter's constraint
-            returnMatchesParam = FindMatchingParamForReturn(decl.parameters, returnTypeName, isConstrained);
-            isGenericFunction = true;
+        const auto result = ArenaString::MakeHashOnly(customReturnTypeName);
+        if (SymbolTable::LookupConstraint(&symbolTable, result) &&
+            FindMatchingParamForReturn(decl.parameters, result, isConstrained) < 0) {
+            Error("A constrained return type must match a parameter constraint");
         }
     }
 
     if (isGenericFunction) {
-        // Register as a generic function template
-        // Generic functions are not added as regular symbols - they're templates
-        FillGenericFunctionData(&symbolTable, arena, decl, function,
-                                constraintMasks, isConstrained,
-                                returnTypeName, returnConstraint, returnMatchesParam);
+        FillGenericFunctionData(&symbolTable, arena, decl, function, constraintMasks, isConstrained);
     } else {
         // Regular function - add to symbol table as before
         std::vector<OverloadTypeMask> paramMasks;

@@ -1,0 +1,33 @@
+pipeline GenericLocalTypes {
+    constraint Vec = float2 | float3 | float4;
+    constraint Num = float | int | uint;
+    resources { output: buffer<float> }
+
+    accumulate :: (Vec x) -> Vec {
+        Vec[2][2] grid = {x, x + x, Vec(1.0), Vec(2.0)};
+        Vec^ second = ^grid[0][1];
+        second^ += x;
+        Vec sum = Vec(0.0);
+        for (Vec v in grid) { sum += v; }
+        return sum;
+    }
+
+    repeat :: (Num n) -> Num {
+        Num[3] values = {n, Num(1), n};
+        Num result = Num(0);
+        for (v in values) { result += v; }
+        return result;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            float x = float(i);
+            resources.output[i] = accumulate(float2(x)).y;
+            resources.output[i + 4u] = accumulate(float4(x, x, x + 0.5, x)).z;
+            resources.output[i + 8u] = float(repeat(int(i) - 2));
+            resources.output[i + 12u] = float(repeat(i + 1u));
+        }
+    }
+}

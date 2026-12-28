@@ -284,11 +284,6 @@ struct GenericFunctionData {
     // Parameters with their constraint info
     ArenaArray<GenericParamInfo> parameters;
 
-    // Return type handling
-    ArenaString returnTypeName; // Type name as written
-    TypeMask returnConstraint;  // 0 if concrete, non-zero if constrained
-    s32 returnMatchesParam;     // -1 = concrete/own constraint, 0+ = matches param N's type
-
     bool isEval;
 
     // Check if a type satisfies a constraint mask
