@@ -1176,6 +1176,9 @@ inline void AppendNode(std::ostringstream& json, const AST& ast, NodeRef ref, u3
             const ResourceDeclData& node = ast.GetResourceDecl(ref);
             AppendArenaStringFields(json, first, "name", node.name);
             AppendArenaStringFields(json, first, "typeName", node.typeName);
+            AppendFieldName(json, first, "typeInfo");
+            AppendDeclarationTypeInfo(json, AstReferenceIndex::GetResourcePayloadTypeName(node.typeName).ToString(),
+                                      ArraySizes(node.arraySizes));
             AppendPackedPosition(json, first, node.typePosition, "typeLine", "typeColumn");
             AppendTypeQualifierField(json, first, ast, node.payloadTypePosition, NodeRefId(ref),
                                      "typeQualifier", "/type-qualifier", ast.GetDeclarationSource(ref));
@@ -1481,7 +1484,11 @@ inline void AppendReferenceIndex(std::ostringstream& json, const AST& ast,
         }
         if (!symbol.type.empty()) {
             AppendStringField(json, symbolFirst, "type", symbol.type);
-            if (symbol.kind == "parameter" || symbol.kind == "variable" || symbol.kind == "constant" ||
+            if (symbol.kind == "resource") {
+                AppendFieldName(json, symbolFirst, "typeInfo");
+                AppendDeclarationTypeInfo(json, AstReferenceIndex::GetResourcePayloadTypeName(
+                    ArenaString::MakeHashOnly(symbol.type)).ToString(), symbol.arraySizes);
+            } else if (symbol.kind == "parameter" || symbol.kind == "variable" || symbol.kind == "constant" ||
                 symbol.kind == "struct-field" || symbol.kind == "function" || symbol.kind == "method" ||
                 symbol.kind == "loop-iterator") {
                 AppendFieldName(json, symbolFirst, "typeInfo");

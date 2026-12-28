@@ -146,6 +146,37 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
             for name, body, expected in cases:
                 check_lowering_error(f"stage_{stage.split()[0]}_{name}", shader, body, expected)
 
+        # Constant coordinates are checked before flattening, even when
+        # the resulting linear index would refer to a different valid row.
+        grid = """pipeline Grid {
+    resources { data: cbuffer<float[2][3]> }
+    pass "P" { use resources { data } vertex {
+        BODY
+        output.position = float4(1.0);
+    } }
+}
+"""
+        for name, indices, expected in (
+            ("row", "[2][0]", "index 2 is out of bounds for array of length 2"),
+            ("column", "[0][1 + 2]", "index 3 is out of bounds for array of length 3"),
+            ("partial", "[1]", "expected one index for each array dimension"),
+        ):
+            check_lowering_error(f"uniform_{name}", grid, f"float x = resources.data{indices};", expected)
+
+        for name, declaration, expected in (
+            ("array_element", "buffer<float[2]>", "storage buffer element cannot be an array"),
+            ("texture_element", "buffer<texture2D>", "cannot be a buffer element"),
+            ("sampler_element", "cbuffer<sampler>", "cannot be a buffer element"),
+            ("image_element", "cbuffer<image2D[2]>", "cannot be a buffer element"),
+            ("uniform_extent", "float[65536][65536]", "256k elements"),
+            ("uniform_rank", "float" + "[1]" * 256, "255 dimensions"),
+        ):
+            source = _write_lf(root / f"{name}.bwsl", f"pipeline Bad {{ resources {{ data: {declaration} }} }}")
+            result = _run([compiler, source, "-check", "-errors-json"], root)
+            diagnostics = json.loads(result.stdout)["diagnostics"]
+            check(name, result.returncode != 0 and len(diagnostics) == 1 and
+                  diagnostics[0]["phase"] == "parse" and expected in diagnostics[0]["message"], result.stdout)
+
         # A known name with the wrong arguments used to fall through to an
         # invalid constructor or an unlocated "Function not found" message.
         overload_shader = """pipeline Calls {

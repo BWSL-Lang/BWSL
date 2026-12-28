@@ -33,7 +33,15 @@ Current intended model:
   A uniform array such as `weights: float[3]` also provides
   `resources.weights.length` and supports `for (weight in resources.weights)`.
   Each iteration receives a local copy. Unsized storage buffers have no
-  compile-time length.
+  compile-time length. To store a fixed-size array in each storage buffer
+  element, put it in a struct field.
+- `grid: float[2][3]` and `grid: cbuffer<float[2][3]>` declare the same
+  uniform. Both store six elements in row-major order using the ordinary
+  uniform array stride. `resources.grid.length` is 2 and
+  `resources.grid[i].length` is 3. Use both indices to read an element.
+  Collection loops visit all six elements in order.
+- Declare textures, samplers and images directly as resources. They cannot
+  serve as buffer elements.
 - Pipeline `resources {}` declarations are authoritative for
   `use resources {}` and `resources.*` access.
 - Binding numbers and stage visibility are compiler-managed details, not part of

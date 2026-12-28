@@ -744,10 +744,7 @@ void Parser::ParseResources(NodeRef owner, bool ownerIsPipeline) {
             if (ownerIsPipeline) {
                 ast->GetPipeline(owner).resources.Push(arena, resource);
 
-                const ResourceDeclData& decl = ast->GetResourceDecl(resource);
-                RegisterParsedResource(decl.name.ToString(sourceBase()),
-                                       decl.typeName.ToString(sourceBase()),
-                                       resourceIndex, decl.bounds);
+                RegisterParsedResource(ast->GetResourceDecl(resource));
             } else {
                 ast->GetModule(owner).resources.Push(arena, resource);
             }
@@ -1041,7 +1038,8 @@ NodeRef Parser::ParseResourceDecl() {
     const bool textureHandle = payloadTokenType >= TokenType::TEXTURE2D &&
         payloadTokenType <= TokenType::TEXTURE2DARRAY;
     const bool otherHandle = payloadTokenType == TokenType::SAMPLER || payloadType == "image2D";
-    u32 dimensions = 0;
+    ArenaArray<u32> arraySizes;
+    u32 elementCount = 1;
     while (Match(TokenType::LEFT_BRACKET)) {
         const TokenRef bracket = previous;
         u32 size = 0;
@@ -1052,12 +1050,18 @@ NodeRef Parser::ParseResourceDecl() {
         // Each texture array element takes its own binding slot (see
         // FinalizeParsedResourceBindings), so arrays share the 32-slot limit.
         // A rejected suffix is dropped, so uses of the resource still resolve.
+        if (wrapper == "buffer") {
+            // ValidateResourceTypes reports a handle at the payload itself.
+            if (!textureHandle && !otherHandle)
+                ErrorAt(bracket, "A storage buffer element cannot be an array; put the array in a struct field");
+            continue;
+        }
         if (wrapper.empty() && otherHandle) {
             ErrorAt(bracket, "Arrays of " + std::string(stream->GetValue(payloadToken)) +
                     " resources are not supported; declare one resource per element");
             continue;
         }
-        if (wrapper.empty() && textureHandle && dimensions > 0) {
+        if (wrapper.empty() && textureHandle && arraySizes.count > 0) {
             ErrorAt(bracket, "Texture arrays must have one dimension, e.g. 'textures: texture2D[4]'");
             continue;
         }
@@ -1066,8 +1070,13 @@ NodeRef Parser::ParseResourceDecl() {
                     " elements; a pipeline has 32 resource slots and each element uses one");
             continue;
         }
+        if (arraySizes.count == UINT8_MAX || elementCount > MAX_ARRAY_SIZE / size) {
+            ErrorAt(bracket, "Uniform array exceeds 255 dimensions or 256k elements");
+            continue;
+        }
+        elementCount *= size;
+        arraySizes.Push(arena, size);
         payloadType += "[" + std::to_string(size) + "]";
-        ++dimensions;
     }
     if (!wrapper.empty() && !Consume(TokenType::GREATER, "Expected '>' after buffer element type")) {
         return NodeRef::Null();
@@ -1084,6 +1093,7 @@ NodeRef Parser::ParseResourceDecl() {
     ReverseLookup::Register(Utils::HashStr(name.c_str()), name.c_str());
     ReverseLookup::Register(Utils::HashStr(typeName.c_str()), typeName.c_str());
     NodeRef resource = ASTFactory::MakeResourceDecl(ast, name, typeName, loc.line, loc.column);
+    ast->GetResourceDecl(resource).arraySizes = arraySizes;
     ast->GetResourceDecl(resource).typePosition = AST::PackPosition(typeLoc.line, typeLoc.column);
     ast->GetResourceDecl(resource).payloadTypePosition = AST::PackPosition(payloadLoc.line, payloadLoc.column);
     resourceTypeSites[resource.packed] = {payloadToken, qualifierIndex};
@@ -1092,7 +1102,7 @@ NodeRef Parser::ParseResourceDecl() {
         // Only a plain scalar or vector has one value to bound; a struct's
         // fields take their own.
         TypeInfo payload = TYPE_INFO(CoreType::INVALID, 0, false);
-        if (builtinType && wrapper.empty() && dimensions == 0) payload = GetTypeInfoFromToken(payloadTokenType);
+        if (builtinType && wrapper.empty() && arraySizes.count == 0) payload = GetTypeInfoFromToken(payloadTokenType);
         if (payload.coreType == CoreType::INVALID) {
             ErrorAt(bounds.decorator, "@bounds on a resource takes a float, int or uint scalar or vector; "
                                       "put them on the fields of a struct or buffer element instead");
@@ -1377,13 +1387,15 @@ void Parser::ValidateResourceTypes(NodeRef owner, bool ownerIsPipeline, u32 firs
             TypeInfo local = ResolveType(ast->GetModule(owner).name.ToString(sourceBase()) + "::" + canonicalBase);
             if (local.coreType != CoreType::INVALID) info = local;
         }
-        if (!resourceHandle && (info.coreType == CoreType::INVALID || info.coreType == CoreType::VOID ||
+        if (resourceHandle && !wrapper.empty()) {
+            panicMode = false;
+            ErrorAt(site->second.token, "A texture, sampler or image cannot be a buffer element; declare it as a resource");
+        } else if (!resourceHandle && (info.coreType == CoreType::INVALID || info.coreType == CoreType::VOID ||
             info.coreType == CoreType::GENERIC_T || info.coreType == CoreType::GENERIC_U || info.coreType == CoreType::GENERIC_V)) {
             panicMode = false;
             ErrorAt(site->second.token, "Unknown resource type '" + canonicalBase + "'");
         } else if (ownerIsPipeline) {
-            RegisterParsedResource(declaration.name.ToString(sourceBase()), typeName, declaration.resourceIndex,
-                                   declaration.bounds);
+            RegisterParsedResource(declaration);
         }
     }
 }

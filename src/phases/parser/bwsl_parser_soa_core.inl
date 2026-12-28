@@ -25,20 +25,6 @@ static std::string StripFixedArraySuffixes(const std::string& typeName) {
     return base;
 }
 
-// Returns the trailing fixed-array element count of a type spelling such as
-// "float4[8]", or 0 when the type has no (single-dimension) array suffix.
-static u32 ExtractFixedArraySize(const std::string& typeName) {
-    if (typeName.empty() || typeName.back() != ']') return 0;
-    size_t left = typeName.rfind('[');
-    if (left == std::string::npos || left + 2 > typeName.size()) return 0;
-    u32 size = 0;
-    for (size_t i = left + 1; i + 1 < typeName.size(); i++) {
-        if (!std::isdigit(static_cast<unsigned char>(typeName[i]))) return 0;
-        size = size * 10 + static_cast<u32>(typeName[i] - '0');
-    }
-    return size;
-}
-
 static bool StartsWith(std::string_view value, std::string_view prefix) {
     return value.size() >= prefix.size() && value.substr(0, prefix.size()) == prefix;
 }
@@ -267,10 +253,9 @@ inline bool TryParseFloat(std::string_view text, float* outValue) {
 
 } // namespace
 
-void Parser::RegisterParsedResource(const std::string& resourceName,
-                                    const std::string& typeName,
-                                    u32 bindingIndex,
-                                    const DeclaredBounds* bounds) {
+void Parser::RegisterParsedResource(const ResourceDeclData& declaration) {
+    const std::string resourceName = declaration.name.ToString(sourceBase());
+    const std::string typeName = declaration.typeName.ToString(sourceBase());
     ArenaString resourceArena = ArenaString::MakeHashOnly(resourceName);
     Symbol* sym = SymbolTable::AddResource(&symbolTable, resourceArena);
     if (!sym) {
@@ -282,7 +267,12 @@ void Parser::RegisterParsedResource(const std::string& resourceName,
 
     ResourceData& data = symbolTable.resources[sym->index];
     data = ResourceData{};
-    data.bindingIndex = bindingIndex;
+    data.bindingIndex = declaration.resourceIndex;
+    data.arraySizes = declaration.arraySizes;
+    if (data.arraySizes.count) {
+        data.arraySize = 1;
+        for (u32 i = 0; i < data.arraySizes.count; i++) data.arraySize *= data.arraySizes[i];
+    }
     data.stageFlags = SymbolTable::ShaderStageToBit(ShaderStage::Vertex) |
                       SymbolTable::ShaderStageToBit(ShaderStage::Fragment) |
                       SymbolTable::ShaderStageToBit(ShaderStage::Compute);
@@ -297,31 +287,26 @@ void Parser::RegisterParsedResource(const std::string& resourceName,
     // Textures may be declared as fixed arrays ("texture2D[4]"); elements
     // are indexed with a constant or dynamic index in shader code.
     const std::string textureBase = StripFixedArraySuffixes(typeName);
-    const u32 textureArraySize = textureBase.size() != typeName.size() ? ExtractFixedArraySize(typeName) : 0;
     if (textureBase == "texture2D") {
         data.type = ResourceBinding::Texture;
         data.coreType = static_cast<u8>(CoreType::TEXTURE2D);
-        data.arraySize = textureArraySize;
         return;
     }
     if (textureBase == "texture3D") {
         data.type = ResourceBinding::Texture;
         data.coreType = static_cast<u8>(CoreType::TEXTURE3D);
-        data.arraySize = textureArraySize;
         return;
     }
     if (textureBase == "textureCube") {
         data.type = ResourceBinding::Texture;
         data.coreType = static_cast<u8>(CoreType::TEXTURECUBE);
         data.isCubemapTexture = true;
-        data.arraySize = textureArraySize;
         return;
     }
     if (textureBase == "texture2DArray") {
         data.type = ResourceBinding::Texture;
         data.coreType = static_cast<u8>(CoreType::TEXTURE2DARRAY);
         data.isArrayTexture = true;
-        data.arraySize = textureArraySize;
         return;
     }
     if (typeName == "image2D") {
@@ -330,40 +315,25 @@ void Parser::RegisterParsedResource(const std::string& resourceName,
         return;
     }
 
-    std::string innerType = ParseInnerResourceType(typeName, "buffer<");
-    if (!innerType.empty()) {
+    // A cbuffer payload is the same uniform value as its unwrapped
+    // spelling. Keep its complete shape and resolve only the element type.
+    std::string payload = ParseInnerResourceType(typeName, "buffer<");
+    if (!payload.empty()) {
         data.type = ResourceBinding::StorageBuffer;
-        data.typeName = ArenaString::MakeHashOnly(innerType);
-        ReverseLookup::Register(data.typeName.nameHash, innerType.c_str());
-        std::string baseType = StripFixedArraySuffixes(innerType);
-        TypeInfo resolvedType = ResolveType(baseType);
-        CoreType coreType = ResolveResourceCoreType(resolvedType, baseType);
-        data.coreType = static_cast<u8>(coreType);
-        data.structTypeHash = ResolveResourceStructHash(resolvedType, coreType, baseType);
-        return;
-    }
-
-    innerType = ParseInnerResourceType(typeName, "cbuffer<");
-    if (!innerType.empty()) {
+    } else {
         data.type = ResourceBinding::UniformBuffer;
-        data.typeName = ArenaString::MakeHashOnly(innerType);
-        ReverseLookup::Register(data.typeName.nameHash, innerType.c_str());
-        std::string baseType = StripFixedArraySuffixes(innerType);
-        TypeInfo resolvedType = ResolveType(baseType);
-        CoreType coreType = ResolveResourceCoreType(resolvedType, baseType);
-        data.coreType = static_cast<u8>(coreType);
-        data.structTypeHash = ResolveResourceStructHash(resolvedType, coreType, baseType);
-        return;
+        payload = ParseInnerResourceType(typeName, "cbuffer<");
     }
-
-    data.type = ResourceBinding::UniformBuffer;
-    std::string baseType = StripFixedArraySuffixes(typeName);
+    if (!payload.empty()) {
+        data.typeName = ArenaString::MakeHashOnly(payload);
+        ReverseLookup::Register(data.typeName.nameHash, payload.c_str());
+    }
+    const std::string baseType = payload.empty() ? textureBase : StripFixedArraySuffixes(payload);
     TypeInfo resolvedType = ResolveType(baseType);
     CoreType coreType = ResolveResourceCoreType(resolvedType, baseType);
     data.coreType = static_cast<u8>(coreType);
-    data.arraySize = ExtractFixedArraySize(typeName);
     data.structTypeHash = ResolveResourceStructHash(resolvedType, coreType, baseType);
-    data.bounds = bounds;
+    data.bounds = declaration.bounds;
 }
 
 // Plan pipeline-wide identities before independently lowering its stages.

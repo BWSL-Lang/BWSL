@@ -1,0 +1,25 @@
+pipeline UniformShapes {
+    struct Entry { float length; float value; }
+    resources {
+        rows: cbuffer<Entry[2][3]>
+        weights: float[2][2]
+        offsets: cbuffer<float[2]>
+    }
+    pass "P" {
+        use resources { rows, weights, offsets }
+        vertex {
+            float2[3] points = {float2(-1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
+            output.position = float4(points[input.vertex_id], 0.0, 1.0);
+        }
+        fragment {
+            uint i = uint(input.position.x);
+            float sum = 0.0;
+            for (w in resources.weights) { sum += w; }
+            int shape = 10 * resources.rows.length + resources.rows[i].length;
+            output.color = float4(resources.rows[i][i + 1u].length,
+                                  resources.rows[i][i + 1u].value + resources.offsets[i],
+                                  resources.weights[i][0] + sum,
+                                  float(shape));
+        }
+    }
+}

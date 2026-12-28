@@ -1,0 +1,35 @@
+{
+    "mode": "raster",
+    "width": 2,
+    "height": 2,
+    "output_size": 64,
+    "output_type": "float",
+    "tolerance": 0.0,
+    "resources": [
+        {
+            "kind": "ubo",
+            "binding": 0,
+            "type": "float",
+            "values": [
+                1, 10, 0, 0, 2, 20, 0, 0, 3, 30, 0, 0,
+                4, 40, 0, 0, 5, 50, 0, 0, 6, 60, 0, 0
+            ]
+        },
+        {
+            "kind": "ubo",
+            "binding": 1,
+            "type": "float",
+            "values": [2, 0, 0, 0, 4, 0, 0, 0, 8, 0, 0, 0, 16, 0, 0, 0]
+        },
+        {
+            "kind": "ubo",
+            "binding": 2,
+            "type": "float",
+            "values": [7, 0, 0, 0, 9, 0, 0, 0]
+        }
+    ],
+    "expected_values": [
+        2, 27, 32, 23, 6, 69, 38, 23,
+        2, 27, 32, 23, 6, 69, 38, 23
+    ]
+}

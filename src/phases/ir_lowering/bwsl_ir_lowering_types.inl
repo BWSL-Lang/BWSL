@@ -1139,10 +1139,11 @@ inline bool IRLowering::LowerSubscript(const ArrayAccessData &access,
     ++depth;
   }
 
-  // The root may be a qualified module constant, an alias or a local.
-  // Lower it through normal name resolution so a lazy binding also has
-  // its declared dimensions by the time we inspect the register.
-  if (depth == 1 || root.Type() == ASTNodeType::IDENTIFIER ||
+  // Lower the root first so local, module and uniform arrays all use
+  // the same per-coordinate bounds checks and row-major indexing.
+  const ResourceData *resource = depth > 1 ? FindResource(root) : nullptr;
+  if (depth == 1 || (resource && resource->arraySizes.count > 1) ||
+      root.Type() == ASTNodeType::IDENTIFIER ||
       (root.Type() == ASTNodeType::MEMBER_ACCESS &&
        ast->GetMemberAccess(root).isModuleQualified)) {
     base = LowerExpression(root, ExpressionUse::Collection);
