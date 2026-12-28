@@ -932,6 +932,7 @@ struct IRLowering {
   void LowerReturn(NodeRef ref);
   // Returns `valueNode`'s value: into the inline frame when inlining,
   // otherwise from the function.
+  void StoreInlineReturn(NodeRef valueNode, u16 valueReg);
   void LowerReturnValue(NodeRef valueNode, u16 valueReg = 0xFFFF);
   // The trailing bare expression of a pattern arm's block, lowered as the
   // arm's return value.

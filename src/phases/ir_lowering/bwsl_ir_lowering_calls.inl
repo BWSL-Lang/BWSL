@@ -525,11 +525,7 @@ inline void IRLowering::LowerEnumPatternBody(NodeRef pattern, u16 receiver,
       LowerBlock(arm.body);
       implicitReturnStatement = savedImplicit;
     } else {
-      u16 value = LowerExpression(arm.body);
-      CheckStoreShape(arm.body, value, inlineReturnType, inlineReturnStructHash);
-      builder.EmitInstruction(OP_STORE_REG, inlineReturnReg, value);
-      SetRegisterType(inlineReturnReg, GetRegisterType(value));
-      if (value < MAX_REGISTERS) program.registerStructTypes[inlineReturnReg] = program.registerStructTypes[value];
+      StoreInlineReturn(arm.body, LowerExpression(arm.body));
       builder.EmitInstruction(OP_STORE_REG, inlineReturnFlagReg, builder.EmitConstantBool(true));
     }
     controlDepth--;
@@ -1979,9 +1975,7 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
   if (method.body.Type() == ASTNodeType::BLOCK) {
     LowerBlock(method.body);
   } else {
-    u16 exprResult = LowerExpression(method.body);
-    CheckStoreShape(method.body, exprResult, inlineReturnType, inlineReturnStructHash);
-    builder.EmitInstruction(OP_STORE_REG, returnReg, exprResult);
+    StoreInlineReturn(method.body, LowerExpression(method.body));
   }
   builder.currentScope = scope.savedScope;  // What follows is the caller's
 
@@ -2480,9 +2474,7 @@ inline u16 IRLowering::InlineResolvedFunction(
     LowerBlock(func.body);
   } else {
     // Single expression body
-    u16 exprResult = LowerExpression(func.body);
-    CheckStoreShape(func.body, exprResult, inlineReturnType, inlineReturnStructHash);
-    builder.EmitInstruction(OP_STORE_REG, returnReg, exprResult);
+    StoreInlineReturn(func.body, LowerExpression(func.body));
   }
   builder.currentScope = scope.savedScope;  // What follows is the caller's
 

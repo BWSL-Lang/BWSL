@@ -1,0 +1,42 @@
+pipeline ReturnConversions {
+    resources { output: buffer<int> }
+
+    struct Box {
+        int n;
+        asNumber :: () const -> float { return n; }
+    }
+
+    enum Choice : uint {
+        A, B,
+        asCount :: (float x) -> int { return x; }
+    }
+
+    fraction :: (int n) -> float { return n; }
+    whole :: (float x) -> int { return x; }
+    choose :: (uint i, int n) -> float {
+        if (i == 0u) { return n; }
+        return 2.5;
+    }
+    byPattern :: (Choice c, int n) -> float {
+        A: n
+        B: { return 12u; }
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint base = i * 6u;
+            int n = int(i) + 7;
+            Box b = Box(n);
+            Choice c = Choice::A;
+            if (i != 0u) { c = Choice::B; }
+            resources.output[base] = int(fraction(n) * 1.5);
+            resources.output[base + 1u] = whole(-float(n) - 0.75) * 2;
+            resources.output[base + 2u] = int(choose(i, n) * 2.0);
+            resources.output[base + 3u] = int(byPattern(c, n) * 2.0);
+            resources.output[base + 4u] = int(b.asNumber() * 2.0);
+            resources.output[base + 5u] = c.asCount(float(n) + 0.75) * 2;
+        }
+    }
+}

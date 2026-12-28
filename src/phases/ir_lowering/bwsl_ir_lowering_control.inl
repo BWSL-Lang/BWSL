@@ -1099,37 +1099,32 @@ inline void IRLowering::LowerReturn(NodeRef ref) {
   }
 }
 
-inline void IRLowering::LowerReturnValue(NodeRef valueNode, u16 valueReg) {
-  bool inlineReturn = (inlineDepth > 0 && inlineReturnReg != 0xFFFF &&
-                       inlineReturnFlagReg != 0xFFFF);
-  {
-    if (valueReg == 0xFFFF) valueReg = LowerExpression(valueNode);
-    if (inlineReturn)
-      CheckStoreShape(valueNode, valueReg, inlineReturnType, inlineReturnStructHash);
-
-    // If we're inlining a function, store to the return register instead of
-    // emitting OP_RET
-    if (inlineReturn) {
-      builder.EmitInstruction(OP_STORE_REG, inlineReturnReg, valueReg);
-      // Copy the type info to the return register
-      CoreType valueType = GetRegisterType(valueReg);
-      if (valueType != CoreType::INVALID) {
-        SetRegisterType(inlineReturnReg, valueType);
-      }
-      if ((valueType == CoreType::CUSTOM || valueType == CoreType::ENUM) &&
-          inlineReturnReg < MAX_REGISTERS && valueReg < MAX_REGISTERS) {
-        u32 structHash = program.registerStructTypes[valueReg];
-        if (structHash != 0) {
-          program.registerStructTypes[inlineReturnReg] = structHash;
-        }
-      }
-      u16 trueConst = builder.EmitConstantBool(true);
-      builder.EmitInstruction(OP_STORE_REG, inlineReturnFlagReg, trueConst);
-      inlineReturnCounter++;
-    } else {
-      builder.EmitInstruction(OP_RET, valueReg, 0);
-    }
+// Convert each incoming value before it reaches the common return register.
+// Changing the type of the register afterwards cannot convert a phi input.
+inline void IRLowering::StoreInlineReturn(NodeRef valueNode, u16 valueReg) {
+  if (!CheckStoreShape(valueNode, valueReg, inlineReturnType, inlineReturnStructHash))
+    return;
+  valueReg = ConvertRegisterToType(valueReg, inlineReturnType);
+  builder.EmitInstruction(OP_STORE_REG, inlineReturnReg, valueReg);
+  const CoreType valueType = GetRegisterType(valueReg);
+  if (valueType != CoreType::INVALID) SetRegisterType(inlineReturnReg, valueType);
+  if ((valueType == CoreType::CUSTOM || valueType == CoreType::ENUM) &&
+      inlineReturnReg < MAX_REGISTERS && valueReg < MAX_REGISTERS) {
+    u32 structHash = program.registerStructTypes[valueReg];
+    if (structHash != 0) program.registerStructTypes[inlineReturnReg] = structHash;
   }
+}
+
+inline void IRLowering::LowerReturnValue(NodeRef valueNode, u16 valueReg) {
+  if (valueReg == IR::UnusedOperand) valueReg = LowerExpression(valueNode);
+  if (inlineDepth == 0 || inlineReturnReg == IR::UnusedOperand ||
+      inlineReturnFlagReg == IR::UnusedOperand) {
+    builder.EmitInstruction(OP_RET, valueReg, 0);
+    return;
+  }
+  StoreInlineReturn(valueNode, valueReg);
+  builder.EmitInstruction(OP_STORE_REG, inlineReturnFlagReg, builder.EmitConstantBool(true));
+  inlineReturnCounter++;
 }
 
 inline u16 IRLowering::EnsureBoolCondition(u16 condReg, NodeRef expr) {

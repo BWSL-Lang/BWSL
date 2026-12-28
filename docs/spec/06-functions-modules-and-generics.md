@@ -119,6 +119,13 @@ A conditional return without another return for the remaining paths is
 rejected. Paths that cannot complete, such as an unconditional infinite loop,
 do not require a following return.
 
+In a runtime function or method, each returned value converts to the
+declared return type under the same rules as assignment. For example,
+a function returning `float` can return an `int` expression. This applies
+to early returns and pattern arms as well. A function declared `eval`
+requires a compatible compile-time value. Use an explicit cast for
+conversions such as `float` to `int` in an `eval` function.
+
 ## Function Scope
 
 Functions can currently appear in:
