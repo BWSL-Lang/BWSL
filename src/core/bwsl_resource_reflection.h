@@ -37,6 +37,8 @@ struct ReflectedAttributeBinding {
     std::string name;
     std::string type;
     u32 location = 0;
+    u32 bufferSet = 0;
+    u32 bufferBinding = UINT32_MAX;  // No pulled stream for this declaration.
 };
 
 struct ReflectedResourceBinding {
@@ -681,7 +683,9 @@ inline std::vector<ReflectedAttributeBinding> BuildResolvedAttributeReflection(
     const AST* ast,
     const PipelineData* pipeline,
     const PassData* pass,
-    const char* sourceBase) {
+    const char* sourceBase,
+    const ResourceReflectionConfig* config = nullptr,
+    const IRAnalysis* vertex = nullptr) {
     std::vector<ReflectedAttributeBinding> attributes;
     if (!pass) return attributes;
     attributes.reserve(pass->usedAttributes.count);
@@ -707,6 +711,15 @@ inline std::vector<ReflectedAttributeBinding> BuildResolvedAttributeReflection(
                     break;
                 }
             }
+        }
+        if (vertex && config && config->vertexPullingMode != ResourceReflectionConfig::VertexPullingMode::Disabled &&
+            entry.location < 16 && (vertex->usedAttributeMask & (1u << entry.location))) {
+            entry.bufferSet = config->descriptorSet;
+            entry.bufferBinding = config->baseBufferBinding;
+            // Separate streams are packed in active location order, independent
+            // of the order of the names in the pass's use list.
+            if (config->vertexPullingMode == ResourceReflectionConfig::VertexPullingMode::SeparateBuffers)
+                entry.bufferBinding += std::popcount(vertex->usedAttributeMask & ((1u << entry.location) - 1));
         }
         attributes.push_back(std::move(entry));
     }
