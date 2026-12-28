@@ -986,8 +986,10 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
         return;
       }
       std::vector<u16> elementRegs(elementCount);
+      const u32 lastEffect = LastEffectfulOperand(initBlock.statements);
       for (u32 i = 0; i < elementCount; i++) {
         u16 elementReg = LowerExpression(initBlock.statements[i]);
+        if (i < lastEffect) elementReg = CaptureOperand(elementReg);
         if (!CheckStoreShape(initBlock.statements[i], elementReg,
                              arrayElementType, arrayElementStructHash)) {
           return;
