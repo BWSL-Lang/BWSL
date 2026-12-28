@@ -135,6 +135,10 @@ For example, `Cell[2][3] grid` has `grid.length == 2` and
 
 Constant indices, including folded integer arithmetic and selected ternary
 arms, are checked against the array bounds for reads, writes and address-taking.
+Vector and matrix indices select components and columns respectively.
+For an unsized storage buffer, a negative constant index is an error.
+Structs and enums cannot be subscripted. Dereference a pointer with postfix
+`^` before indexing a vector or matrix that it points to.
 Mutable runtime indices are not treated as compile-time constants.
 
 ## Structs
