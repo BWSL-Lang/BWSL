@@ -1,0 +1,9 @@
+pipeline InvalidStore {
+    pass "P" {
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            shared float2[2] sharedPoints;
+            sharedPoints[i] = 1.0;
+        }
+    }
+}
