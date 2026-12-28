@@ -47,6 +47,50 @@ def run_compiler_regression_suite(compiler: Path, verbose: bool = False) -> tupl
         mods = root / "mods"
         mods.mkdir()
 
+        # A handle and an ordinary uint can have identical IR operands.
+        # Check both direct bindings and parameters inside an inlined helper.
+        handle_shader = """pipeline Handles {
+    struct Pair { float a; float b; }
+    enum Item { Empty, Value(uint x) }
+    resources { tex: texture2D samp: sampler img: image2D result: buffer<float4> }
+    fetch :: (texture2D t, sampler s) -> float4 {
+        BODY
+        return sample_lod(t, s, float2(0.5), 0.0);
+    }
+    pass "P" {
+        use resources { tex, samp, img, result }
+        compute "C" [1, 1, 1] {
+            resources.result[0] = fetch(resources.tex, resources.samp);
+        }
+    }
+}
+"""
+        for name, body, expected in (
+            ("texture_arithmetic", "float x = t + 1.0;", "matching resource parameter"),
+            ("sampler_bitcast", "uint x = asuint(s);", "matching resource parameter"),
+            ("texture_unary", "float x = -resources.tex;", "matching resource parameter"),
+            ("sampler_condition", "if (s) { return float4(1.0); }", "matching resource parameter"),
+            ("image_value", "float x = resources.img;", "target of store()"),
+            ("texture_from_number", "texture2D(1u);", "must come from resource bindings"),
+            ("matrix_from_sampler", "mat2 x = mat2(s);", "matrix constructor requires numeric"),
+            ("struct_from_texture", "Pair x = Pair(t, 2.0);", "cannot be stored as a value"),
+            ("enum_from_sampler", "Item x = Item::Value(s);", "cannot be stored as a value"),
+            ("numeric_texture", "texture_size(0u);", "must be a sampled texture"),
+            ("sampler_texture", "texture_levels(s);", "must be a sampled texture"),
+            ("texture_lod", "texture_size(t, resources.tex);", "expected a numeric argument"),
+            ("missing_coordinates", "sample_lod(t, s, 0.0);", "expects 4 arguments"),
+            ("extra_sample_argument", "sample_lod(t, float2(0.0), 0.0, 1.0);", "expects 3 arguments"),
+            ("numeric_image", "store(1u, int2(0), float4(1.0));", "writes to a storage image"),
+        ):
+            source = _write_lf(root / f"{name}.bwsl", handle_shader.replace("BODY", body))
+            result = _run([compiler, source, "-check", "-errors-json"], root)
+            try:
+                errors = [d for d in json.loads(result.stdout)["diagnostics"] if d["severity"] == "error"]
+            except (ValueError, KeyError):
+                errors = []
+            check(name, result.returncode != 0 and len(errors) == 1 and
+                  errors[0]["line"] == 6 and expected in errors[0]["message"], result.stdout)
+
         # A long chain of constants needs just the final value at runtime.
         # Lowering each arithmetic tree used to run out of uint operands.
         chain = ["const uint v0 = 7u;"]

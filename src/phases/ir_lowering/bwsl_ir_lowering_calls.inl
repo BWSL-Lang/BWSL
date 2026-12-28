@@ -625,8 +625,10 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
   // checks stage bodies; this also covers helper functions, whose stage is
   // only known once a stage calls them. Check before a dynamic texture array
   // call expands into one call per element, so it's reported once.
-  if (call.flags & FunctionCallFlags::IS_INTRINSIC) {
-    const StdLib::IntrinsicData &data = StdLib::INTRINSICS[call.intrinsicIndex];
+  const auto *builtin = (call.flags & FunctionCallFlags::IS_INTRINSIC)
+                            ? &StdLib::INTRINSICS[call.intrinsicIndex] : nullptr;
+  if (builtin) {
+    const StdLib::IntrinsicData &data = *builtin;
     char stageMsg[256];
     if (StdLib::FormatDerivativeStageError(
             static_cast<StdLib::Intrinsic>(data.enumIndex), currentStage,
@@ -655,9 +657,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
   const auto receiver = methodCall ? PrepareMethodReceiver(call.moduleObject) : MethodReceiver{};
   const u16 receiverReg = receiver.reg;
   if (methodCall && receiverReg == IR::UnusedOperand) {
-    u16 placeholder = AllocateRegister();
-    SetRegisterType(placeholder, CoreType::INVALID);
-    return placeholder;
+    return InvalidValue();
   }
 
   // Collect argument registers. Use a 16-slot stack buffer for normal calls
@@ -681,16 +681,20 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
     }
   }
   const u32 lastEffect = LastEffectfulOperand(call.arguments);
+  const bool textureOp = builtin && (builtin->flags & StdLib::IntrinsicFlags::TEXTURE_OP);
+  const bool imageStore = textureOp &&
+      static_cast<StdLib::Intrinsic>(builtin->enumIndex) == StdLib::Intrinsic::STORE;
   for (u32 i = 0; i < argCount; i++) {
     const bool alreadyDiagnosed = hadError;
-    args[i] = LowerExpression(call.arguments[i]);
+    ExpressionUse use = !builtin || textureOp ? ExpressionUse::Argument : ExpressionUse::Value;
+    if (imageStore && i == 0) use = ExpressionUse::ImageTarget;
+    args[i] = LowerExpression(call.arguments[i], use);
     if (i < lastEffect) args[i] = CaptureOperand(args[i]);
     // The failed argument already has a diagnostic. Its missing type
     // cannot tell us whether the surrounding overload exists.
-    if (!alreadyDiagnosed && hadError && GetRegisterType(args[i]) == CoreType::INVALID) {
-      u16 placeholder = AllocateRegister();
-      SetRegisterType(placeholder, CoreType::INVALID);
-      return placeholder;
+    if (!alreadyDiagnosed && hadError &&
+        (args[i] == IR::UnusedOperand || GetRegisterType(args[i]) == CoreType::INVALID)) {
+      return InvalidValue();
     }
   }
 
@@ -875,27 +879,16 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
     return dest;
   }
 
-  if (call.flags & FunctionCallFlags::IS_INTRINSIC) {
-    if (ReportInvalidBuiltinArgument(call, args, argCount)) {
+  if (builtin) {
+    bool hasExplicitSampler = false;
+    if (ReportInvalidBuiltinArgument(call, args, argCount) ||
+        (textureOp && !CheckTextureArguments(ref, call, args, *builtin, hasExplicitSampler))) {
       SetRegisterType(dest, CoreType::INVALID);
       return dest;
     }
     using Intrinsic = StdLib::Intrinsic;
-    Intrinsic intrinsic =
-        static_cast<Intrinsic>(StdLib::INTRINSICS[call.intrinsicIndex].enumIndex);
-
+    Intrinsic intrinsic = static_cast<Intrinsic>(builtin->enumIndex);
     OpCode op = OP_NOP;
-
-    // A sampled texture or a sampler is a handle too, but only a storage
-    // image can be written.
-    if (intrinsic == Intrinsic::STORE && argCount > 0 &&
-        GetResourceHandleType(call.arguments[0], args[0]) != CoreType::INVALID) {
-      ReportErrorAt(call.arguments[0],
-                    "Error: store() writes to a storage image; declare the "
-                    "resource as image2D\n");
-      SetRegisterType(dest, CoreType::INVALID);
-      return dest;
-    }
 
     switch (intrinsic) {
     case Intrinsic::ABS: {
@@ -1021,94 +1014,19 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
     case Intrinsic::SAMPLE_CMP:
     case Intrinsic::SAMPLE_OFFSET:
     case Intrinsic::SAMPLE_LOD_OFFSET:
-    case Intrinsic::SAMPLE_BIAS_OFFSET: {
-      OpCode texOp = IntrinsicToOpcode(intrinsic);
-      u16 texReg = args[0]; // A resource handle
-      const bool hasExplicitSampler =
-          argCount >= 3 && IsSamplerArgument(call.arguments[1], args[1]);
-      u16 coordReg = hasExplicitSampler ? args[2] : args[1];
-
-      switch (intrinsic) {
-        case Intrinsic::SAMPLE:
-          builder.EmitInstruction(texOp, dest, texReg, coordReg);
-          break;
-        case Intrinsic::SAMPLE_OFFSET: {
-          u16 offsetReg = hasExplicitSampler ? args[3] : args[2];
-          builder.EmitInstruction(texOp, dest, texReg, coordReg, offsetReg);
-          break;
-        }
-        case Intrinsic::SAMPLE_LOD:
-        case Intrinsic::SAMPLE_BIAS:
-        case Intrinsic::SAMPLE_CMP: {
-          u16 extraReg = hasExplicitSampler ? args[3] : args[2];
-          builder.EmitInstruction(texOp, dest, texReg, coordReg, extraReg);
-          break;
-        }
-        case Intrinsic::SAMPLE_LOD_OFFSET:
-        case Intrinsic::SAMPLE_BIAS_OFFSET: {
-          u16 extraReg = hasExplicitSampler ? args[3] : args[2];
-          u16 offsetReg = hasExplicitSampler ? args[4] : args[3];
-          builder.EmitInstruction(texOp, dest, texReg, coordReg, extraReg, offsetReg);
-          break;
-        }
-        case Intrinsic::SAMPLE_GRAD: {
-          u16 ddxReg = hasExplicitSampler ? args[3] : args[2];
-          u16 ddyReg = hasExplicitSampler ? args[4] : args[3];
-          builder.EmitInstruction(texOp, dest, texReg, coordReg, ddxReg, ddyReg);
-          break;
-        }
-        default:
-          break;
-      }
-
-      if (hasExplicitSampler) {
-        BWSL::SetTextureOpExplicitSamplerMetadata(program,
-                                                  builder.currentInstruction - 1,
-                                                  static_cast<u16>(IR::ResourceHandleSlot(args[1])));
-      }
-
-      // Texture samples always return float4
-      SetRegisterType(dest, CoreType::FLOAT4);
-      return dest;
-    }
+    case Intrinsic::SAMPLE_BIAS_OFFSET:
     case Intrinsic::GATHER:
-    case Intrinsic::GATHER_OFFSET: {
-      OpCode texOp = IntrinsicToOpcode(intrinsic);
-      u16 texReg = args[0]; // A resource handle
-      const bool hasExplicitSampler =
-          argCount >= 4 && IsSamplerArgument(call.arguments[1], args[1]);
-      u16 coordReg = hasExplicitSampler ? args[2] : args[1];
-      u16 componentReg = hasExplicitSampler ? args[3] : args[2];
-      u16 offsetReg = IR::InvalidOperand;
-      if (intrinsic == Intrinsic::GATHER_OFFSET) {
-        offsetReg = hasExplicitSampler ? args[4] : args[3];
-      }
-
-      builder.EmitInstruction(texOp, dest, texReg, coordReg, componentReg, offsetReg);
-      if (hasExplicitSampler) {
-        BWSL::SetTextureOpExplicitSamplerMetadata(program,
-                                                  builder.currentInstruction - 1,
-                                                  static_cast<u16>(IR::ResourceHandleSlot(args[1])));
-      }
-
-      SetRegisterType(dest, CoreType::FLOAT4);
-      return dest;
-    }
+    case Intrinsic::GATHER_OFFSET:
     case Intrinsic::LOAD:
     case Intrinsic::LOAD_OFFSET: {
-      OpCode texOp = IntrinsicToOpcode(intrinsic);
-      u16 texReg = args[0];
-      const bool hasExplicitSampler =
-          argCount >= 4 && IsSamplerArgument(call.arguments[1], args[1]);
-      u16 coordReg = hasExplicitSampler ? args[2] : args[1];
-      u16 lodReg = hasExplicitSampler ? args[3] : args[2];
-      u16 offsetReg = (intrinsic == Intrinsic::LOAD_OFFSET)
-                          ? (hasExplicitSampler ? args[4] : args[3])
-                          : IR::InvalidOperand;
-      builder.EmitInstruction(texOp, dest, texReg, coordReg, lodReg, offsetReg);
+      // The texture is followed by up to three numeric operands. The
+      // optional sampler lives in metadata. Unused argument slots are
+      // initialized to IR::UnusedOperand above.
+      const u32 first = hasExplicitSampler ? 2 : 1;
+      builder.EmitInstruction(IntrinsicToOpcode(intrinsic), dest, args[0],
+                              args[first], args[first + 1], args[first + 2]);
       if (hasExplicitSampler) {
-        BWSL::SetTextureOpExplicitSamplerMetadata(program,
-                                                  builder.currentInstruction - 1,
+        BWSL::SetTextureOpExplicitSamplerMetadata(program, builder.currentInstruction - 1,
                                                   static_cast<u16>(IR::ResourceHandleSlot(args[1])));
       }
       SetRegisterType(dest, CoreType::FLOAT4);
@@ -1118,7 +1036,6 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       u16 texReg = args[0];
       u16 lodReg = (argCount >= 2) ? args[1] : EmitConstantInt(0);
       builder.EmitInstruction(OP_TEX_SIZE, dest, texReg, lodReg);
-      // Storage images have no handle type here; they are only 2D.
       SetRegisterType(dest, StdLib::TextureSizeType(
                                 GetResourceHandleType(call.arguments[0], texReg)));
       return dest;
@@ -1352,12 +1269,24 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
       u16 inlinedResult = TryInlineFunction(ref, call, args, argCount);
       if (inlinedResult != IR::UnusedOperand) return copyResult(inlinedResult);
 
+      if ((mask(constructedType) & TypeMasks::TEXTURE_TYPES) || constructedType == CoreType::SAMPLER) {
+        ReportErrorAt(ref, "Error: texture and sampler handles must come from resource bindings\n");
+        SetRegisterType(dest, CoreType::INVALID);
+        return dest;
+      }
+
       if (ReportInvalidBuiltinArgument(call, args, argCount)) {
         SetRegisterType(dest, CoreType::INVALID);
         return dest;
       }
 
       for (u32 i = 0; i < argCount; i++) {
+        if ((mask(constructedType) & TypeMasks::MATRIX_TYPES) &&
+            GetResourceHandleType(call.arguments[i], args[i]) != CoreType::INVALID) {
+          ReportErrorAt(call.arguments[i], "Error: a matrix constructor requires numeric components\n");
+          SetRegisterType(dest, CoreType::INVALID);
+          return dest;
+        }
         if (GetRegisterType(args[i]) == CoreType::CUSTOM) {
           ReportErrorAt(call.arguments[i], "Error: a built-in type constructor cannot convert a struct; select a field\n");
           SetRegisterType(dest, CoreType::INVALID);
@@ -2063,9 +1992,7 @@ inline u16 IRLowering::ReportInlineDepthExceeded(NodeRef ref) {
              MAX_INLINE_DEPTH);
     ReportErrorAt(ref, msg);
   }
-  u16 placeholder = AllocateRegister();
-  SetRegisterType(placeholder, CoreType::INVALID);
-  return placeholder;
+  return InvalidValue();
 }
 
 inline void IRLowering::RecordEnumField(u16 reg, u32 structHash, u32 fieldIndex) {
@@ -2237,9 +2164,7 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
                              argMasks, argCount)) {
     // Reported at the argument; an untyped result keeps the caller from
     // adding "Function not found" or follow-on type errors.
-    u16 placeholder = AllocateRegister();
-    SetRegisterType(placeholder, CoreType::INVALID);
-    return placeholder;
+    return InvalidValue();
   }
 
   if (funcRef.IsNull()) {
@@ -2270,9 +2195,7 @@ inline u16 IRLowering::InlineResolvedFunction(
     return 0xFFFF; // No function body to inline
   }
   if (!CheckArrayArguments(call, func, args, argCount)) {
-    u16 placeholder = AllocateRegister();
-    SetRegisterType(placeholder, CoreType::INVALID);
-    return placeholder;
+    return InvalidValue();
   }
 
   // Direct / indirect recursion check. SPIR-V has no call-stack
@@ -2488,26 +2411,48 @@ inline NodeRef IRLowering::SpecializeFunction(
   return instance;
 }
 
-inline u16 IRLowering::LowerTextureSample(NodeRef ref) {
-    const FunctionCallData &call = ast->GetFunctionCall(ref);
-
-    u16 texReg = LowerExpression(call.arguments[0]);
-    u16 coordReg = LowerExpression(call.arguments[1]);
-    u16 dest = AllocateRegister();
-
-    // IR format: s0 = texture (a resource handle for the slot), s1 = coordinate
-    if (IR::IsUintConstant(texReg)) {
-        // texReg is already a resource handle, pass it directly
-        builder.EmitInstruction(OP_TEX_SAMPLE, dest, texReg, coordReg);
-    } else {
-        // Bindless - texReg is a register containing texture handle
-        builder.EmitInstruction(OP_TEX_SAMPLE, dest, texReg, coordReg);
-    }
-
-    return dest;
-}
-
 // ============= Resource lookup and texture arrays =============
+
+inline bool IRLowering::CheckTextureArguments(NodeRef ref, const FunctionCallData &call,
+                                               const u16 *args, const StdLib::IntrinsicData &data,
+                                               bool &explicitSampler) {
+  using Intrinsic = StdLib::Intrinsic;
+  const auto op = static_cast<Intrinsic>(data.enumIndex);
+  const u32 count = call.arguments.count;
+  if (!count) {
+    ReportErrorAt(ref, "Error: a texture operation requires a resource\n");
+    return false;
+  }
+  const NodeRef first = call.arguments[0];
+  const bool store = op == Intrinsic::STORE;
+  const bool query = op == Intrinsic::TEXTURE_SIZE || op == Intrinsic::TEXTURE_LEVELS;
+  if (store) {
+    const ResourceData *image = FindResource(first);
+    if (!image || image->type != ResourceBinding::StorageImage) {
+      ReportErrorAt(first, "Error: store() writes to a storage image; declare the resource as image2D\n");
+      return false;
+    }
+  } else if (!(mask(GetResourceHandleType(first, args[0])) & TypeMasks::TEXTURE_TYPES)) {
+    ReportErrorAt(first, "Error: the first argument of a texture operation must be a sampled texture\n");
+    return false;
+  }
+  explicitSampler = !store && !query && count >= 2 && IsSamplerArgument(call.arguments[1], args[1]);
+  const u32 expected = data.minParams + (explicitSampler ? 1 : 0);
+  if (count < expected || count > (query ? data.maxParams : expected)) {
+    const std::string name = call.name.ToString();
+    ReportErrorAt(ref, ("Error: " + name + "() expects " + std::to_string(expected) +
+                        (explicitSampler ? " arguments with an explicit sampler\n" :
+                                           " arguments without an explicit sampler\n")).c_str());
+    return false;
+  }
+  for (u32 i = explicitSampler ? 2 : 1; i < count; ++i) {
+    if (GetResourceHandleType(call.arguments[i], args[i]) != CoreType::INVALID) {
+      ReportErrorAt(call.arguments[i], "Error: expected a numeric argument, got a texture or sampler\n");
+      return false;
+    }
+  }
+  return true;
+}
 
 inline const ResourceData *IRLowering::FindResource(NodeRef expr) const {
   if (expr.IsNull() || expr.Type() != ASTNodeType::MEMBER_ACCESS)
@@ -2586,7 +2531,8 @@ inline u16 IRLowering::LowerTextureArrayElement(NodeRef ref) {
 // Out-of-range indices take the last element.
 inline bool IRLowering::TryLowerDynamicTextureArrayCall(NodeRef ref, u16 *result) {
   const FunctionCallData &call = ast->GetFunctionCall(ref);
-  if (!(call.flags & FunctionCallFlags::IS_INTRINSIC) || call.arguments.count == 0)
+  if (!(call.flags & FunctionCallFlags::IS_INTRINSIC) || call.arguments.count == 0 ||
+      !(StdLib::INTRINSICS[call.intrinsicIndex].flags & StdLib::IntrinsicFlags::TEXTURE_OP))
     return false;
   NodeRef element = call.arguments[0];
   if (element.IsNull() || element.Type() != ASTNodeType::ARRAY_ACCESS ||
@@ -2610,7 +2556,7 @@ inline bool IRLowering::TryLowerDynamicTextureArrayCall(NodeRef ref, u16 *result
   // Lower the other arguments once, ahead of the branches, so every
   // element's call reuses them.
   for (u32 i = 1; i < call.arguments.count; i++)
-    LowerExpression(call.arguments[i]);
+    LowerExpression(call.arguments[i], ExpressionUse::Argument);
 
   u16 selected = AllocateRegister();
   auto lowerElement = [&](u32 elementIndex) {

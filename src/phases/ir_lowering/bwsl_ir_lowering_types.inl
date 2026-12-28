@@ -1413,6 +1413,10 @@ inline bool IRLowering::CheckStoreShape(NodeRef node, u16 valueReg,
   // An expression which already failed has no source type. Treating the
   // unused operand as a bool would report a second, misleading conversion.
   if (valueReg == IR::UnusedOperand && hadError) return false;
+  if (IR::IsResourceHandle(valueReg) && GetResourceHandleType(node, valueReg) != CoreType::INVALID) {
+    ReportErrorAt(node, "Error: a texture or sampler cannot be stored as a value\n");
+    return false;
+  }
   if (IsArrayValue(valueReg)) {
     ReportErrorAt(node, "Error: cannot assign a whole array to a non-array value\n");
     return false;

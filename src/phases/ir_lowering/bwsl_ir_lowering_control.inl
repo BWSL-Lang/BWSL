@@ -1145,6 +1145,7 @@ inline void IRLowering::LowerReturnValue(NodeRef valueNode, u16 valueReg) {
 inline u16 IRLowering::EnsureBoolCondition(u16 condReg, NodeRef expr, u16 boolReg) {
   if (condReg == IR::UnusedOperand) return builder.EmitConstantBool(false);
   CoreType condType = GetRegisterType(condReg);
+  if (hadError && condType == CoreType::INVALID) return builder.EmitConstantBool(false);
   if (!(mask(condType) & TypeMasks::SCALAR_TYPES) || IsPointerValue(condReg) ||
       GetResourceHandleType(expr, condReg) != CoreType::INVALID) {
     ReportErrorAt(expr, "Error: condition requires a bool, int, uint or float scalar\n");
