@@ -1,0 +1,8 @@
+pipeline InvalidEvalCollection {
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            int values = 4;
+            eval for (v in values) { }
+        }
+    }
+}

@@ -1,0 +1,30 @@
+pipeline EvalCollectionRuntime {
+    resources { output: buffer<int> }
+
+    digits :: (int[2][2] grid) -> int {
+        int value = 0;
+        eval for (int item in grid) {
+            item += 1;
+            value = value * 10 + item;
+        }
+        return value;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            int[2][2] grid = {int(i), 2, 3, 4};
+            resources.output[i * 3u] = digits(grid);
+            int sum = 0;
+            eval int v = 11;
+            eval for (v in grid) {
+                // Both earlier mutations and the original iterator value matter.
+                grid[1][1] += 1;
+                sum += v;
+            }
+            resources.output[i * 3u + 1u] = sum;
+            resources.output[i * 3u + 2u] = v + grid[1][1];
+        }
+    }
+}

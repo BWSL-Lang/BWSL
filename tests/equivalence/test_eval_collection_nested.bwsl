@@ -1,0 +1,22 @@
+pipeline EvalCollectionNested {
+    resources { output: buffer<int> }
+    const int[3] values = {3, 5, 8};
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            int sum = 0;
+            eval for (v in values) {
+                const int[2] pair = {v, 2 * v};
+                for (v in pair) { sum += v; }
+                int extra = v;
+                extra++;
+                sum += extra;
+            }
+            resources.output[0] = sum;
+            int[2] values = {6, 9};
+            eval for (values in values) { sum += values; }
+            resources.output[1] = sum;
+        }
+    }
+}

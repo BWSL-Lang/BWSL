@@ -14,6 +14,13 @@ constexpr u8 BINDING_SHADOW = 0x02;
 // Stage parameters have a compile-time input and an independent runtime local.
 constexpr u8 BINDING_STAGE_INPUT = 0x04;
 
+struct ArrayBinding {
+    ArenaString type;
+    ArenaArray<u32> dimensions;
+    u32 length;
+    u32 firstValue = INVALID_U32;
+};
+
 struct ComptimeState {
     CompilationContext* context;
     Parser* parser;
@@ -24,6 +31,7 @@ struct ComptimeState {
 
     ArenaArray<ComptimeValue> values;
     ArenaArray<ComptimeBinding> bindings;
+    ArenaArray<ArrayBinding> arrays;
     ArenaArray<ComptimeScope> scopes;
     ArenaArray<ComptimeFrame> frames;
     ArenaArray<NodeRef> emittedStatements;
@@ -95,6 +103,7 @@ static u32 PushScope(ComptimeState* state) {
     ComptimeScope scope{};
     scope.firstBinding = state->bindings.count;
     scope.firstValue = state->values.count;
+    scope.firstArray = state->arrays.count;
     scope.parentScope = state->scopes.count ? state->scopes.count - 1 : INVALID_U32;
     state->scopes.Push(state->arena, scope);
     return state->scopes.count - 1;
@@ -105,6 +114,7 @@ static void PopScope(ComptimeState* state) {
     ComptimeScope& scope = state->scopes[state->scopes.count - 1];
     state->bindings.count = scope.firstBinding;
     state->values.count = scope.firstValue;
+    state->arrays.count = scope.firstArray;
     state->scopes.count--;
 }
 
@@ -153,7 +163,6 @@ static void AddBinding(ComptimeState* state, u32 nameHash, const TypeInfo& typeI
     binding.nameHash = nameHash;
     binding.typeInfo = typeInfo;
     binding.valueSlot = AddValue(state, value);
-    binding.scopeDepth = state->scopes.count;
     binding.flags = flags;
     state->bindings.Push(state->arena, binding);
 }
@@ -172,7 +181,6 @@ static void AddShadow(ComptimeState* state, u32 nameHash) {
     binding.nameHash = nameHash;
     binding.typeInfo = TYPE_INFO(CoreType::INVALID, 0, false);
     binding.valueSlot = INVALID_U32;
-    binding.scopeDepth = state->scopes.count;
     binding.flags = BINDING_SHADOW;
     state->bindings.Push(state->arena, binding);
 }
@@ -323,6 +331,88 @@ static bool EvalExpression(ComptimeState* state, NodeRef expr, LiteralValue* out
     evalState.evaluateComptimeFunction = EvalFunctionHook;
     return CompileTimeEvaluatorSoA::CanEvaluateNode(&evalState, expr) &&
            CompileTimeEvaluatorSoA::EvaluateNode(&evalState, expr, outValue);
+}
+
+// Fixed arrays keep their declaration for row-major indexing. Only immutable
+// arrays with compile-time elements also have a contiguous range of values.
+static bool CollectArrayValues(ComptimeState* state, const VariableDeclData& decl,
+                               const TypeInfo& element, bool includeStageInputs) {
+    if (!decl.isConst || element.coreType == CoreType::INVALID ||
+        decl.initializer.Type() != ASTNodeType::BLOCK) return false;
+    const auto items = state->ast->GetBlock(decl.initializer).statements;
+    if (items.count != decl.arrayLength) return false;
+    const u32 first = state->values.count;
+    for (u32 i = 0; i < items.count; ++i) {
+        LiteralValue item{};
+        if (!EvalExpression(state, items[i], &item, includeStageInputs) ||
+            !CoerceLiteralToType(element, &item)) {
+            state->values.count = first;
+            return false;
+        }
+        AddValue(state, item);
+    }
+    return true;
+}
+
+static void AddArrayBinding(ComptimeState* state, u32 nameHash, const ArrayBinding& array) {
+    ComptimeBinding binding{};
+    binding.nameHash = nameHash;
+    binding.arraySlot = state->arrays.count;
+    state->arrays.Push(state->arena, array);
+    state->bindings.Push(state->arena, binding);
+}
+
+static void BindArray(ComptimeState* state, NodeRef node, bool requireValues) {
+    const auto decl = state->ast->GetVariableDecl(node);
+    ArrayBinding array{decl.type, decl.arraySizes, decl.arrayLength};
+    if (requireValues || state->ast->forCollections.count) {
+        const u32 first = state->values.count;
+        if (CollectArrayValues(state, decl, TypeInfoFromTypeName(decl.type), requireValues)) {
+            array.firstValue = first;
+        } else if (requireValues) {
+            Report(state, node, "Compile-time arrays require const elements with compile-time values");
+            return;
+        }
+    }
+    AddArrayBinding(state, decl.name.nameHash, array);
+}
+
+static bool FindArray(ComptimeState* state, NodeRef source, ArrayBinding* array) {
+    AST& ast = *state->ast;
+    u32 hash;
+    if (source.Type() == ASTNodeType::IDENTIFIER) {
+        hash = ast.identifierConstBindingHashes[source.Index()];
+        if (!hash) {
+            const auto& id = ast.GetIdentifier(source);
+            hash = id.name.nameHash;
+            u32 index;
+            if (LookupBindingIndex(state, hash, &index)) {
+                const u32 slot = state->bindings[index].arraySlot;
+                if (slot == INVALID_U32) return false;
+                *array = state->arrays[slot];
+                return true;
+            }
+            if (id.requiresLocalBinding) return false;
+        }
+    } else if (source.Type() == ASTNodeType::MEMBER_ACCESS && ast.GetMemberAccess(source).isModuleQualified) {
+        hash = ast.GetMemberAccess(source).qualifiedNameHash;
+    } else {
+        return false;
+    }
+    const Symbol* symbol = SymbolTable::LookupByHash(state->symbols, hash);
+    if (!symbol || symbol->kind != SymbolKind::VARIABLE) return false;
+    const auto& variable = state->symbols->variables[symbol->index];
+    if (!variable.isConst || !IsArray(variable.typeInfo) || variable.constDecl.IsNull()) return false;
+    const auto decl = ast.GetVariableDecl(variable.constDecl);
+    *array = {decl.type, decl.arraySizes, decl.arrayLength};
+    // Pipeline and module initializers cannot refer to a caller's locals.
+    const u32 savedFirst = state->firstFunctionBinding;
+    state->firstFunctionBinding = state->bindings.count;
+    const u32 first = state->values.count;
+    if (CollectArrayValues(state, decl, TypeInfoFromTypeName(decl.type), false))
+        array->firstValue = first;
+    state->firstFunctionBinding = savedFirst;
+    return true;
 }
 
 static bool CheckExecutedBudget(ComptimeState* state, NodeRef node) {
@@ -749,6 +839,85 @@ static bool ExecuteEvalIf(ComptimeState* state, NodeRef stmt, BlockData& outBloc
     return !state->hadError;
 }
 
+// An unrolled runtime array read still occurs at the start of its iteration.
+// Retain each coordinate so normal subscript type and bounds checks apply.
+static NodeRef CollectionItem(ComptimeState* state, NodeRef source,
+                              const ArrayBinding& array, u32 index) {
+    AST& ast = *state->ast;
+    const u32 line = ast.GetLine(source), col = ast.GetColumn(source);
+    NodeRef item = CloneNode(state, source);
+    u32 stride = array.length;
+    for (u32 j = 0; j < array.dimensions.count; ++j) {
+        const u32 dim = array.dimensions[j];
+        stride /= dim;
+        LiteralValue pos{};
+        pos.type = LiteralValue::UINT;
+        pos.uintValue = (index / stride) % dim;
+        item = ASTFactory::MakeArrayAccess(&ast, item, MakeLiteralNode(&ast, pos, line, col), line, col);
+    }
+    return item;
+}
+
+static bool ExecuteEvalForCollection(ComptimeState* state, NodeRef stmt, BlockData& outBlock) {
+    AST& ast = *state->ast;
+    const auto loop = ast.GetForCollection(stmt);
+    BindingScope scope(state);
+    ArrayBinding array{};
+    if (!FindArray(state, loop.collection, &array)) {
+        Report(state, loop.collection, "Eval collection must be a named fixed-size array");
+        return false;
+    }
+    const auto elementType = TypeInfoFromTypeName(array.type);
+    const NodeRef iterator = loop.iteratorVar;
+    ArenaString name;
+    if (iterator.Type() == ASTNodeType::VARIABLE_DECL) {
+        const auto& typed = ast.GetVariableDecl(iterator);
+        if (typed.type.nameHash != array.type.nameHash || !typed.initializer.IsNull()) {
+            Report(state, iterator, "A collection iterator must match the element type and have no initializer");
+            return false;
+        }
+        name = typed.name;
+    } else if (iterator.Type() == ASTNodeType::IDENTIFIER) {
+        name = ast.GetIdentifier(iterator).name;
+    } else {
+        Report(state, stmt, "Expected a collection iterator name");
+        return false;
+    }
+    if (array.firstValue == INVALID_U32 && state->functionDepth) {
+        Report(state, loop.collection, "Eval function requires compile-time collection elements");
+        return false;
+    }
+
+    const u32 line = ast.GetLine(iterator), col = ast.GetColumn(iterator);
+    for (u32 i = 0; i < array.length; ++i) {
+        if (++state->budget.loopIterations > state->budget.maxLoopIterations) {
+            Report(state, stmt, "Eval collection loop exceeded iteration limit");
+            return false;
+        }
+        BindingScope iteration(state);
+        BlockData emitted{};
+        if (array.firstValue != INVALID_U32) {
+            const auto value = state->values[array.firstValue + i].value;
+            AddBinding(state, name.nameHash, elementType, value);
+        } else {
+            if (!CheckEmitBudget(state, stmt)) return false;
+            NodeRef item = CollectionItem(state, loop.collection, array, i);
+            NodeRef local = ASTFactory::MakeVariableDecl(&ast, name, array.type, item, false, line, col);
+            AppendStatement(state, emitted, local);
+            AddShadow(state, name.nameHash);
+        }
+        if (!ExecuteStatement(state, loop.body, emitted, true)) return false;
+        if (emitted.statements.count) {
+            if (!CheckEmitBudget(state, stmt)) return false;
+            NodeRef block = ASTFactory::MakeBlock(&ast, line, col);
+            ast.GetBlock(block).statements = emitted.statements;
+            AppendStatement(state, outBlock, block);
+        }
+        if (state->hasReturn) return true;
+    }
+    return !state->hadError;
+}
+
 static bool ExecuteEvalForRange(ComptimeState* state, NodeRef stmt, BlockData& outBlock) {
     const auto loop = state->ast->GetForRange(stmt);
     if (loop.iteratorVar.Type() != ASTNodeType::IDENTIFIER &&
@@ -927,7 +1096,8 @@ static bool ExecuteStatement(ComptimeState* state, NodeRef stmt, BlockData& outB
         case ASTNodeType::VARIABLE_DECL: {
             const VariableDeclData& decl = state->ast->GetVariableDecl(stmt);
             if (decl.isEval || (evalContext && decl.isConst) || state->functionDepth) {
-                BindCompileTimeDecl(state, stmt, evalContext);
+                if (decl.arrayDimensions) BindArray(state, stmt, true);
+                else BindCompileTimeDecl(state, stmt, evalContext);
                 return !state->hadError;
             }
             break;
@@ -967,33 +1137,10 @@ static bool ExecuteStatement(ComptimeState* state, NodeRef stmt, BlockData& outB
             if (evalContext || loop.isEval) return ExecuteEvalForRange(state, stmt, outBlock);
             break;
         }
-        case ASTNodeType::FOR_COLLECTION: {
-            const ForCollectionData& loop = state->ast->GetForCollection(stmt);
-            if (evalContext || loop.isEval) {
-                if (loop.iteratorVar.Type() != ASTNodeType::IDENTIFIER) {
-                    Report(state, stmt, "Eval collection iterator must be an identifier");
-                    return false;
-                }
-                const IdentifierData& iterator = state->ast->GetIdentifier(loop.iteratorVar);
-                for (u32 i = 0; i < loop.length; i++) {
-                    if (++state->budget.loopIterations > state->budget.maxLoopIterations) {
-                        Report(state, stmt, "Eval collection loop exceeded iteration limit");
-                        return false;
-                    }
-                    LiteralValue value{};
-                    value.type = LiteralValue::INT;
-                    value.intValue = static_cast<int>(i);
-                    PushScope(state);
-                    AddBinding(state, iterator.name.nameHash, TYPE_INFO(CoreType::INT, 1, false), value);
-                    ExecuteStatement(state, loop.body, outBlock, true);
-                    PopScope(state);
-                    if (state->hadError) return false;
-                    if (state->hasReturn) return true;
-                }
-                return true;
-            }
+        case ASTNodeType::FOR_COLLECTION:
+            if (evalContext || state->ast->GetForCollection(stmt).isEval)
+                return ExecuteEvalForCollection(state, stmt, outBlock);
             break;
-        }
         case ASTNodeType::FOR_CSTYLE: {
             const ForCStyleData& loop = state->ast->GetForCStyle(stmt);
             if (evalContext || loop.isEval) {
@@ -1022,8 +1169,9 @@ static bool ExecuteStatement(ComptimeState* state, NodeRef stmt, BlockData& outB
     AppendStatement(state, outBlock, cloned);
 
     if (stmt.Type() == ASTNodeType::VARIABLE_DECL) {
-        const VariableDeclData& decl = state->ast->GetVariableDecl(stmt);
-        AddShadow(state, decl.name.nameHash);
+        const VariableDeclData& decl = state->ast->GetVariableDecl(cloned);
+        if (decl.arrayDimensions) BindArray(state, cloned, false);
+        else AddShadow(state, decl.name.nameHash);
     }
     return !state->hadError;
 }
@@ -1130,7 +1278,15 @@ static bool ProcessFunction(ComptimeState* state, NodeRef functionRef) {
     if (fn.body.IsNull()) return true;
     BindingScope scope(state);
     for (u32 i = 0; i < fn.parameters.count; ++i) {
-        AddShadow(state, fn.parameters[i].first.nameHash);
+        const auto& [name, type] = fn.parameters[i];
+        if (i < fn.parameterArraySizes.count && fn.parameterArraySizes[i].count) {
+            const auto sizes = fn.parameterArraySizes[i];
+            u32 length = 1;
+            for (u32 j = 0; j < sizes.count; ++j) length *= sizes[j];
+            AddArrayBinding(state, name.nameHash, {type, sizes, length});
+        } else {
+            AddShadow(state, name.nameHash);
+        }
     }
     if (fn.body.Type() == ASTNodeType::BLOCK) return ProcessBlock(state, fn.body);
     if (fn.body.Type() == ASTNodeType::PATTERN_MATCH) {

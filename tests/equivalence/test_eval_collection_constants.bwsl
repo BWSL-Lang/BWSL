@@ -1,0 +1,41 @@
+module EvalTable {
+    const int[3] VALUES = {3, 5, 8};
+}
+
+pipeline EvalCollectionConstants {
+    import EvalTable as T
+    resources { output: buffer<int> }
+
+    eval firstAbove :: (int limit) -> int {
+        const int[3] choices = {3, 5, 8};
+        for (int item in choices) {
+            if (item > limit) { return item; }
+        }
+        return -1;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            eval int digits = 0;
+            eval for (value in T::VALUES) { digits = 10 * digits + value; }
+            resources.output[0] = digits;
+            resources.output[1] = firstAbove(4);
+            resources.output[2] = firstAbove(8);
+
+            eval int seed = 2;
+            const int2[2] pairs = {int2(seed, 5), int2(7, 11)};
+            seed = 42;
+            eval int total = 0;
+            eval for (pairs) { total += it.x + it.y; }
+            resources.output[3] = total;
+
+            const bool[3] flags = {false, true, false};
+            int sum = 0;
+            eval for (flags in flags) {
+                if (flags) { sum += 5; } else { sum += 2; }
+            }
+            resources.output[4] = sum;
+        }
+    }
+}

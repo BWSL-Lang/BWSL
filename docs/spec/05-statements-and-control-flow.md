@@ -334,6 +334,21 @@ eval for (i in 0..4) {
 }
 ```
 
+An `eval for` collection loop expands once per element of a named fixed-size
+array in row-major order. As with a runtime collection loop, a typed iterator
+must match the element type. A `const` array with compile-time elements
+provides a compile-time copy of each element, including in an eval function.
+For a runtime array or array parameter, each expanded iteration starts with
+a local copy of that element read at runtime. Mutations to later elements
+are therefore visible to later iterations. A runtime element cannot be used
+to update an eval binding or decide an eval condition.
+
+```bwsl
+const int[3] taps = {3, 5, 8};
+eval int sum = 0;
+eval for (value in taps) { sum += value; } // 16
+```
+
 C-style `for` loops are not supported inside eval contexts.
 
 ### Eval Loop
