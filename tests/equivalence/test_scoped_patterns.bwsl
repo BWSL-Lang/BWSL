@@ -1,0 +1,35 @@
+pipeline PatternScopes {
+    const int n = 99;
+    const int k = 50;
+    resources { output: buffer<int> }
+
+    enum Item {
+        Empty, Value(int payload),
+        eval score :: (int k) -> int {
+            Empty: n + k
+            Value(n): n + k
+        }
+        next :: (int n) -> int { return n + 4; }
+    }
+
+    score :: (Item item, int n) -> int {
+        Empty: n
+        Value(n): { return n + 1; }
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            Item x = Item::Value(10 + int(i));
+            Item empty = Item::Empty;
+            uint base = i * 6u;
+            resources.output[base] = x.score(2);
+            resources.output[base + 1u] = empty.score(3);
+            resources.output[base + 2u] = x.next(int(i));
+            resources.output[base + 3u] = score(x, 42);
+            resources.output[base + 4u] = score(empty, 42);
+            resources.output[base + 5u] = n + k;
+        }
+    }
+}

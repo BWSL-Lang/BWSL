@@ -1010,6 +1010,8 @@ NodeRef Parser::ParseEnumMethod() {
     // Parse method body
     Consume(TokenType::LEFT_BRACE, "Expected '{' before method body");
 
+    SymbolTable::EnterScope(&symbolTable);
+    BindFunctionParameters(method);
     if (StartsEnumPattern()) {
         // Parse as implicit pattern match on self
         NodeRef selfRef = ASTFactory::MakeIdentifier(ast, "self", line, col);
@@ -1027,6 +1029,7 @@ NodeRef Parser::ParseEnumMethod() {
         }
     }
 
+    SymbolTable::ExitScope(&symbolTable);
     ValidateFunctionReturns(method);
     return method;
 }
@@ -1068,6 +1071,7 @@ NodeRef Parser::ParsePatternMatch(NodeRef scrutinee) {
 
         NodeRef arm = ASTFactory::MakePatternMatchArm(ast, variantName, isDefault, line, col);
 
+        SymbolTable::EnterScope(&symbolTable);
         // Check for bindings (not for default)
         if (!isDefault && Match(TokenType::LEFT_PAREN)) {
             if (!Check(TokenType::RIGHT_PAREN)) {
@@ -1075,6 +1079,10 @@ NodeRef Parser::ParsePatternMatch(NodeRef scrutinee) {
                     if (Match(TokenType::IDENTIFIER)) {
                         ArenaString binding = ArenaString::Make(sourceBase(), stream->GetOffset(previous), stream->GetLength(previous));
                         ast->GetPatternMatch(arm).bindings.Push(arena, std::make_pair(binding, binding));
+                        // Payload types are resolved when the arm is matched.
+                        // Hide enclosing constants only in this arm.
+                        Symbol* payload = SymbolTable::AddSymbol(&symbolTable, binding, SymbolKind::VARIABLE);
+                        if (payload) symbolTable.variables[payload->index].typeInfo.coreType = CoreType::INVALID;
                     } else if (Match(TokenType::UNDERSCORE)) {
                         // Wildcard binding
                         ArenaString underscore = ArenaString::MakeHashOnly("_");
@@ -1101,6 +1109,7 @@ NodeRef Parser::ParsePatternMatch(NodeRef scrutinee) {
             Match(TokenType::SEMICOLON); // Optional semicolon
         }
 
+        SymbolTable::ExitScope(&symbolTable);
         ast->GetPatternMatch(matchNode).arms.Push(arena, arm);
 
         // Check if next token starts a new pattern
@@ -1245,7 +1254,10 @@ NodeRef Parser::ParseStructMethod(u32 ownerStructTypeHash, bool isCompileTime) {
     RejectPointerReturnType();
 
     Consume(TokenType::LEFT_BRACE, "Expected '{' before method body");
+    SymbolTable::EnterScope(&symbolTable);
+    BindFunctionParameters(method);
     NodeRef body = ParseBlock();
+    SymbolTable::ExitScope(&symbolTable);
     ast->GetFunction(method).body = body;
     if (body.IsValid() && ast->GetEndLine(body) != 0) {
         MarkNodeEndAtPreviousToken(method);
