@@ -1,0 +1,17 @@
+{
+    "mode": "raster",
+    "width": 2,
+    "height": 2,
+    "output_size": 64,
+    "output_type": "float",
+    "tolerance": 0.0,
+    "descriptor_set": 1,
+    "textures": [
+        {"binding": 0, "array_index": 0, "width": 1, "height": 1, "pixels": [[255, 0, 0, 255]]},
+        {"binding": 0, "array_index": 1, "width": 1, "height": 1, "pixels": [[0, 255, 0, 255]]}
+    ],
+    "expected_values": [
+        1, 0, 1, 1, 0, 1, 2, 1,
+        1, 0, 1, 1, 0, 1, 2, 1
+    ]
+}

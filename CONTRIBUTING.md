@@ -75,6 +75,14 @@ attachment contains one row-major image of RGBA floats. Depth is a separate
 image of one float per pixel. Use pixel centers and distinguish the framebuffer
 row from the interpolated vertical coordinate.
 
+For a raster texture descriptor array, give each image in `textures` the
+same `binding` and a distinct `array_index` starting at zero. The Vulkan
+runner uploads each image to that array element. WebGPU uses consecutive
+slots starting at the declared binding. See
+`tests/equivalence/test_raster_texture_array_slots.json` for a fixture that
+also includes a single texture. Rebuild the runner with `make equiv_runner`
+after changing its descriptor handling.
+
 For multi-pass compute tests, list each pass by `name` in dispatch order in
 the JSON `passes` array. The name must match the generated pass name. Each
 `groups` entry counts workgroups, so one group of eight threads already

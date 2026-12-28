@@ -1,0 +1,22 @@
+pipeline TextureArrayOrder {
+    resources { textures: texture2D[2] }
+    nextUV :: (int^ index) -> float2 {
+        index^ += 1;
+        return float2(0.5);
+    }
+    pass "P" {
+        use resources { textures }
+        vertex {
+            float2[3] p;
+            p[0] = float2(-1.0, -1.0);
+            p[1] = float2(3.0, -1.0);
+            p[2] = float2(-1.0, 3.0);
+            output.position = float4(p[input.vertex_id], 0.0, 1.0);
+        }
+        fragment {
+            int i = int(input.position.x) % 2;
+            float4 color = sample_lod(resources.textures[i], nextUV(^i), 0.0);
+            output.color = float4(color.xy, float(i), 1.0);
+        }
+    }
+}

@@ -1,0 +1,20 @@
+pipeline TextureArraySlots {
+    resources { base: texture2D tiles: texture2D[2] }
+    pass "P" {
+        use resources { base, tiles }
+        vertex {
+            float2[3] p;
+            p[0] = float2(-1.0, -1.0);
+            p[1] = float2(3.0, -1.0);
+            p[2] = float2(-1.0, 3.0);
+            output.position = float4(p[input.vertex_id], 0.0, 1.0);
+        }
+        fragment {
+            uint i = uint(input.position.x);
+            float4 a = sample_lod(resources.base, float2(0.5), 0.0);
+            float4 b = load(resources.tiles[i], int2(0), 0);
+            int2 size = texture_size(resources.tiles[i]);
+            output.color = float4(b.xy, a.z, float(size.x));
+        }
+    }
+}
