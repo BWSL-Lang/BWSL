@@ -396,6 +396,57 @@ def run_array_initializer_tests(compiler: Path) -> tuple[int, int]:
             # The later element write still uses an access chain and store.
             self.assertEqual(sum(op == 65 for op, _ in ops), 2)
 
+        def test_reject_incompatible_array_values_before_codegen(self):
+            declarations = '''
+                struct Box { float[2] values; };
+                struct A { float x; };
+                struct B { float x; };
+                readFirst :: (float[2] a) -> float { return a[0]; }
+                readGrid :: (float[2][3] a) -> float { return a[0][0]; }
+                readValue :: (float x) -> float { return x; }
+            '''
+            assign = "array assignment requires matching dimensions and element type"
+            scalar = "cannot assign a whole array to a non-array value"
+            argument = "argument must match the parameter's array dimensions and element type"
+            operand = "expected a single value, got a whole array"
+            builtin = "cannot pass a whole array to a built-in function or type constructor"
+            cases = [
+                ("float[2] y = {1, 2, 3};", "too many elements in array initializer"),
+                ("float[2] y = 1.0;", assign),
+                ("float[3] y = x;", assign),
+                ("int[2] y; y = x;", assign),
+                ("A[2] a; B[2] b = a;", assign),
+                ("float[2][3] a; float[3][2] b = a;", assign),
+                ("float[2][3] a; float[6] b; b = a;", assign),
+                ("Box b = Box(x); b.values = 1.0;", assign),
+                ("Box b = Box(x); float[3] y; b.values = y;", assign),
+                ("float y = x;", scalar),
+                ("x[1] = x;", scalar),
+                ("float[2] y = {x, x};", scalar),
+                ("float z = readFirst(1.0);", argument),
+                ("float[3] y; float z = readFirst(y);", argument),
+                ("float[3][2] y; float z = readGrid(y);", argument),
+                ("float z = readValue(x);", argument),
+                ("float y = x + 1.0;", operand),
+                ("float y = -x;", operand),
+                ("float y = x ? 1.0 : 2.0;", operand),
+                ("Box b = Box(x); float y = 2.0 + b.values;", operand),
+                ("int[2] indices = {0, 1}; float y = x[indices];", operand),
+                ("float y = abs(x);", builtin),
+                ("float2 y = float2(1.0, x);", builtin),
+            ]
+            for body, message in cases:
+                with self.subTest(body=body):
+                    source = self.folder / "mismatch.bwsl"
+                    source.write_text(shader("float[2] x = {1, 2}; " + body +
+                                             " output.color = float4(x[0]);", declarations),
+                                      encoding="utf-8")
+                    result = subprocess.run([compiler, source, "-o", self.folder / "out"],
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stdout + result.stderr)
+                    self.assertNotIn("SPIR-V validation failed", result.stdout + result.stderr)
+
         def test_partial_initializer_keeps_element_stores(self):
             _, ops = self.compile('''
                 float[4] table = {1, 2, 3};

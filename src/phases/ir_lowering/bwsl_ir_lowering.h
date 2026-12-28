@@ -529,6 +529,11 @@ struct IRLowering {
   };
 
   u16 LowerExpression(NodeRef ref);
+  u16 LowerNonArrayExpression(NodeRef ref);
+  bool IsArrayValue(u16 reg) const {
+    return IR::LocalArrayIndex(&program, reg) < program.localArrayCount ||
+           structArrayValueRegs.count(reg) != 0;
+  }
 
   // Resolves `^struct_var.field` to an OP_LOCAL_FIELD_PTR instruction.
   // Returns the destination register (non-zero) on success, or 0 if the
@@ -719,8 +724,8 @@ struct IRLowering {
                                      const OverloadTypeMask *argMasks,
                                      u32 argCount);
   // Intrinsics and constructors take values only.
-  bool ReportPointerArgumentToBuiltin(const FunctionCallData &call,
-                                      const u16 *args, u32 argCount);
+  bool ReportInvalidBuiltinArgument(const FunctionCallData &call,
+                                    const u16 *args, u32 argCount, bool allowArray = false);
   bool ReportStructMethodPointerMismatch(const StructData *structData,
                                          const FunctionCallData &call,
                                          const OverloadTypeMask *argMasks,
@@ -844,6 +849,14 @@ struct IRLowering {
   u16 LowerFunctionCall(NodeRef ref);
   u16 CopyArgumentValue(u16 source);
   bool GetArrayValue(u16 reg, StructArrayValueInfo *out) const;
+  const ArenaArray<u32> *ArrayDimensions(u16 reg) const;
+  bool ArrayMatches(u16 source, const StructArrayValueInfo &array,
+                    CoreType type, u32 structHash, u32 length,
+                    const ArenaArray<u32> *dims = nullptr);
+  bool CheckArrayArguments(const FunctionCallData &call, const FunctionDeclData &fn,
+                           const u16 *args, u32 argCount);
+  void StoreArrayValue(NodeRef target, u16 dest, u16 source,
+                       const LocalPlace *field = nullptr);
   void CopyArrayElements(u16 source, const StructArrayValueInfo &array,
                          u16 copy, const LocalPlace *destinationField = nullptr);
   bool ConstructStructWithArrays(u16 dest, const IRProgram::StructTypeInfo &info,

@@ -1346,6 +1346,10 @@ inline std::string IRLowering::SourceTypeName(CoreType type) {
 inline bool IRLowering::CheckStoreShape(NodeRef node, u16 valueReg,
                                         CoreType targetType,
                                         u32 targetStructHash) {
+  if (IsArrayValue(valueReg)) {
+    ReportErrorAt(node, "Error: cannot assign a whole array to a non-array value\n");
+    return false;
+  }
   CoreType sourceType = GetRegisterType(valueReg);
   if (sourceType == CoreType::CUSTOM && targetType == CoreType::CUSTOM &&
       targetStructHash != 0 && IR::IsRegister(valueReg) &&

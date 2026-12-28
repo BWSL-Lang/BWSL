@@ -1,0 +1,18 @@
+pipeline ArrayFieldCopyIndex {
+    struct Box { float tag; float[2] values; };
+    resources { output: buffer<float> }
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint cursor = i;
+            float[2] original = {1.0, 2.0};
+            float[2] replacement = {10.0, 20.0};
+            Box[2] boxes = {Box(3.0, original), Box(4.0, original)};
+            boxes[cursor++].values = replacement;
+            replacement[i] = 90.0;
+            resources.output[i] = float(cursor) * 1000.0 + boxes[i].tag * 100.0
+                + boxes[0].values[0] * 2.0 + boxes[1].values[1];
+        }
+    }
+}

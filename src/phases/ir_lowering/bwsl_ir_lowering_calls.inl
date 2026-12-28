@@ -64,6 +64,73 @@ inline bool IRLowering::GetArrayValue(u16 reg, StructArrayValueInfo *out) const 
   return true;
 }
 
+inline const ArenaArray<u32> *IRLowering::ArrayDimensions(u16 reg) const {
+  const auto it = localArrayDimensions.find(IR::LocalArrayIndex(&program, reg));
+  return it == localArrayDimensions.end() ? nullptr : &it->second;
+}
+
+// Array storage is flat. Equal lengths alone cannot distinguish T[2][3]
+// from T[3][2], whose indexing and .length have different meanings.
+inline bool IRLowering::ArrayMatches(u16 source, const StructArrayValueInfo &array,
+                                     CoreType type, u32 structHash, u32 length,
+                                     const ArenaArray<u32> *dims) {
+  if (array.length != length || array.elemType != type) return false;
+  if ((type == CoreType::CUSTOM || type == CoreType::ENUM) &&
+      array.elemStructHash != structHash) {
+    const u32 actual = LookupOrRegisterStructType(array.elemStructHash);
+    if (!actual || actual != LookupOrRegisterStructType(structHash)) return false;
+  }
+  const auto *actualDims = ArrayDimensions(source);
+  if (!dims || dims->count < 2) return !actualDims;
+  if (!actualDims || actualDims->count != dims->count) return false;
+  for (u32 i = 0; i < dims->count; ++i) {
+    if ((*actualDims)[i] != (*dims)[i]) return false;
+  }
+  return true;
+}
+
+inline bool IRLowering::CheckArrayArguments(const FunctionCallData &call,
+                                            const FunctionDeclData &fn,
+                                            const u16 *args, u32 argCount) {
+  for (u32 i = 0; i < argCount && i < fn.parameters.count; ++i) {
+    const auto *dims = i < fn.parameterArraySizes.count ? &fn.parameterArraySizes[i] : nullptr;
+    if ((!dims || !dims->count) && !IsArrayValue(args[i])) continue;
+    NodeRef arg = i < call.arguments.count ? call.arguments[i] : NodeRef::Null();
+    if (IsPointerParameter(fn, i) ||
+        GetResourceHandleType(arg, args[i]) != CoreType::INVALID) continue;
+    StructArrayValueInfo array;
+    const bool isArray = GetArrayValue(args[i], &array);
+    if (dims && dims->count) {
+      u32 hash = 0, length = 1;
+      const auto type = ResolveCoreTypeFromHash(fn.parameters[i].second.nameHash, &hash);
+      for (u32 j = 0; j < dims->count; ++j) length *= (*dims)[j];
+      if (isArray && ArrayMatches(args[i], array, type, hash, length, dims)) continue;
+    }
+    ReportErrorAt(arg, "Error: argument must match the parameter's array dimensions and element type\n");
+    return false;
+  }
+  return true;
+}
+
+inline void IRLowering::StoreArrayValue(NodeRef target, u16 dest, u16 source,
+                                        const LocalPlace *field) {
+  StructArrayValueInfo array;
+  StructArrayValueInfo local{};
+  if (!field && !GetArrayValue(dest, &local)) {
+    ReportErrorAt(target, "Error: expected a fixed-size local array destination\n");
+    return;
+  }
+  const u32 length = field ? field->arrayLength : local.length;
+  const auto type = field ? field->type : local.elemType;
+  const u32 hash = field ? field->structHash : local.elemStructHash;
+  if (!GetArrayValue(source, &array) ||
+      !ArrayMatches(source, array, type, hash, length, field ? nullptr : ArrayDimensions(dest))) {
+    ReportErrorAt(target, "Error: array assignment requires matching dimensions and element type\n");
+    return;
+  }
+  if (field || source != dest) CopyArrayElements(source, array, dest, field);
+}
+
 inline void IRLowering::CopyArrayElements(u16 source, const StructArrayValueInfo &array,
                                            u16 copy, const LocalPlace *destinationField) {
   // For a named local struct, take the member address once outside the
@@ -333,10 +400,15 @@ inline bool IRLowering::ReportPointerArgumentMismatch(
   return true;
 }
 
-inline bool IRLowering::ReportPointerArgumentToBuiltin(
-    const FunctionCallData &call, const u16 *args, u32 argCount) {
+inline bool IRLowering::ReportInvalidBuiltinArgument(
+    const FunctionCallData &call, const u16 *args, u32 argCount, bool allowArray) {
   for (u32 i = 0; i < argCount; i++) {
     NodeRef argument = i < call.arguments.count ? call.arguments[i] : NodeRef::Null();
+    if (!allowArray && IsArrayValue(args[i]) &&
+        GetResourceHandleType(argument, args[i]) == CoreType::INVALID) {
+      ReportErrorAt(argument, "Error: cannot pass a whole array to a built-in function or type constructor\n");
+      return true;
+    }
     if (!IsPointerArgument(argument, args[i])) continue;
     std::string name = call.name.isHashOnly()
                            ? ReverseLookup::GetString(call.name.nameHash)
@@ -1025,7 +1097,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
   }
 
   if (call.flags & FunctionCallFlags::IS_INTRINSIC) {
-    if (ReportPointerArgumentToBuiltin(call, args, argCount)) {
+    if (ReportInvalidBuiltinArgument(call, args, argCount)) {
       SetRegisterType(dest, CoreType::INVALID);
       return dest;
     }
@@ -1516,7 +1588,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         return dest;
       }
 
-      if (ReportPointerArgumentToBuiltin(call, args, argCount)) {
+      if (ReportInvalidBuiltinArgument(call, args, argCount)) {
         SetRegisterType(dest, CoreType::INVALID);
         return dest;
       }
@@ -1881,7 +1953,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         if (resolved == CoreType::CUSTOM && customHash != 0) {
           u32 structTypeHash = LookupOrRegisterStructType(customHash);
           if (structTypeHash != 0 &&
-              ReportPointerArgumentToBuiltin(call, args, argCount)) {
+              ReportInvalidBuiltinArgument(call, args, argCount, true)) {
             SetRegisterType(dest, CoreType::INVALID);
             return dest;
           }
@@ -1921,10 +1993,9 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
                 StructArrayValueInfo array;
                 bool arrayArgument = GetArrayValue(args[i], &array);
                 if (length || arrayArgument) {
-                  if (!length || !arrayArgument || array.length != length ||
-                      array.elemType != fieldType ||
-                      ((fieldType == CoreType::CUSTOM || fieldType == CoreType::ENUM) &&
-                       array.elemStructHash != program.structFieldTypeHashes[field])) {
+                  if (!length || !arrayArgument ||
+                      !ArrayMatches(args[i], array, fieldType,
+                                    program.structFieldTypeHashes[field], length)) {
                     ReportErrorAt(argument, "Error: struct constructor argument must match the field's array length and element type\n");
                     SetRegisterType(dest, CoreType::INVALID);
                     return dest;
@@ -2092,6 +2163,10 @@ inline u16 IRLowering::TryLowerStructMethodCall(NodeRef ref,
   const FunctionDeclData &method = ast->GetFunction(methodRef);
   if (method.body.IsNull()) {
     return 0xFFFF;
+  }
+  if (!CheckArrayArguments(call, method, args, argCount)) {
+    SetRegisterType(dest, CoreType::INVALID);
+    return dest;
   }
 
   for (u32 i = 0; i < inlineStackDepth; i++) {
@@ -2528,6 +2603,11 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
 
   if (func.body.IsNull()) {
     return 0xFFFF; // No function body to inline
+  }
+  if (!CheckArrayArguments(call, func, args, argCount)) {
+    u16 placeholder = AllocateRegister();
+    SetRegisterType(placeholder, CoreType::INVALID);
+    return placeholder;
   }
 
   // Direct / indirect recursion check. SPIR-V has no call-stack
