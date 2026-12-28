@@ -266,17 +266,17 @@ inline void IRLowering::UnrollForCStyle(NodeRef ref, const UnrollCheckpoint &che
     RollBackLoop(checkpoint);
     // The condition isn't lowered again: it is pure, and true `trips` times.
     const ForCStyleData &forLoop = ast->GetForCStyle(ref);
-    auto savedOuterVariableRegisters = variableRegisters;
+    BindingScope loopScope(*this);
     if (!forLoop.init.IsNull()) LowerStatement(forLoop.init);
     for (u32 t = 0; t < trips; t++) {
         nodeRegisters = checkpoint.nodeRegisters;
-        auto savedVariableRegisters = variableRegisters;
-        if (!forLoop.body.IsNull()) LowerStatement(forLoop.body);
-        variableRegisters = std::move(savedVariableRegisters);
+        if (!forLoop.body.IsNull()) {
+            BindingScope bodyScope(*this);
+            LowerStatement(forLoop.body);
+        }
         if (!forLoop.increment.IsNull()) LowerStatement(forLoop.increment);
     }
     nodeRegisters = checkpoint.nodeRegisters;
-    variableRegisters = std::move(savedOuterVariableRegisters);
 }
 
 inline void IRLowering::UnrollForRange(NodeRef ref, const UnrollCheckpoint &checkpoint,
@@ -287,12 +287,12 @@ inline void IRLowering::UnrollForRange(NodeRef ref, const UnrollCheckpoint &chec
     RollBackLoop(checkpoint);
     // The bounds and step are constants, so they aren't lowered again.
     const ForRangeData &forLoop = ast->GetForRange(ref);
-    auto savedOuterVariableRegisters = variableRegisters;
+    BindingScope loopScope(*this);
     u16 iterReg = AllocateRegister();
     SetRegisterType(iterReg, iterType);
     if (!forLoop.iteratorVar.IsNull()) {
         const IdentifierData &iter = ast->GetIdentifier(forLoop.iteratorVar);
-        variableRegisters[iter.name.nameHash] = iterReg;
+        BindVariable(iter.name.nameHash, iterReg).initialized = true;
         program.registerNameHashes[iterReg] = iter.name.nameHash;
     }
     for (u32 value : values) {
@@ -302,7 +302,6 @@ inline void IRLowering::UnrollForRange(NodeRef ref, const UnrollCheckpoint &chec
         if (!forLoop.body.IsNull()) LowerStatement(forLoop.body);
     }
     nodeRegisters = checkpoint.nodeRegisters;
-    variableRegisters = std::move(savedOuterVariableRegisters);
 }
 
 }  // namespace BWSL::IR

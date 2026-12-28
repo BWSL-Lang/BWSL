@@ -253,31 +253,61 @@ struct IRLowering {
   // of its AST. A callee gets a fresh cache, then puts the caller's back.
   std::unordered_map<u32, u16> nodeRegisters;
 
-  // Map variable name hash to register
-  std::unordered_map<u32, u16> variableRegisters;
-  std::unordered_set<u32> initializedVariables;
-  std::unordered_set<u32> constVariables;
-
-  // Texture and sampler parameters of an inlined function, keyed by name
-  // hash. They bind to the caller's resource handle (IR::MakeResourceHandle
-  // for textures and samplers alike) rather than a copy. That encoding is shared
-  // with uint constants, so the register alone can't say it holds a texture
-  // or a sampler; this records the handle and its type for overload
-  // resolution and texture calls in nested calls.
-  struct ResourceHandleVariable {
-    u16 handle;
-    CoreType type;
+  // Every property of a name belongs to the same lexical binding. A
+  // scalar shadowing a struct must hide its field layout just as it hides
+  // the register. A texture handle and a uint constant can also share the
+  // same operand encoding, so record the resource type on the binding.
+  struct LocalBinding {
+    u16 reg;
+    bool initialized = false;
+    bool isConst = false;
+    u32 structHash = 0;
+    CoreType resourceType = CoreType::INVALID;
   };
-  std::unordered_map<u32, ResourceHandleVariable> resourceHandleVariables;
+  struct BindingChange {
+    u32 name;
+    LocalBinding previous;
+    bool shadowed;
+  };
+  std::unordered_map<u32, LocalBinding> localBindings;
+  std::vector<BindingChange> bindingChanges;
 
-  // Array base registers (var hash -> base reg)
-  std::unordered_map<u32, u32> arrayBaseRegisters;
+  const LocalBinding *FindBinding(u32 name) const {
+    auto it = localBindings.find(name);
+    return it != localBindings.end() ? &it->second : nullptr;
+  }
+
+  LocalBinding &BindVariable(u32 name, u16 reg) {
+    auto [it, inserted] = localBindings.try_emplace(name);
+    bindingChanges.push_back({name, it->second, !inserted});
+    it->second = LocalBinding{reg};
+    return it->second;
+  }
+
+  // Undo only the declarations made in this scope. Assignments to an
+  // outer variable still write through to its original register.
+  struct BindingScope {
+    IRLowering &lowering;
+    size_t start;
+    explicit BindingScope(IRLowering &owner)
+        : lowering(owner), start(owner.bindingChanges.size()) {}
+    BindingScope(const BindingScope &) = delete;
+    BindingScope &operator=(const BindingScope &) = delete;
+    void Restore() {
+      while (lowering.bindingChanges.size() > start) {
+        const auto &change = lowering.bindingChanges.back();
+        if (change.shadowed)
+          lowering.localBindings.at(change.name) = change.previous;
+        else
+          lowering.localBindings.erase(change.name);
+        lowering.bindingChanges.pop_back();
+      }
+    }
+    ~BindingScope() { Restore(); }
+  };
 
   // Map struct type name hash -> IR struct type index
   std::unordered_map<u32, u32> structTypeMap;
-
-  // Map variable name hash -> struct type hash (for struct variables)
-  std::unordered_map<u32, u32> variableStructTypes;
 
   // Plain enums use scalar registers. Retain their declared receiver types
   // separately so their integer representation stays visible to the backends.

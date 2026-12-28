@@ -295,18 +295,18 @@ inline bool IRLowering::IsFunctionLocalPlace(NodeRef expr) {
           unop.operand.Type() != ASTNodeType::IDENTIFIER) {
         return false;
       }
-      auto pointer = variableRegisters.find(
+      const auto *pointer = FindBinding(
           ast->GetIdentifier(unop.operand).name.nameHash);
-      return pointer != variableRegisters.end() &&
-             IsPointerValue(pointer->second) &&
-             pointerProblems.count(pointer->second) == 0;
+      return pointer &&
+             IsPointerValue(pointer->reg) &&
+             pointerProblems.count(pointer->reg) == 0;
     }
     case ASTNodeType::IDENTIFIER: {
       const IdentifierData &ident = ast->GetIdentifier(expr);
       if (ident.identifierKind == SpecialIdentifier::SELF) return true;
       if (ident.identifierKind != SpecialIdentifier::NONE) return false;
-      auto var = variableRegisters.find(ident.name.nameHash);
-      if (var == variableRegisters.end()) {
+      const auto *var = FindBinding(ident.name.nameHash);
+      if (!var) {
         // A receiver field named without `self.` inside a struct method.
         u32 fieldIndex = 0, fieldTypeHash = 0;
         CoreType fieldType = CoreType::INVALID;
@@ -314,7 +314,7 @@ inline bool IRLowering::IsFunctionLocalPlace(NodeRef expr) {
                FindStructField(currentStructMethodTypeHash, ident.name.nameHash,
                                &fieldIndex, &fieldType, &fieldTypeHash);
       }
-      u16 reg = var->second;
+      u16 reg = var->reg;
       if (!IR::IsRegister(reg) || reg >= program.registerCount ||
           GetResourceHandleType(expr, reg) != CoreType::INVALID) {
         return false;
@@ -387,7 +387,7 @@ inline void IRLowering::BindLocalPointer(NodeRef node, OverloadTypeMask expected
     DeclarePointerVariable(reg, value);
   else
     AssignPointerVariable(reg, value);
-  initializedVariables.insert(program.registerNameHashes[reg]);
+  localBindings.at(program.registerNameHashes[reg]).initialized = true;
 }
 
 inline void IRLowering::DeclarePointerVariable(u16 reg, u16 source) {
@@ -883,8 +883,7 @@ inline u16 IRLowering::LowerIdentifier(NodeRef ref) {
   const IdentifierData &ident = ast->GetIdentifier(ref);
   u32 boundHash = ast->identifierConstBindingHashes[ref.Index()];
   if (boundHash != 0) {
-    auto boundRegister = variableRegisters.find(boundHash);
-    if (boundRegister != variableRegisters.end()) return boundRegister->second;
+    if (const auto *bound = FindBinding(boundHash)) return bound->reg;
     Symbol *bound = SymbolTable::LookupByHash(
         const_cast<SymbolTableData *>(symbols), boundHash);
     if (bound && bound->kind == SymbolKind::VARIABLE) {
@@ -895,10 +894,7 @@ inline u16 IRLowering::LowerIdentifier(NodeRef ref) {
   }
 
   // Check if we already have a register for this variable
-  auto it = variableRegisters.find(ident.name.nameHash);
-  if (it != variableRegisters.end()) {
-    return it->second;
-  }
+  if (const auto *binding = FindBinding(ident.name.nameHash)) return binding->reg;
 
   if (currentStructMethodTypeHash != 0 &&
       currentStructMethodSelfReg != 0xFFFF) {
@@ -1014,7 +1010,7 @@ inline u16 IRLowering::LowerIdentifier(NodeRef ref) {
     }
     // Allocate and cache
     u16 reg = AllocateRegister();
-    variableRegisters[ident.name.nameHash] = reg;
+    BindVariable(ident.name.nameHash, reg);
 
     // Set register type from symbol's variable data
     SetRegisterType(reg, varData.typeInfo.coreType);
@@ -1047,7 +1043,7 @@ inline u16 IRLowering::LowerIdentifier(NodeRef ref) {
       if (compression == CompressionFormat::NONE)
         program.attributeBounds[attrIndex] = GetAttributeBounds(ident.name.nameHash);
       SetRegisterType(reg, attrType);
-      variableRegisters[ident.name.nameHash] = reg;
+      BindVariable(ident.name.nameHash, reg);
       return reg;
     }
   }
@@ -1066,7 +1062,7 @@ inline u16 IRLowering::LowerIdentifier(NodeRef ref) {
   // Give the rest of lowering a typed placeholder after reporting the fatal
   // diagnostic, so error cases do not cascade into malformed IR.
   u16 reg = AllocateRegister();
-  variableRegisters[ident.name.nameHash] = reg;
+  BindVariable(ident.name.nameHash, reg);
   u16 zero = builder.EmitConstant(0.0f);
   builder.EmitInstruction(OP_STORE_REG, reg, zero);
   SetRegisterType(reg, CoreType::FLOAT);
@@ -1192,9 +1188,9 @@ inline bool IRLowering::IsSpeculatableExpression(NodeRef ref, u32* budget) const
             return true;
         case ASTNodeType::IDENTIFIER: {
             // Reading through a pointer is a load the left operand may guard.
-            auto it = variableRegisters.find(ast->GetIdentifier(ref).name.nameHash);
-            if (it == variableRegisters.end() || it->second >= MAX_REGISTERS) return true;
-            return (program.registerStorageInfo[it->second] & IRProgram::STORAGE_IS_PTR) == 0;
+            const auto *binding = FindBinding(ast->GetIdentifier(ref).name.nameHash);
+            if (!binding || binding->reg >= MAX_REGISTERS) return true;
+            return (program.registerStorageInfo[binding->reg] & IRProgram::STORAGE_IS_PTR) == 0;
         }
         case ASTNodeType::MEMBER_ACCESS:
             return IsSpeculatableExpression(ast->GetMemberAccess(ref).object, budget);
