@@ -740,11 +740,15 @@ void GLESBuilder::PrepareArrayRegisters() {
     // whole-array assignment about twice as slowly as an initialized
     // declaration (a 72-entry hue table: 0.98 vs 0.50 ms at 4K). Reads can
     // stay where they are: the values never change after the fill.
-    if (!Optimizations::IsEnabled(optimizations, OptimizationId::GLES_CONST_TABLES)) return;
+    if (!ir->localArrayCount || !Optimizations::IsEnabled(optimizations, OptimizationId::GLES_CONST_TABLES))
+        return;
+    auto* fills = static_cast<u32*>(arena->Allocate(ir->localArrayCount * sizeof(u32)));
+    if (!fills) return;
+    IR::FindHoistableArrayFills(ir, cfg, fills);
     for (u32 a = 0; a < ir->localArrayCount; ++a) {
         u16 reg = ir->localArrayRegisters[a];
         if (reg >= regCount) continue;
-        u32 fill = IR::FindOnlyArrayFill(ir, a);
+        u32 fill = fills[a];
         if (!fill) continue;
         bool constant = true;
         for (u32 k = 0; k < ir->localArraySizes[a] && constant; ++k)

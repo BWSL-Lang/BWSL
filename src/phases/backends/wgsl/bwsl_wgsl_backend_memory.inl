@@ -661,16 +661,18 @@ bool WGSLBuilder::IsConstantExpression(u16 operand) const {
 // Assigning the whole array instead was no faster there on Vulkan.
 // Reads can stay where they are, also in loops, as the values never change.
 bool WGSLBuilder::PrepareConstantFills() {
-    if (ir->localArrayCount == 0) {
+    if (ir->localArrayCount == 0 ||
+        !Optimizations::IsEnabled(optimizations, OptimizationId::ARRAY_FILL_STORES)) {
         return true;
     }
     constantFills = static_cast<u32*>(Allocate(ir->localArrayCount, sizeof(u32)));
     if (constantFills == nullptr) {
         return false;
     }
+    IR::FindHoistableArrayFills(ir, cfg, constantFills);
     for (u32 array = 0; array < ir->localArrayCount; ++array) {
+        const u32 fill = constantFills[array];
         constantFills[array] = 0;
-        const u32 fill = IR::FindOnlyArrayFill(ir, array);
         if (fill == 0 || (structured && !control.reachable[cfg->instToBlock[fill - 1]])) {
             continue;
         }

@@ -3006,8 +3006,10 @@ bool WGSLBuilder::WriteModule(TextWriter& writer) {
         if (!WriteValueType(writer, value)) {
             return false;
         }
-        for (u32 array = 0; array < ir->localArrayCount; ++array) {
-            if (constantFills[array] != 0 && registerToValue[ir->localArrayRegisters[array]] == value) {
+        if (constantFills && values.arrayLengths[value]) {
+            const u16 reg = valueOrigins.registers[value];
+            const u32 array = IR::LocalArrayIndex(ir, reg);
+            if (array < ir->localArrayCount && ir->localArrayRegisters[array] == reg && constantFills[array]) {
                 writer.Text(" = ");
                 if (!WriteArrayFillValue(writer, constantFills[array] - 1, ir->localArraySizes[array])) {
                     return false;
