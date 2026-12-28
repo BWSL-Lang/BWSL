@@ -1002,10 +1002,11 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
         return;
       }
 
-      // If the variable has a known struct type and the initializer doesn't,
-      // propagate the struct type to the initializer result. This handles
-      // cases like loading from untyped storage buffers into typed variables.
-      if (coreType == CoreType::CUSTOM && initReg < MAX_REGISTERS) {
+      // Fill in missing struct metadata for untyped storage loads, but
+      // never retype a numeric initializer (which might be another local).
+      if (coreType == CoreType::CUSTOM && initReg < MAX_REGISTERS &&
+          (GetRegisterType(initReg) == CoreType::CUSTOM ||
+           GetRegisterType(initReg) == CoreType::INVALID)) {
         u32 varStructHash = local.structHash;
         if (varStructHash == 0 && program.registerStructTypes[initReg] != 0) {
           varStructHash = program.registerStructTypes[initReg];

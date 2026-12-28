@@ -1,0 +1,9 @@
+pipeline InvalidOperands {
+    struct Point { int val; }
+    struct Box { Point item; }
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            Box b = Box(1);
+        }
+    }
+}

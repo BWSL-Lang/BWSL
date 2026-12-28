@@ -1,0 +1,25 @@
+pipeline TypedStructValues {
+    struct Point { int value; }
+    struct Box { Point point; }
+    passThrough :: (Point p) -> Point { return p; }
+
+    resources { output: buffer<int> }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            Point original = Point(int(input.global_id.x) + 5);
+            Point^ p = ^original;
+            Box b = Box(p^);
+            Point copy = Point(p^);
+            Point[2] points = {p^, passThrough(b.point)};
+            p^.value += 1;
+            points[0].value += 2;
+            b.point = passThrough(p^);
+            resources.output[0] = original.value;
+            resources.output[1] = copy.value;
+            resources.output[2] = b.point.value;
+            resources.output[3] = points[0].value;
+            resources.output[4] = points[1].value;
+        }
+    }
+}

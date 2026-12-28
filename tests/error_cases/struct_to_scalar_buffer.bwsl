@@ -1,0 +1,11 @@
+pipeline InvalidOperands {
+    struct Point { int val; }
+    resources { data: buffer<int> }
+    pass "P" {
+        use resources { data }
+        compute "C" [1, 1, 1] {
+            Point p = Point(1);
+            resources.data[0] = p;
+        }
+    }
+}
