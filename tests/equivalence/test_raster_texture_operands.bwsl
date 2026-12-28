@@ -1,0 +1,26 @@
+// Integer sampling levels and bias convert to float. Fetch levels and
+// gather components stay integer, even when optimizations are disabled.
+pipeline RasterTextureOperands {
+    resources { tex: texture2D samp: sampler }
+
+    read :: (texture2D t, sampler s, int mip) -> float4 {
+        float2 center = float2(0.5);
+        float4 a = sample_lod(t, s, center, mip);
+        float4 b = sample_bias(t, s, center, 0u);
+        float4 c = load(t, int2(0), 0u);
+        float4 d = gather(t, s, center, 1 + 1);
+        return float4(a.r, b.g, c.a, d.x);
+    }
+
+    pass "P" {
+        use resources { tex, samp }
+        vertex {
+            float2[3] points = {float2(-1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
+            output.position = float4(points[input.vertex_id], 0.0, 1.0);
+        }
+        fragment {
+            int level = texture_levels(resources.tex) - 1;
+            output.color = read(resources.tex, resources.samp, level);
+        }
+    }
+}

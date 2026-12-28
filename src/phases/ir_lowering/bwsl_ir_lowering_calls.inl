@@ -2380,8 +2380,8 @@ inline NodeRef IRLowering::SpecializeFunction(
 // ============= Resource lookup and texture arrays =============
 
 inline bool IRLowering::CheckTextureArguments(NodeRef ref, const FunctionCallData &call,
-                                               const u16 *args, const StdLib::IntrinsicData &data,
-                                               bool &explicitSampler) {
+                                              u16 *args, const StdLib::IntrinsicData &data,
+                                              bool &explicitSampler) {
   using Intrinsic = StdLib::Intrinsic;
   const auto op = static_cast<Intrinsic>(data.enumIndex);
   const u32 count = call.arguments.count;
@@ -2390,6 +2390,7 @@ inline bool IRLowering::CheckTextureArguments(NodeRef ref, const FunctionCallDat
     return false;
   }
   const NodeRef first = call.arguments[0];
+  const CoreType texture = GetResourceHandleType(first, args[0]);
   const bool store = op == Intrinsic::STORE;
   const bool query = op == Intrinsic::TEXTURE_SIZE || op == Intrinsic::TEXTURE_LEVELS;
   if (store) {
@@ -2398,7 +2399,7 @@ inline bool IRLowering::CheckTextureArguments(NodeRef ref, const FunctionCallDat
       ReportErrorAt(first, "Error: store() writes to a storage image; declare the resource as image2D\n");
       return false;
     }
-  } else if (!(mask(GetResourceHandleType(first, args[0])) & TypeMasks::TEXTURE_TYPES)) {
+  } else if (!(mask(texture) & TypeMasks::TEXTURE_TYPES)) {
     ReportErrorAt(first, "Error: the first argument of a texture operation must be a sampled texture\n");
     return false;
   }
@@ -2411,13 +2412,80 @@ inline bool IRLowering::CheckTextureArguments(NodeRef ref, const FunctionCallDat
                                            " arguments without an explicit sampler\n")).c_str());
     return false;
   }
-  for (u32 i = explicitSampler ? 2 : 1; i < count; ++i) {
+  const u32 coord = explicitSampler ? 2 : 1;
+  for (u32 i = coord; i < count; ++i) {
     if (GetResourceHandleType(call.arguments[i], args[i]) != CoreType::INVALID) {
       ReportErrorAt(call.arguments[i], "Error: expected a numeric argument, got a texture or sampler\n");
       return false;
     }
   }
-  return true;
+  auto mismatch = [&](u32 i, const std::string &wanted) {
+    std::string message = "Error: argument " + std::to_string(i + 1) + " of " +
+                          call.name.ToString(sourceBase) + "() requires " + wanted +
+                          ", got " + SourceTypeName(GetRegisterType(args[i])) + "\n";
+    ReportErrorAt(call.arguments[i], message.c_str());
+    return false;
+  };
+  auto requireType = [&](u32 i, CoreType wanted) {
+    return GetRegisterType(args[i]) == wanted || mismatch(i, SourceTypeName(wanted));
+  };
+  auto integer = [&](u32 i) {
+    const CoreType type = GetRegisterType(args[i]);
+    return type == CoreType::INT || type == CoreType::UINT;
+  };
+  auto level = [&](u32 i) {
+    return integer(i) || mismatch(i, "an int or uint mip level");
+  };
+  if (store)
+    return requireType(1, CoreType::INT2) && requireType(2, CoreType::FLOAT4);
+  if (query)
+    return count == 1 || level(1);
+
+  const bool fetch = op == Intrinsic::LOAD || op == Intrinsic::LOAD_OFFSET;
+  const bool gather = op == Intrinsic::GATHER || op == Intrinsic::GATHER_OFFSET;
+  const bool offset = op == Intrinsic::SAMPLE_OFFSET || op == Intrinsic::SAMPLE_LOD_OFFSET ||
+                      op == Intrinsic::SAMPLE_BIAS_OFFSET || op == Intrinsic::GATHER_OFFSET ||
+                      op == Intrinsic::LOAD_OFFSET;
+  if (texture == CoreType::TEXTURECUBE && (fetch || offset)) {
+    ReportErrorAt(first, "Error: cube textures do not support texel loads or offsets\n");
+    return false;
+  }
+  if (texture == CoreType::TEXTURE3D && (gather || op == Intrinsic::SAMPLE_CMP)) {
+    ReportErrorAt(first, "Error: 3D textures do not support gather or depth comparison\n");
+    return false;
+  }
+
+  // The layer of a 2D array is part of the coordinate, never a derivative
+  // or offset. A cube direction has three derivatives per axis.
+  const bool flat = texture == CoreType::TEXTURE2D;
+  const CoreType coordinate = fetch ? (flat ? CoreType::INT2 : CoreType::INT3)
+                                    : (flat ? CoreType::FLOAT2 : CoreType::FLOAT3);
+  if (!requireType(coord, coordinate)) return false;
+  const u32 extra = coord + 1;
+  if (op == Intrinsic::SAMPLE_GRAD) {
+    const CoreType gradient = flat || texture == CoreType::TEXTURE2DARRAY
+                                  ? CoreType::FLOAT2 : CoreType::FLOAT3;
+    return requireType(extra, gradient) && requireType(extra + 1, gradient);
+  }
+  if (fetch) {
+    if (!level(extra)) return false;
+  } else if (gather) {
+    s64 component;
+    if (!integer(extra) || !TryGetConstIndex(args[extra], call.arguments[extra], &component) ||
+        component < 0 || component > 3) {
+      ReportErrorAt(call.arguments[extra],
+                    "Error: gather component must be a constant integer from 0 through 3\n");
+      return false;
+    }
+    args[extra] = EmitConstantInt(static_cast<s32>(component));
+  } else if (op != Intrinsic::SAMPLE && op != Intrinsic::SAMPLE_OFFSET) {
+    // Explicit LOD, bias and comparison operands are floating-point scalars.
+    if (!integer(extra) && GetRegisterType(args[extra]) != CoreType::FLOAT)
+      return mismatch(extra, "a numeric scalar");
+    args[extra] = ConvertRegisterToType(args[extra], CoreType::FLOAT);
+  }
+  return !offset || requireType(count - 1, texture == CoreType::TEXTURE3D
+                                            ? CoreType::INT3 : CoreType::INT2);
 }
 
 inline const ResourceData *IRLowering::FindResource(NodeRef expr) const {
