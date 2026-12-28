@@ -1,0 +1,13 @@
+{
+    "input_binding": 0,
+    "input_type": "int",
+    "input_values": [0, 4, 5, 6, 0, 7, 8, 9, 0, 10, 11, 12],
+    "output_binding": 1,
+    "output_type": "int",
+    "output_size": 96,
+    "expected_values": [
+        11, 103, 10, 5, 11, 105, 12, 7,
+        111, 3, 10, 5, 111, 8, 15, 10,
+        11, 3, 10, 105, 11, 11, 18, 113
+    ]
+}

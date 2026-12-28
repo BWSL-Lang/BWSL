@@ -1,0 +1,13 @@
+pipeline ConstProjection {
+    struct Sample {
+        int4 value;
+        edit :: () const -> void { value.x = 7; }
+    }
+
+    pass "P" {
+        compute "M" [1, 1, 1] {
+            Sample item = Sample(int4(0));
+            item.edit();
+        }
+    }
+}
