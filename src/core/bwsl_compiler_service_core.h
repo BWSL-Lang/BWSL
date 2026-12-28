@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <cstdio>
 #include <array>
+#include <list>
 
 namespace BWSL {
 
@@ -86,6 +87,34 @@ struct CompilationConfig {
     // Which optimizations run (see bwsl_optimizations.h)
     OptimizationSet optimizations = Optimizations::Default();
 };
+
+// A request compiles the entire pass using the service's shader directory.
+// The explicit mask overrides config.vertexPulling.attributeMask. The stage and
+// shadesPath fields do not select a different program in this API.
+inline std::string MakeVariantKey(const std::string& pipeline, const std::string& pass,
+                                  u16 mask, const CompilationConfig& config) {
+    // Preserve the familiar key for default variants. Only the numeric mask
+    // has a fixed upper bound, pipeline and pass names must never be clipped.
+    char suffix[8];
+    std::snprintf(suffix, sizeof(suffix), ".0x%02X", static_cast<unsigned>(mask));
+    std::string key;
+    key.reserve(pipeline.size() + pass.size() + 32);
+    key.append(pipeline).append(".").append(pass).append(suffix);
+    static const CompilationConfig defaults;
+    auto option = [&](const char* name, auto value, auto defaultValue) {
+        if (value != defaultValue)
+            key.append(name).append(std::to_string(static_cast<u64>(value)));
+    };
+    option(":target=", config.targetBackend, defaults.targetBackend);
+    option(":mode=", config.vertexPulling.mode, defaults.vertexPulling.mode);
+    option(":base=", config.vertexPulling.baseBufferBinding, defaults.vertexPulling.baseBufferBinding);
+    option(":set=", config.vertexPulling.descriptorSet, defaults.vertexPulling.descriptorSet);
+    option(":opt=", config.optimizations.enabled, defaults.optimizations.enabled);
+    option(":validate=", config.validateSpirv, defaults.validateSpirv);
+    option(":debug=", config.generateDebugInfo, defaults.generateDebugInfo);
+    option(":preserve=", config.preserveBindings, defaults.preserveBindings);
+    return key;
+}
 
 // ============================================================================
 // SPIR-V Validation Utility
@@ -212,6 +241,7 @@ public:
     // ========================================================================
     
     void Initialize(const RenderConfig& config, size_t arenaSize = 32 * 1024 * 1024, const std::string& shadersPath = "shaders/") {
+        Shutdown();
         renderConfig = &config;
         shaderPath_ = shadersPath;
         
@@ -224,7 +254,9 @@ public:
     }
     
     void Shutdown() {
+        recentVariants.clear();
         pipelineShaders.clear();
+        renderConfig = nullptr;
     }
     
     // ========================================================================
@@ -245,29 +277,21 @@ public:
             return nullptr;
         }
         
-        // Create variant key
-        std::string variantKey = MakeVariantKey(pipelineName, passName, attributeMask);
-        
-        // Check if already compiled
-        auto variantIt = pipelineIt->second.variants.find(variantKey);
-        if (variantIt != pipelineIt->second.variants.end()) {
-            // Track usage for hot reload
-            TrackVariantUsage(pipelineName, passName, attributeMask);
-            return &variantIt->second;
+        const auto key = MakeVariantKey(pipelineName, passName, attributeMask, config);
+        auto& shaderSet = pipelineIt->second;
+        auto found = shaderSet.variants.find(key);
+        CompiledVariant* variant = nullptr;
+        if (found != shaderSet.variants.end()) {
+            variant = &found->second;
+        } else {
+            CompilationConfig request = config;
+            request.vertexPulling.attributeMask = attributeMask;
+            variant = CompileVariant(shaderSet, passName, request, key);
         }
-        
-        // Compile on demand
-        CompilationConfig variantConfig = config;
-        variantConfig.vertexPulling.attributeMask = attributeMask;
-        
-        if (!CompileVariant(pipelineIt->second, passName, variantConfig)) {
-            return nullptr;
-        }
-        
-        // Return newly compiled variant
-        return &pipelineIt->second.variants[variantKey];
+        if (variant) TrackVariantUsage(*variant, config);
+        return variant;
     }
-    
+
     // Convenience overload using active attributes list
     CompiledVariant* GetOrCompileVariant(
         const std::string& pipelineName,
@@ -314,7 +338,9 @@ public:
                     for (u8 mask : commonMasks) {
                         CompilationConfig variantConfig = config;
                         variantConfig.vertexPulling.attributeMask = mask;
-                        CompileVariant(shaderSet, pass.name, variantConfig);
+                        const auto key = MakeVariantKey(pipelineName, pass.name, mask, variantConfig);
+                        if (!shaderSet.variants.contains(key))
+                            CompileVariant(shaderSet, pass.name, variantConfig, key);
                     }
                 }
             }
@@ -330,8 +356,10 @@ public:
             if (shaderSet.bwslPath == bwslPath) {
                 // Invalidate cached AST
                 shaderSet.astCached = false;
-                shaderSet.cachedContext.reset();
                 shaderSet.cachedParser.reset();
+                shaderSet.cachedLexer.reset();
+                shaderSet.cachedTokens.reset();
+                shaderSet.cachedContext.reset();
                 
                 // Clear all variants
                 shaderSet.variants.clear();
@@ -382,22 +410,11 @@ private:
     struct VariantUsage {
         std::string pipelineName;
         std::string passName;
-        u16 attributeMask;
-        u32 frameLastUsed;
+        std::string key;
+        CompilationConfig config;
     };
-    std::vector<VariantUsage> recentVariants;
-    u32 currentFrame = 0;
-    
-    // ========================================================================
-    // Internal Implementation
-    // ========================================================================
-    
-    static std::string MakeVariantKey(const std::string& pipeline, const std::string& pass, u16 mask) {
-        char buffer[128];
-        snprintf(buffer, sizeof(buffer), "%s.%s.0x%02X", pipeline.c_str(), pass.c_str(), mask);
-        return buffer;
-    }
-    
+    std::list<VariantUsage> recentVariants;
+
     static u16 CalculateAttributeMask(const std::vector<VertexAttributeType>& attributes) {
         u16 mask = 0;
         for (auto attr : attributes) {
@@ -406,38 +423,27 @@ private:
         return mask;
     }
     
-    void TrackVariantUsage(const std::string& pipeline, const std::string& pass, u16 mask) {
-        // Remove old entry if exists
-        recentVariants.erase(
-            std::remove_if(recentVariants.begin(), recentVariants.end(),
-                [&](const VariantUsage& u) {
-                    return u.pipelineName == pipeline && u.passName == pass && u.attributeMask == mask;
-                }),
-            recentVariants.end()
-        );
-        
-        // Add new entry
-        recentVariants.push_back({pipeline, pass, mask, currentFrame});
-        
-        // Keep only recent entries
-        if (recentVariants.size() > 64) {
-            recentVariants.erase(recentVariants.begin());
+    void TrackVariantUsage(const CompiledVariant& variant, const CompilationConfig& config) {
+        for (auto it = recentVariants.begin(); it != recentVariants.end(); ++it) {
+            if (it->key == variant.variantKey && it->pipelineName == variant.pipelineName) {
+                recentVariants.splice(recentVariants.begin(), recentVariants, it);
+                return;
+            }
         }
+        recentVariants.push_front({variant.pipelineName, variant.passName, variant.variantKey, config});
+        recentVariants.front().config.vertexPulling.attributeMask = variant.attributeMask;
+        if (recentVariants.size() > 64) recentVariants.pop_back();
     }
-    
+
     void RecompileRecentVariants(const std::string& pipelineName) {
         auto pipelineIt = pipelineShaders.find(pipelineName);
         if (pipelineIt == pipelineShaders.end()) return;
-        
         for (const auto& usage : recentVariants) {
-            if (usage.pipelineName == pipelineName) {
-                CompilationConfig config;
-                config.vertexPulling.attributeMask = usage.attributeMask;
-                CompileVariant(pipelineIt->second, usage.passName, config);
-            }
+            if (usage.pipelineName == pipelineName)
+                CompileVariant(pipelineIt->second, usage.passName, usage.config, usage.key);
         }
     }
-    
+
     void ScanForBWSLFiles() {
         if (!std::filesystem::exists(shaderPath_)) {
             return;
@@ -546,20 +552,14 @@ private:
         return true;
     }
     
-    bool CompileVariant(PipelineShaderSet& shaderSet, const std::string& passName, 
-                        const CompilationConfig& config) {
-        // Ensure AST is parsed and cached
-        if (!EnsureASTCached(shaderSet)) {
-            return false;
-        }
-        
-        u16 attributeMask = config.vertexPulling.attributeMask;
-        std::string variantKey = MakeVariantKey(shaderSet.pipelineName, passName, attributeMask);
-        
+    CompiledVariant* CompileVariant(PipelineShaderSet& shaderSet, const std::string& passName,
+                                    const CompilationConfig& config, const std::string& variantKey) {
+        if (!EnsureASTCached(shaderSet)) return nullptr;
+
         // Find the pass in AST
         AST& ast = shaderSet.cachedContext->ast;
         if (ast.pipelines.count == 0) {
-            return false;
+            return nullptr;
         }
         
         const PipelineData& pipeline = ast.pipelines[0];
@@ -574,17 +574,17 @@ private:
         }
         
         if (targetPassRef.IsNull()) {
-            return false;
+            return nullptr;
         }
         
         const PassData& targetPass = ast.GetPass(targetPassRef);
         
-        // Create the compiled variant
-        CompiledVariant& variant = shaderSet.variants[variantKey];
+        // Publish only after every requested stage and its reflection succeed.
+        CompiledVariant variant;
         variant.variantKey = variantKey;
         variant.pipelineName = shaderSet.pipelineName;
         variant.passName = passName;
-        variant.attributeMask = attributeMask;
+        variant.attributeMask = config.vertexPulling.attributeMask;
         
         IRAnalysis vertexAnalysis{};
         IRAnalysis fragmentAnalysis{};
@@ -602,8 +602,7 @@ private:
             if (!CompileShaderStage(shaderSet, targetPass.vertexShader, 
                                     ShaderStage::Vertex, config, variant.vertexSpirv,
                                     &vertexAnalysis, &reflectionSamplerUses, &passVaryings)) {
-                shaderSet.variants.erase(variantKey);
-                return false;
+                return nullptr;
             }
             hasVertexAnalysis = true;
         }
@@ -615,8 +614,7 @@ private:
             if (!CompileShaderStage(shaderSet, targetPass.fragmentShader,
                                     ShaderStage::Fragment, fragConfig, variant.fragmentSpirv,
                                     &fragmentAnalysis, &reflectionSamplerUses, &passVaryings)) {
-                shaderSet.variants.erase(variantKey);
-                return false;
+                return nullptr;
             }
             hasFragmentAnalysis = true;
         }
@@ -629,7 +627,7 @@ private:
                                  nullptr,
                                  reflectionSamplerUses.empty() ? nullptr : &reflectionSamplerUses);
         
-        return true;
+        return &shaderSet.variants.try_emplace(variantKey, std::move(variant)).first->second;
     }
     
     bool CompileShaderStage(PipelineShaderSet& shaderSet, NodeRef stageRef,
