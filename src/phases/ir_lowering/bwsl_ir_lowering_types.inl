@@ -297,28 +297,21 @@ inline u32 IRLowering::AllocateStructType(u32 typeNameHash, u32 fieldCount) {
     ReportError("Error: too many struct fields to represent in the compiler output\n");
     return INVALID_INDEX;
   }
-  auto grow = [&](auto *&items, u32 used, u32 capacity) {
-    using Element = std::remove_pointer_t<std::remove_reference_t<decltype(items)>>;
-    auto *next = static_cast<Element *>(pool->Allocate(sizeof(Element) * capacity, 64));
-    if (used) memcpy(next, items, sizeof(Element) * used);
-    memset(next + used, 0, sizeof(Element) * (capacity - used));
-    items = next;
-  };
   if (index == program.structTypeCapacity) {
     const u32 capacity = index ? 2 * index : 8;
-    grow(program.structTypes, index, capacity);
+    GrowTable(program.structTypes, index, capacity);
     program.structTypeCapacity = capacity;
   }
   if (first + fieldCount > program.structFieldCapacity) {
     const u32 old = program.structFieldCapacity;
     const u32 capacity = std::max(first + fieldCount, old ? 2 * old : 32u);
-    grow(program.structFieldTypes, first, capacity);
-    grow(program.structFieldNameHashes, first, capacity);
-    grow(program.structFieldTypeHashes, first, capacity);
-    grow(program.structFieldByteOffsets, first, capacity);
-    grow(program.structFieldArraySizes, first, capacity);
-    grow(program.structFieldArrayStrides, first, capacity);
-    grow(program.structFieldBounds, first, capacity);
+    GrowTable(program.structFieldTypes, first, capacity);
+    GrowTable(program.structFieldNameHashes, first, capacity);
+    GrowTable(program.structFieldTypeHashes, first, capacity);
+    GrowTable(program.structFieldByteOffsets, first, capacity);
+    GrowTable(program.structFieldArraySizes, first, capacity);
+    GrowTable(program.structFieldArrayStrides, first, capacity);
+    GrowTable(program.structFieldBounds, first, capacity);
     program.structFieldCapacity = capacity;
   }
   program.structTypes[index] = {typeNameHash, fieldCount, first, 0, 0, 0};

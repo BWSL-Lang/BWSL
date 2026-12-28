@@ -702,11 +702,11 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
           unary.operand.Type() == ASTNodeType::LITERAL) {
         const LiteralData &lit = ast->GetLiteral(unary.operand);
         if (lit.value.type == LiteralValue::INT) {
-          *outVal = -static_cast<s32>(lit.value.intValue);
+          *outVal = static_cast<s32>(0u - static_cast<u32>(lit.value.intValue));
           return true;
         }
         if (lit.value.type == LiteralValue::UINT) {
-          *outVal = -static_cast<s32>(lit.value.uintValue);
+          *outVal = static_cast<s32>(0u - lit.value.uintValue);
           return true;
         }
         noteFloat(lit.value.type);
@@ -797,107 +797,47 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
     return false;
   };
 
-  // Count case arms and total values (each arm can have multiple values)
-  u32 caseArmCount = sw.cases.count;
-  bool hasDefault = !sw.defaultCase.IsNull();
-
-  // Count total case values across all arms for array sizing
-  u32 totalCaseValues = 0;
-  for (u32 i = 0; i < caseArmCount; i++) {
-    NodeRef caseRef = sw.cases[i];
-    const SwitchCaseData &caseData = ast->GetSwitchCase(caseRef);
-    if (!caseData.isDefault) {
-      totalCaseValues += caseData.values.count;
-    }
-  }
-
-  // First pass: collect all case values for jump table analysis
-  s32 minCase = INT32_MAX;
-  s32 maxCase = INT32_MIN;
-  for (u32 i = 0; i < caseArmCount; i++) {
-    NodeRef caseRef = sw.cases[i];
-    const SwitchCaseData &caseData = ast->GetSwitchCase(caseRef);
-
-    if (!caseData.isDefault) {
-      for (u32 v = 0; v < caseData.values.count; v++) {
-        NodeRef valueRef = caseData.values[v];
-        s32 caseVal = 0;
-        bool isFloat = false;
-        if (!GetCaseLiteralValue(valueRef, &caseVal, &isFloat)) {
-          ReportErrorAt(valueRef,
-                        isFloat
-                            ? "Error: switch case values must be int, uint or "
-                              "enum constants, got float\n"
-                            : "Error: switch case values must be "
-                              "compile-time literals\n");
-          return;
-        }
-        minCase = (caseVal < minCase) ? caseVal : minCase;
-        maxCase = (caseVal > maxCase) ? caseVal : maxCase;
-      }
-    }
-  }
-
-  // If variant specialization (or another compile-time substitution) reduced
-  // the selector to a literal value, lower only the matching arm. Keep the body
-  // under switchDepth so `break` inside a case keeps the existing switch rules.
+  const u32 caseArmCount = sw.cases.count;
+  const bool hasDefault = sw.defaultCase.IsValid();
   s32 selectorVal = 0;
-  if (GetCaseLiteralValue(sw.expression, &selectorVal)) {
-    NodeRef selectedCase = NodeRef::Null();
-    u32 matchingCaseArms = 0;
+  const bool constantSelector = GetCaseLiteralValue(sw.expression, &selectorVal);
+  NodeRef selectedCase = NodeRef::Null();
 
-    for (u32 i = 0; i < caseArmCount; i++) {
-      NodeRef caseRef = sw.cases[i];
-      const SwitchCaseData &caseData = ast->GetSwitchCase(caseRef);
-
-      if (caseData.isDefault) continue;
-
-      bool armMatches = false;
-      for (u32 v = 0; v < caseData.values.count; v++) {
-        s32 caseVal = 0;
-        if (!GetCaseLiteralValue(caseData.values[v], &caseVal)) {
-          ReportError(
-              "Error: switch case values must be compile-time literals\n");
+  // Resolve labels once, before lowering any arm can change the scope.
+  std::vector<s32> labels;
+  labels.reserve(caseArmCount);
+  for (u32 i = 0; i < caseArmCount; i++) {
+    NodeRef caseRef = sw.cases[i];
+    const auto &values = ast->GetSwitchCase(caseRef).values;
+    for (u32 v = 0; v < values.count; v++) {
+      s32 value = 0;
+      bool isFloat = false;
+      if (!GetCaseLiteralValue(values[v], &value, &isFloat)) {
+        ReportErrorAt(values[v], isFloat
+            ? "Error: switch case values must be int, uint or enum constants, got float\n"
+            : "Error: switch case values must be compile-time literals\n");
+        return;
+      }
+      if (constantSelector && value == selectorVal) {
+        if (selectedCase.IsValid()) {
+          ReportErrorAt(values[v], "Error: Duplicate switch case value\n");
           return;
         }
-        if (caseVal == selectorVal) {
-          armMatches = true;
-        }
-      }
-
-      if (armMatches) {
         selectedCase = caseRef;
-        matchingCaseArms++;
       }
+      if (!constantSelector) labels.push_back(value);
     }
+  }
 
-    if (matchingCaseArms > 1) {
-      ReportError(
-          "Error: switch selector resolves to multiple case arms\n");
-      return;
-    }
-
-    NodeRef selectedBody = NodeRef::Null();
+  if (constantSelector) {
+    if (selectedCase.IsNull()) selectedCase = sw.defaultCase;
     if (selectedCase.IsValid()) {
-      selectedBody = ast->GetSwitchCase(selectedCase).body;
-    } else if (hasDefault) {
-      selectedBody = ast->GetSwitchCase(sw.defaultCase).body;
-    }
-
-    if (selectedBody.IsValid()) {
       switchDepth++;
-      LowerStatement(selectedBody);
+      LowerStatement(ast->GetSwitchCase(selectedCase).body);
       switchDepth--;
     }
     return;
   }
-
-  // Determine if we should use a jump table
-  // Jump table is efficient when density >= 50% and range is reasonable
-  s32 range = (totalCaseValues > 0) ? (maxCase - minCase + 1) : 0;
-  bool useJumpTable = (totalCaseValues >= 3) && (range <= 256) &&
-                      (static_cast<u32>(range) <= totalCaseValues * 2);
-  (void)useJumpTable; // For future optimization - currently always use linear
 
   // Lower switch expression. OpSwitch takes a scalar integer selector; a
   // compile-time bool (e.g. a bool variant) was already pruned above, so any
@@ -919,26 +859,43 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
     return;
   }
 
-  // Emit the switch instruction
+  // Reserve the entire range before recursively lowering any nested
+  // switches. OpSwitch has a 16-bit word count and two words per label.
+  const u32 switchId = program.switchCount;
+  const u32 caseOffset = switchId ? program.switchCaseOffsets[switchId] : 0;
+  if (labels.size() > (0xFFFFu - 3) / 2 || labels.size() > UINT32_MAX - caseOffset) {
+    ReportErrorAt(ref, "Error: too many switch labels to represent in the compiler output\n");
+    return;
+  }
+  if (switchId == program.switchCapacity) {
+    const u32 capacity = switchId ? 2 * switchId : 4;
+    GrowTable(program.switchInstructionIndices, switchId, capacity);
+    GrowTable(program.switchDefaultTargets, switchId, capacity);
+    GrowTable(program.switchCaseOffsets, switchId ? switchId + 1 : 0, capacity + 1);
+    program.switchCapacity = capacity;
+  }
+  const u32 end = caseOffset + static_cast<u32>(labels.size());
+  if (end > program.switchCaseCapacity) {
+    const u32 old = program.switchCaseCapacity;
+    const u32 capacity = std::max(end, old ? 2 * old : 16u);
+    GrowTable(program.switchCaseValues, caseOffset, capacity);
+    GrowTable(program.switchCaseTargets, caseOffset, capacity);
+    program.switchCaseCapacity = capacity;
+  }
   u32 switchIdx = builder.currentInstruction;
   builder.EmitInstruction(OP_SWITCH, 0, exprReg);
-  // metadata will point to switch data index
-  program.metadata[switchIdx] = program.switchCount;
-
-  // Record switch ID and reserve case data range up-front (nested switches
-  // rely on this)
-  u32 switchId = program.switchCount++;
+  program.metadata[switchIdx] = switchId;
+  program.switchCount++;
   program.switchInstructionIndices[switchId] = switchIdx;
-
-  // Get offset for case values in flattened arrays
-  u32 caseOffset = program.switchCaseOffsets[switchId];
-  program.switchCaseOffsets[switchId + 1] = caseOffset + totalCaseValues;
+  program.switchCaseOffsets[switchId + 1] = end;
+  if (!labels.empty())
+    memcpy(program.switchCaseValues + caseOffset, labels.data(), labels.size() * sizeof(s32));
 
   // Emit case bodies and collect targets. Track switch nesting so that a
   // `break` in a case body (a no-op here; cases already jump to the merge)
   // is not reported as "break outside of a loop".
-  u32 *caseTargets = (u32 *)alloca(caseArmCount * sizeof(u32));
-  u32 *caseJumps = (u32 *)alloca(caseArmCount * sizeof(u32));
+  u32 nextTarget = caseOffset;
+  std::vector<u32> caseJumps(caseArmCount);
 
   switchDepth++;
   LogPointerEvent(PointerEvent::BRANCH_BEGIN);
@@ -948,7 +905,8 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
     const SwitchCaseData &caseData = ast->GetSwitchCase(caseRef);
     LogPointerEvent(PointerEvent::ARM);
 
-    caseTargets[i] = builder.currentInstruction;
+    for (u32 v = 0; v < caseData.values.count; v++)
+      program.switchCaseTargets[nextTarget++] = builder.currentInstruction;
 
     // Lower case body
     if (!caseData.body.IsNull()) {
@@ -990,29 +948,6 @@ inline void IRLowering::LowerSwitch(NodeRef ref) {
   }
   if (defaultJumpIdx != 0) {
     program.metadata[defaultJumpIdx] = mergePoint;
-  }
-
-  // Store case data in IR program - each value maps to its arm's target
-  u32 valueIdx = 0;
-  for (u32 i = 0; i < caseArmCount; i++) {
-    NodeRef caseRef = sw.cases[i];
-    const SwitchCaseData &caseData = ast->GetSwitchCase(caseRef);
-
-    if (!caseData.isDefault) {
-      // Each value in this arm maps to the same target
-      for (u32 v = 0; v < caseData.values.count; v++) {
-        NodeRef valueRef = caseData.values[v];
-        s32 caseVal = 0;
-        if (!GetCaseLiteralValue(valueRef, &caseVal)) {
-          ReportError(
-              "Error: switch case values must be compile-time literals\n");
-          return;
-        }
-        program.switchCaseValues[caseOffset + valueIdx] = caseVal;
-        program.switchCaseTargets[caseOffset + valueIdx] = caseTargets[i];
-        valueIdx++;
-      }
-    }
   }
 
   program.switchDefaultTargets[switchId] =
