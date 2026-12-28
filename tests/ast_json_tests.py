@@ -924,6 +924,20 @@ value :: () -> float {
         box = self.nodes(data, 'STRUCT_DECL', 'Box')[0]['id']
         self.assert_edge(data, field['id'], box, 'type')
 
+    def test_uniform_dimensions_and_element_fields(self):
+        data = self.parse((ROOT / "tests/equivalence/test_raster_uniform_shapes.bwsl").read_text())
+        symbols = {symbol["id"]: symbol for symbol in data["referenceIndex"]["symbols"]}
+        for name, element, sizes in (("rows", "Entry", [2, 3]),
+                                     ("weights", "float", [2, 2]),
+                                     ("offsets", "float", [2])):
+            resource = self.nodes(data, "RESOURCE_DECL", name)[0]
+            self.assert_type_shape(resource["typeInfo"], element, sizes)
+            self.assertEqual(symbols[resource["id"]]["typeInfo"], resource["typeInfo"])
+        # The two unconsumed dimensions have builtin lengths. Only the
+        # fully indexed expression should point to the struct field.
+        field = self.nodes(data, "STRUCT_DECL", "Entry")[0]["fields"][0]
+        self.assertEqual(sum(edge["to"] == field["id"] for edge in self.edges(data, "member")), 1)
+
     def test_resource_payload_positions_and_references(self):
         for owner in ('module', 'pipeline'):
             for spelling in ('Lib::Item', 'Lib.Item', 'L::Item', 'L.Item'):

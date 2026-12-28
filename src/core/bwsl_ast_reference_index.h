@@ -788,6 +788,12 @@ private:
             Binding binding{NodeId(ref), ResolveName(resource.typeName)};
             AddSymbol({binding.id, "resource", ResolveName(resource.name), binding.id,
                        OwnerOf(ref), binding.type, {}});
+            // Keep the full resource spelling on the symbol. A subscript
+            // refers to that symbol but has the element type for field lookup.
+            Symbol* symbol = FindSymbol(binding.id);
+            for (u32 j = 0; j < resource.arraySizes.count; j++)
+                symbol->arraySizes.push_back(resource.arraySizes[j]);
+            binding.type = GetResourcePayloadTypeName(resource.typeName).ToString();
             const std::string stableOwner = StableIdOf(OwnerOf(ref));
             if (!stableOwner.empty()) {
                 SetStableId(binding.id, stableOwner + "/resource:" + ResolveName(resource.name));
@@ -932,9 +938,8 @@ private:
             const Symbol* field = FindSymbol(entry.second.id);
             if (field) entry.second.type = CanonicalType(field->type, field->owner);
         }
-        // Resources and variants are registered by written name; overload
-        // matching compares declaration IDs. Shapes that do not name a single
-        // type (arrays, buffer<T>) keep their written name, as before.
+        // Canonicalize resource elements and variants for overload matching
+        // by declaration ID. The symbols keep the declared type spelling.
         auto canonicalize = [&](auto& bindings) {
             for (auto& entry : bindings) {
                 const std::string owner = entry.first.substr(0, entry.first.find('\n'));

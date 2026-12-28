@@ -208,6 +208,9 @@ inline u32 ResolveStaticArrayLength(IRLowering *lowering, NodeRef expr) {
     return 0;
   }
 
+  if (const ResourceData *resource = lowering->FindResource(expr))
+    return ArrayDimensionLength(&resource->arraySizes, resource->arraySize, depth);
+
   const MemberAccessData &access = lowering->ast->GetMemberAccess(expr);
   if (access.isModuleQualified &&
       access.object.Type() == ASTNodeType::IDENTIFIER &&
@@ -2313,8 +2316,6 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
 
   if (access.member.nameHash == HASH_LENGTH) {
     u32 arrayLength = ResolveStaticArrayLength(this, access.object);
-    if (const ResourceData *resource = FindResource(access.object))
-      arrayLength = resource->arraySize;
     if (arrayLength > 0) {
       return EmitConstantInt(arrayLength);
     }
@@ -2840,6 +2841,7 @@ inline u16 IRLowering::LowerMemberAccess(NodeRef ref, ExpressionUse use) {
             IR::IRProgram::STORAGE_IS_PTR |
             IR::IRProgram::STORAGE_IS_UNIFORM_ARRAY;
         program.uniformArrayLengths[resData.bindingIndex] = resData.arraySize;
+        if (resData.arraySizes.count > 1) localArrayDimensions[dest] = resData.arraySizes;
         CoreType elemType = static_cast<CoreType>(resData.coreType);
         if (elemType != CoreType::VOID && elemType != CoreType::INVALID &&
             elemType != CoreType::CUSTOM) {

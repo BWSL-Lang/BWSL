@@ -193,6 +193,7 @@ struct ResourceDeclData {
     ArenaString typeName;
     u8 resourceIndex;
     u8 _pad[3];
+    ArenaArray<u32> arraySizes;  // Written dimensions, outermost first
     u32 typePosition;  // First token of the resource type.
     u32 payloadTypePosition;  // Element type inside buffer/cbuffer, otherwise typePosition.
     const DeclaredBounds* bounds = nullptr;  // From @bounds(...); arena-owned

@@ -191,7 +191,8 @@ struct ResourceData {
     bool isArrayTexture = false;   // For texture arrays (sampler2DArray)
     bool isCubemapTexture = false; // For cubemap textures (samplerCube)
     bool separateSampler = false; // Reused texture/sampler pairs need separate descriptors.
-    u32 arraySize = 0;       // Fixed element count for array-typed uniforms and textures (0 = not an array)
+    u32 arraySize = 0;       // Flat element count for uniforms and textures (0 = not an array)
+    ArenaArray<u32> arraySizes;  // Arena-owned dimensions from the declaration
     u32 structTypeHash = 0;  // For struct types (storage buffers), hash of the fully qualified type name
     ArenaString renderTargetName;
     ArenaString typeName;

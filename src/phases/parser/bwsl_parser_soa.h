@@ -389,10 +389,7 @@ private:
     void ParseUsingTypeAliasList(NodeRef owner);
     void ParseAttributes(NodeRef owner, bool ownerIsPipeline = true);
     void ParseResources(NodeRef owner, bool ownerIsPipeline = true);
-    void RegisterParsedResource(const std::string& resourceName,
-                                const std::string& typeName,
-                                u32 bindingIndex,
-                                const DeclaredBounds* bounds = nullptr);
+    void RegisterParsedResource(const ResourceDeclData& declaration);
     void FinalizeParsedResourceBindings(NodeRef pipeline, u32 firstMemberAccess, u32 firstFunctionCall);
     void ParseVariants(NodeRef owner, bool ownerIsPipeline = true);
     void ParseVariantRules(NodeRef owner, bool ownerIsPipeline = true);

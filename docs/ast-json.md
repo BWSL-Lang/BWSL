@@ -127,11 +127,13 @@ addressable symbols also have `stableId` values for cross-invocation identity.
 
 ## Array and declaration types
 
-Parameters, local/constant declarations, and struct fields include the same
-`typeInfo` shape. Functions have `returnTypeInfo` with that shape. Corresponding
-`parameter`, `variable`, `constant`, `struct-field`, `function`, and `method`
-symbols in `referenceIndex` include `typeInfo` too (a function symbol describes
-its return type).
+Parameters, local/constant declarations, resources, and struct fields include
+the same `typeInfo` shape. Resources retain their full `typeName` and describe
+the payload and its fixed dimensions in `typeInfo`. Functions have
+`returnTypeInfo` with that shape. Corresponding `parameter`, `variable`,
+`constant`, `resource`, `struct-field`, `function`, and `method` symbols in
+`referenceIndex` include `typeInfo` too. A function symbol describes its
+return type.
 
 ```json
 {
