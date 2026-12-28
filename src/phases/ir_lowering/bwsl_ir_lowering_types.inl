@@ -1414,7 +1414,27 @@ inline bool IRLowering::CheckStoreShape(NodeRef node, u16 valueReg,
     ReportErrorAt(node, "Error: cannot assign a whole array to a non-array value\n");
     return false;
   }
-  CoreType sourceType = GetRegisterType(valueReg);
+  // Pointer bindings go through BindLocalPointer. A field, ordinary
+  // array element or returned value cannot acquire a pointer implicitly.
+  if (IsPointerValue(valueReg)) {
+    ReportErrorAt(node, "Error: cannot store a pointer as a value; dereference it with `ptr^`\n");
+    return false;
+  }
+  const CoreType sourceType = GetRegisterType(valueReg);
+  if ((sourceType == CoreType::CUSTOM) != (targetType == CoreType::CUSTOM) &&
+      sourceType != CoreType::INVALID && targetType != CoreType::INVALID) {
+    auto describe = [](CoreType type, u32 hash) {
+      if (type != CoreType::CUSTOM) return SourceTypeName(type);
+      return hash ? "struct " + ReverseLookup::GetString(hash) : std::string("struct");
+    };
+    const u32 sourceHash = IR::IsRegister(valueReg) && valueReg < program.registerCount
+                               ? program.registerStructTypes[valueReg] : 0;
+    std::string message = "Error: cannot implicitly convert " +
+                          describe(sourceType, sourceHash) + " to " +
+                          describe(targetType, targetStructHash) + "\n";
+    ReportErrorAt(node, message.c_str());
+    return false;
+  }
   if (sourceType == CoreType::CUSTOM && targetType == CoreType::CUSTOM &&
       targetStructHash != 0 && IR::IsRegister(valueReg) &&
       valueReg < program.registerCount) {

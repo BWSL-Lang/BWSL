@@ -1,0 +1,9 @@
+pipeline InvalidOperands {
+    struct Point { int val; }
+    get :: (int n) -> Point { return n; }
+    pass "P" {
+        compute "C" [1, 1, 1] {
+            Point p = get(1);
+        }
+    }
+}

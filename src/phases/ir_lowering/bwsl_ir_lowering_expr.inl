@@ -662,7 +662,9 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
   switch (unop.op) {
   case UnaryOpType::NEGATE: {
     CoreType type = GetRegisterType(operand);
-    if (CoreTypeScalarType(type) == CoreType::BOOL) {
+    if (!(mask(type) & (TypeMasks::FLOAT_TYPES | TypeMasks::INT_TYPES |
+                        TypeMasks::UINT_TYPES | TypeMasks::MATRIX_TYPES)) ||
+        IsPointerValue(operand)) {
       ReportErrorAt(ref, "Error: unary minus requires a numeric value\n");
       return IR::UnusedOperand;
     }
@@ -1478,6 +1480,14 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
   TypeMask rightMask = mask(rightType);
 
   if (hadError) return IR::UnusedOperand;
+  if (IsPointerValue(left) || IsPointerValue(right)) {
+    ReportErrorAt(ref, "Error: binary operators require values; dereference the pointer with `ptr^`\n");
+    return IR::UnusedOperand;
+  }
+  if (leftType == CoreType::CUSTOM || rightType == CoreType::CUSTOM) {
+    ReportErrorAt(ref, "Error: binary operators cannot combine struct values; select a field\n");
+    return IR::UnusedOperand;
+  }
   if (logical && leftType != rightType) {
     ReportErrorAt(binop.right, "Error: vector logical operators require matching boolean vectors\n");
     return IR::UnusedOperand;

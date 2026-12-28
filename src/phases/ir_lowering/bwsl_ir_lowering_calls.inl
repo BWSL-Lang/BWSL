@@ -1309,6 +1309,14 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         return dest;
       }
 
+      for (u32 i = 0; i < argCount; i++) {
+        if (GetRegisterType(args[i]) == CoreType::CUSTOM) {
+          ReportErrorAt(call.arguments[i], "Error: a built-in type constructor cannot convert a struct; select a field\n");
+          SetRegisterType(dest, CoreType::INVALID);
+          return dest;
+        }
+      }
+
       // Check if this is a scalar type conversion (float(x), int(x), uint(x))
       bool isScalarConversion = (constructedType == CoreType::FLOAT ||
                                  constructedType == CoreType::INT ||
