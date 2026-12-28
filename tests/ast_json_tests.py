@@ -1244,6 +1244,29 @@ value :: () -> float {
         self.assertEqual(qualified['qualifier']['name'], 'C')
         self.assert_edge(data, qualified['qualifier']['id'], 'MODULE:0', 'qualifier')
 
+    def test_nested_conditionals_export_each_branch_once(self):
+        branches = ' else '.join(f'if (x == {i}) {{ x += {i + 1}; }}' for i in range(9))
+        data = self.parse('''pipeline P {
+            pass "Main" {
+                compute "C" [1, 1, 1] {
+                    int x = 0;
+                    eval if (true) { ''' + branches + ''' }
+                    else { x = 9; }
+                }
+            }
+        }''')
+        outer, = self.nodes(data, 'EVAL_IF')
+        chain = self.nodes(data, 'IF_STATEMENT')
+        self.assertEqual(len(chain), 9)
+        self.assertEqual(outer['thenBranch']['statements'][0]['id'], chain[0]['id'])
+        for node in [outer, *chain]:
+            fields = ('condition', 'thenBranch', 'elseBranch')
+            self.assertEqual(node['statements'],
+                             [{'ref': node[key]['id']} for key in fields if key in node])
+        for current, following in zip(chain, chain[1:]):
+            self.assertEqual(current['elseBranch']['id'], following['id'])
+        self.assertNotIn('elseBranch', chain[-1])
+
     def test_vector_constants_fold_to_navigable_constructor_calls(self):
         source = '''
             module Dirs {
