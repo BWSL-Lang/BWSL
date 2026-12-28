@@ -803,8 +803,6 @@ NodeRef Parser::ParseCustomTypeVarDecl() {
         }
     }
 
-    BindArrayShape(ArenaString::MakeHashOnly(varName).nameHash, arrayDims);
-
     return varDecl;
 }
 

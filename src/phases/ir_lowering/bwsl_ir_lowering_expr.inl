@@ -809,11 +809,10 @@ inline u16 IRLowering::LowerAddressOf(const UnaryOpData &unop,
 
   if (unop.operand.Type() == ASTNodeType::ARRAY_ACCESS) {
     const ArrayAccessData &access = ast->GetArrayAccess(unop.operand);
-    u16 array = LowerExpression(access.array);
+    u16 array, index;
+    if (!LowerSubscript(access, array, index)) return IR::UnusedOperand;
     if (array < MAX_REGISTERS &&
         (program.registerStorageInfo[array] & IRProgram::STORAGE_IS_LOCAL_ARRAY)) {
-      u16 index = LowerNonArrayExpression(access.index);
-      if (!CheckConstArrayIndexBounds(array, index, access.index)) return 0xFFFF;
       u16 pointer = AllocateRegister();
       CoreType elementType = GetRegisterType(array);
       SetRegisterType(pointer, elementType);

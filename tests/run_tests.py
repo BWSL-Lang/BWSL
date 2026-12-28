@@ -404,6 +404,20 @@ ERROR_CASE_TESTS = {
     "enum_payload_arity.bwsl": "enum variant constructor expects 1 argument(s), got 2",
     "const_reassign.bwsl": "cannot assign to a compile-time constant",
     "break_outside_loop.bwsl": "'break' outside of a loop or switch",
+    "grid_row.bwsl": "array index 2 is out of bounds for array of length 2",
+    "grid_column.bwsl": "array index 3 is out of bounds for array of length 3",
+    "grid_folded_column.bwsl": "array index 3 is out of bounds for array of length 3",
+    "grid_negative_column.bwsl": "array index -1 is out of bounds for array of length 3",
+    "grid_address.bwsl": "array index -2 is out of bounds for array of length 3",
+    "grid_parameter.bwsl": "array index 3 is out of bounds for array of length 3",
+    "grid_shared.bwsl": "array index 3 is out of bounds for array of length 3",
+    "grid_partial.bwsl": "expected one index for each array dimension",
+    "grid_partial_store.bwsl": "expected one index for each array dimension",
+    "grid_scalar.bwsl": "cannot index a scalar value",
+    "grid_index_bool.bwsl": "an index must be an int or uint scalar",
+    "grid_index_float.bwsl": "an index must be an int or uint scalar",
+    "grid_index_vector.bwsl": "an index must be an int or uint scalar",
+    "grid_third_axis.bwsl": "array index 4 is out of bounds for array of length 4",
     "array_index_out_of_bounds.bwsl": "is out of bounds for array of length",
     "trailing_comma_missing_element.bwsl": "Expected expression",
     "pattern_function_after_default.bwsl": "Pattern arms after default are unreachable",
@@ -1190,8 +1204,8 @@ TRANSLATION_EXPECTATION_TESTS = {
     # the outer stride 3, not 5.
     "arrays_multidim_shadowing": {
         "comp": {
-            "glsl_contains": ["(1 * int(3u)) + 2", "(3 * int(5u)) + 4"],
-            "glsl_not_contains": ["(1 * int(5u)) + 2"],
+            "glsl_contains": ["[5u] =", "[19u] =", "[5u] +", "[19u];"],
+            "glsl_not_contains": ["[7u]"],
         },
     },
     "modules_pbr_lighting": {

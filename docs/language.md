@@ -797,6 +797,12 @@ assigning an array to a local or a local struct field, and passing an array
 to a function copy its elements. Element types and all dimensions must match.
 For example, `float[2][3]` and `float[3][2]` have different shapes.
 
+Index each dimension with a zero-based `int` or `uint` scalar. Elements are
+stored in row-major order. For `float2[2][3] grid`, `grid.length` is 2,
+`grid[i].length` is 3, and `grid[1][2][0]` selects the first component of
+the last vector. The compiler checks constant indices against the length of
+each dimension.
+
 ```bwsl
 float[3] original = {1.0, 3.0, 8.0};
 float[3] copy = original;

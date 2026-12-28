@@ -1,0 +1,16 @@
+pipeline GridShared {
+    resources { output: buffer<uint> }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [6, 1, 1] {
+            shared uint[2][3] tile;
+            uint i = input.local_id.x;
+            uint row = i / 3u;
+            uint column = i % 3u;
+            tile[row][column] = row * 10u + column;
+            barrier();
+            resources.output[i] = tile[1u - row][2u - column];
+        }
+    }
+}

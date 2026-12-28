@@ -207,8 +207,6 @@ NodeRef Parser::ParseArrayDeclaration(CoreType elementType, StorageClass storage
         varData.constDecl = varDecl;
     }
 
-    BindArrayShape(ArenaString::MakeHashOnly(varName).nameHash, arrayDims);
-
     return varDecl;
 }
 

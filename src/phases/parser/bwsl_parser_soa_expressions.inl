@@ -831,70 +831,9 @@ NodeRef Parser::ParseArrayAccess(NodeRef array) {
 
     Consume(TokenType::RIGHT_BRACKET, "Expected ']' after array index");
 
-    NodeRef access = ASTFactory::MakeArrayAccess(ast, array, index, loc.line, loc.column);
-    return FlattenMultiDimArrayAccess(access);
-}
-
-void Parser::BindArrayShape(u32 nameHash, const std::vector<u32>& dims) {
-    while (!arrayShapeBindings.empty() &&
-           !SymbolTable::IsScopeOpen(&symbolTable, arrayShapeBindings.back().scopeLevel,
-                                     arrayShapeBindings.back().scopeSerial)) {
-        arrayShapeBindings.pop_back();
-    }
-    arrayShapeBindings.push_back({nameHash, symbolTable.currentScope,
-                                  symbolTable.scopeSerials[symbolTable.currentScope], dims});
-}
-
-const std::vector<u32>* Parser::FindMultiDimArrayDims(u32 nameHash) const {
-    for (size_t i = arrayShapeBindings.size(); i > 0; --i) {
-        const ArrayShapeBinding& binding = arrayShapeBindings[i - 1];
-        if (binding.nameHash != nameHash ||
-            !SymbolTable::IsScopeOpen(&symbolTable, binding.scopeLevel, binding.scopeSerial)) {
-            continue;
-        }
-        return binding.dims.size() > 1 ? &binding.dims : nullptr;
-    }
-    return nullptr;
-}
-
-NodeRef Parser::FlattenMultiDimArrayAccess(NodeRef access) {
-    if (access.Type() != ASTNodeType::ARRAY_ACCESS) {
-        return access;
-    }
-
-    std::vector<NodeRef> indices;
-    NodeRef base = access;
-
-    while (base.Type() == ASTNodeType::ARRAY_ACCESS) {
-        const ArrayAccessData& data = ast->GetArrayAccess(base);
-        indices.push_back(data.index);
-        base = data.array;
-    }
-
-    if (base.Type() != ASTNodeType::IDENTIFIER) {
-        return access;
-    }
-
-    const std::vector<u32>* found = FindMultiDimArrayDims(ast->GetIdentifier(base).name.nameHash);
-    if (!found) {
-        return access;
-    }
-
-    const std::vector<u32>& dims = *found;
-    if (indices.size() != dims.size()) {
-        return access;
-    }
-
-    std::reverse(indices.begin(), indices.end());
-
-    NodeRef flatIndex = indices[0];
-    for (size_t i = 1; i < indices.size(); i++) {
-        NodeRef dimLiteral = ASTFactory::MakeLiteralUint(ast, dims[i], 0, 0);
-        NodeRef mul = ASTFactory::MakeBinaryOp(ast, BinaryOpType::MULTIPLY, flatIndex, dimLiteral, 0, 0);
-        flatIndex = ASTFactory::MakeBinaryOp(ast, BinaryOpType::ADD, mul, indices[i], 0, 0);
-    }
-
-    return ASTFactory::MakeArrayAccess(ast, base, flatIndex, 0, 0, static_cast<u8>(dims.size()));
+    // Keep each written index and its source location. The array's shape
+    // is known when its declaration or parameter is bound in lowering.
+    return ASTFactory::MakeArrayAccess(ast, array, index, loc.line, loc.column);
 }
 
 } // namespace BWSL
