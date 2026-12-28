@@ -2170,7 +2170,10 @@ bool WGSLBuilder::WriteExpression(TextWriter& writer, u32 instruction, u32 value
             WriteType(writer, type);
             writer.Text("(");
         }
-        writer.Text("(");
+        // Naga 27 lowers float != to OpFOrdNotEqual. Negating an ordered
+        // equality preserves BWSL's result for NaN, also for vector masks.
+        const bool negateEquality = opcode == IR::OP_FNE;
+        writer.Text(negateEquality ? "!(" : "(");
         if (runtimeLeft) {
             writer.Text("bwsl_lhs_");
             writer.Number(valueId);
@@ -2178,7 +2181,7 @@ bool WGSLBuilder::WriteExpression(TextWriter& writer, u32 instruction, u32 value
             return false;
         }
         writer.Text(" ");
-        writer.Text(binary);
+        writer.Text(negateEquality ? "==" : binary);
         writer.Text(" ");
         CoreType rightType = shift ? Shape(CoreType::UINT, Width(type)) : operandType;
         if (!WriteConvertedOperand(writer, second, rightType)) {
