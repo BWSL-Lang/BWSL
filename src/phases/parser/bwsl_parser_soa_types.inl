@@ -1145,7 +1145,7 @@ NodeRef Parser::ParsePatternMatch(NodeRef scrutinee) {
 // Type pattern matching for generics
 //==============================================================================
 
-NodeRef Parser::ParseTypePatternMatch() {
+NodeRef Parser::ParseTypePatternMatch(NodeRef function) {
     // Type pattern match body for generic functions:
     //   float2: v * 2.0
     //   float3: cross(v, float3(0.0, 1.0, 0.0))
@@ -1153,22 +1153,32 @@ NodeRef Parser::ParseTypePatternMatch() {
     //   default: v  // optional
 
     SourceLocation loc = getLocation(stream->GetOffset(current));
-    u32 line = loc.line;
-    u32 col = loc.column;
-
-    NodeRef matchNode = ASTFactory::MakeTypePatternMatch(ast, line, col);
+    NodeRef matchNode = ASTFactory::MakeTypePatternMatch(ast, loc.line, loc.column);
+    const auto& decl = ast->GetFunction(function);
+    const CoreType returnType = decl.returnType;
+    const auto& params = ast->genericSignatures[decl.genericIndex].parameters;
+    TypeMask allowed = 0, seen = 0;
+    for (u32 i = 0; i < params.count; ++i) allowed |= params[i].allowedTypes;
 
     while (!Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
         ProgressGuard _pg_(this);
+        const TokenRef start = current;
         bool isDefault = false;
         CoreType armType = CoreType::VOID;
 
         if (Match(TokenType::DEFAULT)) {
+            if (ast->GetTypePatternMatch(matchNode).defaultArm.IsValid())
+                ErrorAt(start, "Duplicate default arm in type pattern");
             isDefault = true;
         } else if (MatchMask(TokenMasks::CORE_TYPES)) {
             TokenType typeToken = PreviousTokenType();
             TypeInfo typeInfo = GetTypeInfoFromToken(typeToken);
             armType = typeInfo.coreType;
+            if (!(allowed & mask(armType)))
+                ErrorAt(start, "Type pattern arm cannot match any parameter constraint");
+            else if (seen & mask(armType))
+                ErrorAt(start, "Duplicate type pattern arm");
+            seen |= mask(armType);
         } else {
             // Not a valid arm start - we're done
             break;
@@ -1179,11 +1189,14 @@ NodeRef Parser::ParseTypePatternMatch() {
         NodeRef body;
         if (Match(TokenType::LEFT_BRACE)) {
             body = ParseBlock();
+            ValidateReturnBlock(returnType, body, start);
         } else {
             body = ParseExpression();
         }
 
-        NodeRef arm = ASTFactory::MakeTypePatternArm(ast, armType, isDefault, body, line, col);
+        const auto armLoc = getLocation(stream->GetOffset(start));
+        NodeRef arm = ASTFactory::MakeTypePatternArm(ast, armType, isDefault, body, armLoc.line, armLoc.column);
+        MarkNodeEndAtPreviousToken(arm);
 
         if (isDefault) {
             ast->GetTypePatternMatch(matchNode).defaultArm = arm;

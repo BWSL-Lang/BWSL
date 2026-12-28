@@ -283,7 +283,15 @@ componentSum :: (FloatVectors v) -> float {
 }
 ```
 
-Arms may be expressions or blocks.
+The first explicit type arm matching any bound constraint wins, in source
+order. A single optional `default` handles all other bindings regardless of
+its position. Each explicit type must belong to a parameter constraint and
+may appear only once. A function may cover just part of its constraints.
+Calling it with an uncovered combination is an error at the call site.
+
+An expression arm supplies the result directly. A block follows the same
+return rules as an ordinary function body, including for arms that are never
+selected. A void function may use a void call as an expression arm.
 
 ## Unsupported Generic Syntax
 

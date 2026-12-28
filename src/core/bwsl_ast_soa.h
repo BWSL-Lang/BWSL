@@ -2045,51 +2045,6 @@ namespace ASTClone {
             case ASTNodeType::RETURN:
                 return CloneReturn(ctx, node);
 
-            case ASTNodeType::TYPE_PATTERN_MATCH: {
-                // Compile-time type pattern matching for generics
-                // Find which arm matches the concrete type and clone only that body
-                const TypePatternMatchData& pm = ctx.ast->GetTypePatternMatch(node);
-
-                NodeRef matchingArm = NodeRef::Null();
-                NodeRef defaultArm = pm.defaultArm;
-
-                // Find which arm matches based on substituted types
-                for (u32 i = 0; i < pm.arms.count; i++) {
-                    NodeRef armRef = pm.arms[i];
-                    const TypePatternArmData& arm = ctx.ast->GetTypePatternArm(armRef);
-
-                    if (arm.isDefault) {
-                        defaultArm = armRef;
-                        continue;
-                    }
-
-                    // Check if this arm's type matches any of the substituted concrete types
-                    for (u32 s = 0; s < ctx.substitutionCount; s++) {
-                        if (ctx.substitutions[s].coreType == arm.matchType) {
-                            matchingArm = armRef;
-                            break;
-                        }
-                    }
-
-                    if (matchingArm.IsValid()) break;
-                }
-
-                // Use matching arm, or default if no match
-                if (matchingArm.IsNull() && defaultArm.IsValid()) {
-                    matchingArm = defaultArm;
-                }
-
-                if (matchingArm.IsValid()) {
-                    const TypePatternArmData& arm = ctx.ast->GetTypePatternArm(matchingArm);
-                    return CloneNode(ctx, arm.body);
-                }
-
-                // No matching arm - this shouldn't happen if exhaustiveness is validated
-                return NodeRef::Null();
-            }
-
-            // For other node types, we can add as needed
-            // For now, return null for unhandled types
             default:
                 // TODO: Add more node types as needed
                 return NodeRef::Null();
@@ -2102,6 +2057,7 @@ namespace ASTClone {
         AST* ast,
         BWSL_Arena* arena,
         NodeRef srcFuncRef,
+        NodeRef body,
         const TypeSubstitution* substitutions,
         u32 substitutionCount,
         const std::string& mangledName
@@ -2137,10 +2093,7 @@ namespace ASTClone {
             dst.parameters.Push(arena, std::make_pair(paramName, paramType));
         }
 
-        // Clone body
-        if (src.body.IsValid()) {
-            dst.body = CloneNode(ctx, src.body);
-        }
+        dst.body = CloneNode(ctx, body);
 
         return newFunc;
     }

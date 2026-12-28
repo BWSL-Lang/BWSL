@@ -1,0 +1,38 @@
+pipeline TypePatternDispatch {
+    constraint A = int | float;
+    constraint B = uint | float;
+    resources { output: buffer<int> }
+
+    pick :: (A x, B y) -> int {
+        default: 1
+        uint: 100 + int(y)
+        int: {
+            if (x < 2) { return x + 10; }
+            return x + 20;
+        }
+    }
+
+    twice :: (A x) -> A { int: x + x }
+    bump :: (int^ p) -> void { p^ += 1; }
+    update :: (A x, int^ p) -> void {
+        int: bump(p)
+        float: { p^ += int(x); }
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            int n = int(i);
+            float f = float(i);
+            // Both types match. The first concrete arm wins over default.
+            resources.output[i] = pick(n, i);
+            resources.output[i + 4u] = pick(n, f);
+            resources.output[i + 8u] = pick(f, f);
+            int score = twice(n) + twice(n + 1);
+            update(n, ^score);
+            update(f, ^score);
+            resources.output[i + 12u] = score;
+        }
+    }
+}

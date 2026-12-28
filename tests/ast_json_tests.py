@@ -68,6 +68,22 @@ class AstJsonTests(unittest.TestCase):
             length *= size
         self.assertEqual(info['arrayLength'], length)
 
+    def test_type_pattern_arm_ranges(self):
+        data = self.parse("""
+            pipeline Patterns {
+                constraint V = float2 | float3;
+                pick :: (V v) -> float {
+                    default: 0.0
+                    float3: {
+                        return v.z;
+                    }
+                }
+            }
+        """)
+        pattern, = self.nodes(data, 'TYPE_PATTERN_MATCH')
+        self.assertEqual([(a['line'], a['column'], a['endLine'], a['endColumn'])
+                          for a in pattern['arms']], [(4, 9, 4, 21), (5, 9, 7, 10)])
+
     def test_array_metadata_across_parameters_locals_fields_and_symbols(self):
         data = self.parse('''module Arrays {
             struct Light { float3 color; float[4] weights; }
