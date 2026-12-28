@@ -292,66 +292,123 @@ inline u32 ResolveDefaultSamplerBinding(const SymbolTableData& symbols, u32 text
     return binding;
 }
 
+// A pass uses one mapping for every stage and its reflection. SPIR-V separates
+// storage buffers (set 1) from uniforms and images (set 0). Metal instead
+// shares buffer indices across both sets and has a separate texture namespace.
+struct ResourceBindingPlan {
+    u32 set0[32];
+    u32 storage[32];
+
+    u32 Binding(const ResourceData& resource) const {
+        const u32 slot = resource.bindingIndex;
+        if (slot >= 32) return slot;
+        return resource.type == ::ResourceBinding::StorageBuffer ? storage[slot] : set0[slot];
+    }
+};
+
+inline ResourceBindingPlan PlanResourceBindings(const ResourceReflectionConfig& config,
+                                                const SymbolTableData* symbols) {
+    const u32 count = GetVertexPullingBindingCount(config);
+    ResourceBindingPlan plan;
+    for (u32 slot = 0; slot < 32; ++slot) {
+        plan.set0[slot] = slot + (config.descriptorSet == 0 && slot >= config.baseBufferBinding ? count : 0);
+        plan.storage[slot] = slot;
+    }
+    if (!symbols) return plan;
+
+    // At most 32 resource slots plus 16 attribute buffers. Reserve original
+    // positions before relocating anything, including buffers used only by
+    // the other stage. Texture arrays occupy consecutive binding indices.
+    const u64 vertex = config.baseBufferBinding < 32
+        ? ((1ull << count) - 1) << config.baseBufferBinding : 0;
+    u32 uniforms = 0, storage = 0;
+    u64 images = 0;
+    for (u32 i = 0; i < symbols->resources.count; ++i) {
+        const auto& resource = symbols->resources[i];
+        const u32 slot = resource.bindingIndex;
+        if (slot >= 32) continue;
+        if (resource.type == ::ResourceBinding::UniformBuffer) uniforms |= 1u << slot;
+        if (resource.type == ::ResourceBinding::StorageBuffer) storage |= 1u << slot;
+        if (resource.type == ::ResourceBinding::Texture || resource.type == ::ResourceBinding::StorageImage) {
+            const u32 width = GetResourceSlotCount(resource);
+            if (width > 32 - slot) continue;
+            // Pulling may start partway through an array. The descriptor
+            // still has a single base and consecutive texture registers.
+            for (u32 j = 1; j < width; ++j) plan.set0[slot + j] = plan.set0[slot] + j;
+            images |= ((1ull << width) - 1) << plan.set0[slot];
+        }
+    }
+
+    constexpr u32 metalBufferCount = 31;
+    constexpr u64 metalBuffers = (1ull << metalBufferCount) - 1;
+    u64 buffers = vertex;
+    u32 displaced = 0;
+    for (u32 mask = uniforms; mask; mask &= mask - 1) {
+        const u32 slot = std::countr_zero(mask);
+        const u64 bit = 1ull << plan.set0[slot];
+        if (!(metalBuffers & bit) || (vertex & bit)) displaced |= 1u << slot;
+        buffers |= bit;
+    }
+    const u32 collisions = storage & static_cast<u32>(buffers);
+    buffers |= storage;
+    for (u32 mask = collisions; mask; mask &= mask - 1) {
+        const u32 replacement = std::countr_one(buffers);
+        plan.storage[std::countr_zero(mask)] = replacement;
+        buffers |= 1ull << replacement;
+    }
+
+    // Vertex pulling can shift a uniform beyond Metal's buffer indices 0..30
+    // even when plenty of buffers are free. Prefer unused descriptors. If all
+    // low indices are occupied by images, move the affected image as a unit.
+    if (!displaced && !(buffers & ~metalBuffers)) return plan;
+    u64 available = metalBuffers & ~buffers;
+    u64 movedUniforms = 0;
+    for (u32 mask = displaced; mask; mask &= mask - 1) {
+        u32& binding = plan.set0[std::countr_zero(mask)];
+        if (!available) {
+            // Pulling in a nonzero descriptor set can overlap a low uniform.
+            // Keep distinct bindings even when the Metal limit is exceeded.
+            if (vertex & (1ull << binding)) {
+                binding = std::countr_one(buffers | movedUniforms | images);
+                buffers |= 1ull << binding;
+            }
+            continue;
+        }
+        const u64 preferred = available & ~images;
+        binding = std::countr_zero(preferred ? preferred : available);
+        available &= ~(1ull << binding);
+        movedUniforms |= 1ull << binding;
+    }
+    for (u32 mask = storage; mask && available; mask &= mask - 1) {
+        u32& binding = plan.storage[std::countr_zero(mask)];
+        if (binding < metalBufferCount) continue;
+        binding = std::countr_zero(available);
+        available &= available - 1;
+    }
+    if (movedUniforms & images) {
+        u32 next = 32 + count;
+        for (u32 i = 0; i < symbols->resources.count; ++i) {
+            const auto& resource = symbols->resources[i];
+            if (resource.type != ::ResourceBinding::Texture && resource.type != ::ResourceBinding::StorageImage)
+                continue;
+            const u32 slot = resource.bindingIndex;
+            const u32 width = GetResourceSlotCount(resource);
+            if (slot >= 32 || width > 32 - slot) continue;
+            if (movedUniforms & (((1ull << width) - 1) << plan.set0[slot])) {
+                for (u32 j = 0; j < width; ++j) plan.set0[slot + j] = next++;
+            }
+        }
+    }
+    return plan;
+}
+
+// Keep the single-resource API for callers outside the compiler.
 inline u32 ResolveResourceBindingIndex(const ResourceData& resource,
                                        const ResourceReflectionConfig& config,
                                        const SymbolTableData* symbols = nullptr) {
-    // Metal flattens descriptor sets into one buffer namespace. Preserve
-    // noncolliding storage slots and move only those occupied by vertex
-    // pulling or shifted uniforms. Use declarations so every stage agrees.
-    if (resource.type == ::ResourceBinding::StorageBuffer && symbols &&
-        GetVertexPullingBindingCount(config) != 0) {
-        std::vector<u32> occupied;
-        const u32 count = GetVertexPullingBindingCount(config);
-        for (u32 i = 0; i < count; ++i)
-            occupied.push_back(config.baseBufferBinding + i);
-        for (u32 i = 0; i < symbols->resources.count; ++i) {
-            const auto& candidate = symbols->resources[i];
-            if (candidate.type == ::ResourceBinding::UniformBuffer &&
-                candidate.bindingIndex < 32) {
-                occupied.push_back(ResolveResourceBindingIndex(candidate, config));
-            }
-        }
-        auto contains = [&](u32 value) {
-            return std::find(occupied.begin(), occupied.end(), value) != occupied.end();
-        };
-        std::vector<u32> collisions;
-        for (u32 i = 0; i < symbols->resources.count; ++i) {
-            const auto& candidate = symbols->resources[i];
-            if (candidate.type != ::ResourceBinding::StorageBuffer ||
-                candidate.bindingIndex >= 32) continue;
-            if (contains(candidate.bindingIndex)) collisions.push_back(candidate.bindingIndex);
-        }
-        std::sort(collisions.begin(), collisions.end());
-        collisions.erase(std::unique(collisions.begin(), collisions.end()), collisions.end());
-        for (u32 i = 0; i < symbols->resources.count; ++i) {
-            const auto& candidate = symbols->resources[i];
-            if (candidate.type == ::ResourceBinding::StorageBuffer &&
-                candidate.bindingIndex < 32 &&
-                !std::binary_search(collisions.begin(), collisions.end(), candidate.bindingIndex))
-                occupied.push_back(candidate.bindingIndex);
-        }
-        for (u32 oldBinding : collisions) {
-            u32 replacement = 0;
-            while (contains(replacement)) ++replacement;
-            occupied.push_back(replacement);
-            if (oldBinding == resource.bindingIndex) return replacement;
-        }
-        return resource.bindingIndex;
-    }
-    if (ResolveResourceSet(resource) != config.descriptorSet) {
-        return resource.bindingIndex;
-    }
-
-    const u32 occupiedCount = GetVertexPullingBindingCount(config);
-    if (occupiedCount == 0) {
-        return resource.bindingIndex;
-    }
-
-    const u32 occupiedStart = config.baseBufferBinding;
-    if (resource.bindingIndex >= occupiedStart) {
-        return resource.bindingIndex + occupiedCount;
-    }
-
+    if (symbols) return PlanResourceBindings(config, symbols).Binding(resource);
+    if (ResolveResourceSet(resource) == config.descriptorSet && resource.bindingIndex >= config.baseBufferBinding)
+        return resource.bindingIndex + GetVertexPullingBindingCount(config);
     return resource.bindingIndex;
 }
 
@@ -493,6 +550,7 @@ inline std::vector<ReflectedResourceBinding> BuildResolvedResourceReflection(
 
     std::vector<ReflectedResourceBinding> bindings;
 
+    const auto slots = PlanResourceBindings(config, &symbols);
     auto appendResource = [&](const ArenaString& resourceName, u8 declaredIndex) {
         if (pass && !PassAllowsResource(*pass, resourceName.nameHash)) {
             return;
@@ -521,7 +579,7 @@ inline std::vector<ReflectedResourceBinding> BuildResolvedResourceReflection(
         binding.name = std::move(name);
         binding.type = resource.type;
         binding.set = ResolveResourceSet(resource);
-        binding.binding = ResolveResourceBindingIndex(resource, config, &symbols);
+        binding.binding = slots.Binding(resource);
         binding.stages = stages;
         binding.resourceIndex = declaredIndex;
         binding.bindingSlot = static_cast<u8>(resource.bindingIndex);
@@ -552,7 +610,7 @@ inline std::vector<ReflectedResourceBinding> BuildResolvedResourceReflection(
             binding.name = std::move(name);
             binding.type = resource.type;
             binding.set = ResolveResourceSet(resource);
-            binding.binding = ResolveResourceBindingIndex(resource, config, &symbols);
+            binding.binding = slots.Binding(resource);
             binding.stages = stages;
             binding.bindingSlot = static_cast<u8>(resource.bindingIndex);
             binding.arraySize = resource.type == ::ResourceBinding::Texture ? resource.arraySize : 0;

@@ -74,6 +74,12 @@ declaration blocks are supported when unused declarations can be removed and
 the referenced resources compacted into available slots. Referencing more than
 32 resources is diagnosed before backend emission.
 
+Metal shares buffer indices 0 through 30 across uniforms, storage buffers,
+and vertex-pulling streams. If a buffer falls outside that range, the compiler
+uses a free lower index when available. Moving a uniform can also move an
+image descriptor, including all elements of a texture array. Use the bindings
+reported for the compiled pass. Both stages use the same assignments.
+
 External uniform and storage-buffer types cannot contain `bool`, including
 boolean vectors and fields nested in structs or fixed arrays. Such declarations
 are rejected with a source diagnostic. Store a flag as `uint` and read it with

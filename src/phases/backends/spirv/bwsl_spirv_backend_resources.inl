@@ -10,37 +10,6 @@ static bool IsMatrixType(CoreType type) {
          type == CoreType::MAT4;
 }
 
-static u32 GetVertexPullingBindingCount(const SPIRVBuilder::VertexPullingConfig& config) {
-  switch (config.mode) {
-  case SPIRVBuilder::VertexInputMode::SeparateBuffers:
-    return static_cast<u32>(std::popcount(config.attributeMask));
-  case SPIRVBuilder::VertexInputMode::UnifiedWithOffsets:
-    return 2;
-  case SPIRVBuilder::VertexInputMode::Interleaved:
-  default:
-    return 0;
-  }
-}
-
-static u32 ResolveVertexPullingCollisionBinding(
-    const SPIRVBuilder::VertexPullingConfig& config, u32 resourceSet,
-    u32 binding) {
-  if (resourceSet != config.descriptorSet) {
-    return binding;
-  }
-
-  const u32 occupiedCount = GetVertexPullingBindingCount(config);
-  if (occupiedCount == 0) {
-    return binding;
-  }
-
-  if (binding >= config.baseBufferBinding) {
-    return binding + occupiedCount;
-  }
-
-  return binding;
-}
-
 bool SPIRVBuilder::FindResourceName(ResourceBinding::Type type,
                                     u32 bindingIndex, ArenaString *name) const {
   if (!symbols)
@@ -63,6 +32,17 @@ void SPIRVBuilder::EmitGLName(u32 id, GLNameKind kind, ArenaString source) {
 }
 
 void SPIRVBuilder::DeclareResources() {
+  ResourceReflectionConfig reflectionConfig;
+  reflectionConfig.vertexPullingMode = vertexPullingConfig.mode == VertexInputMode::SeparateBuffers
+      ? ResourceReflectionConfig::VertexPullingMode::SeparateBuffers
+      : vertexPullingConfig.mode == VertexInputMode::UnifiedWithOffsets
+          ? ResourceReflectionConfig::VertexPullingMode::UnifiedWithOffsets
+          : ResourceReflectionConfig::VertexPullingMode::Disabled;
+  reflectionConfig.attributeMask = vertexPullingConfig.attributeMask;
+  reflectionConfig.baseBufferBinding = vertexPullingConfig.baseBufferBinding;
+  reflectionConfig.descriptorSet = vertexPullingConfig.descriptorSet;
+  const auto bindings = PlanResourceBindings(reflectionConfig, symbols);
+
   // Declare resources based on IR analysis results
   // Each uniform binding in BWSL is a single typed value
   // (resources.modelMatrix, etc.) We create a struct wrapper for each to
@@ -169,9 +149,7 @@ void SPIRVBuilder::DeclareResources() {
     }
 
     u32 set_val[] = {0};
-    u32 actualBinding =
-        ResolveVertexPullingCollisionBinding(vertexPullingConfig, set_val[0],
-                                            binding);
+    u32 actualBinding = bindings.set0[binding];
     u32 bind_val[] = {actualBinding};
     EmitDecoration(var_id, spv::DecorationDescriptorSet, set_val, 1);
     EmitDecoration(var_id, spv::DecorationBinding, bind_val, 1);
@@ -238,7 +216,7 @@ void SPIRVBuilder::DeclareResources() {
     u32 ops[] = {pointerType, variable, spv::StorageClassUniformConstant};
     EmitToSection(&globals, spv::OpVariable, ops, 3);
     u32 set = 0;
-    u32 resolved = ResolveVertexPullingCollisionBinding(vertexPullingConfig, set, binding);
+    u32 resolved = bindings.set0[binding];
     EmitDecoration(variable, spv::DecorationDescriptorSet, &set, 1);
     EmitDecoration(variable, spv::DecorationBinding, &resolved, 1);
     // A one-to-one pair stays a combined image, so GLSL declares it under
@@ -512,19 +490,7 @@ void SPIRVBuilder::DeclareResources() {
       }
 
       u32 set_val[] = {1};
-      ResourceReflectionConfig reflectionConfig;
-      reflectionConfig.vertexPullingMode = vertexPullingConfig.mode == VertexInputMode::SeparateBuffers
-          ? ResourceReflectionConfig::VertexPullingMode::SeparateBuffers
-          : vertexPullingConfig.mode == VertexInputMode::UnifiedWithOffsets
-              ? ResourceReflectionConfig::VertexPullingMode::UnifiedWithOffsets
-              : ResourceReflectionConfig::VertexPullingMode::Disabled;
-      reflectionConfig.attributeMask = vertexPullingConfig.attributeMask;
-      reflectionConfig.baseBufferBinding = vertexPullingConfig.baseBufferBinding;
-      reflectionConfig.descriptorSet = vertexPullingConfig.descriptorSet;
-      ResourceData storageResource;
-      storageResource.type = ResourceBinding::StorageBuffer;
-      storageResource.bindingIndex = binding;
-      u32 actualBinding = ResolveResourceBindingIndex(storageResource, reflectionConfig, symbols);
+      u32 actualBinding = bindings.storage[binding];
       u32 bind_val[] = {actualBinding};
       EmitDecoration(ssbo_var_id, spv::DecorationDescriptorSet, set_val, 1);
       EmitDecoration(ssbo_var_id, spv::DecorationBinding, bind_val, 1);
@@ -583,9 +549,7 @@ void SPIRVBuilder::DeclareResources() {
       }
 
       u32 set_val[] = {0};
-      u32 actualBinding =
-          ResolveVertexPullingCollisionBinding(vertexPullingConfig, set_val[0],
-                                              binding);
+      u32 actualBinding = bindings.set0[binding];
       u32 bind_val[] = {actualBinding};
       EmitDecoration(img_var_id, spv::DecorationDescriptorSet, set_val, 1);
       EmitDecoration(img_var_id, spv::DecorationBinding, bind_val, 1);

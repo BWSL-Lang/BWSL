@@ -4,8 +4,46 @@
 #undef main
 #include "core/bwsl_compiler_service_core.h"
 #include <cassert>
+#include <set>
+
+// Service clients can choose the pulling set and start index. Try layouts
+// on either side of Metal's capacity, including a start inside an array.
+static void CheckResourceBindings() {
+    ResourceData resources[24]{};
+    resources[0].type = ResourceBinding::Texture;
+    resources[0].arraySize = 3;
+    for (u32 i = 1; i < 24; ++i) {
+        resources[i].type = i % 2 ? ResourceBinding::UniformBuffer : ResourceBinding::StorageBuffer;
+        resources[i].bindingIndex = i + 8;
+    }
+    SymbolTableData table{};
+    table.resources.data = resources;
+    table.resources.count = 24;
+    ResourceReflectionConfig config;
+    config.vertexPullingMode = ResourceReflectionConfig::VertexPullingMode::SeparateBuffers;
+    for (u32 count = 0; count <= 16; ++count) {
+        config.attributeMask = static_cast<u16>((1u << count) - 1);
+        for (u32 base : {0u, 2u, 10u}) for (u32 set : {0u, 1u}) {
+            config.baseBufferBinding = base;
+            config.descriptorSet = set;
+            const auto plan = PlanResourceBindings(config, &table);
+            assert(plan.set0[1] == plan.set0[0] + 1 && plan.set0[2] == plan.set0[0] + 2);
+            std::set<u32> buffers;
+            for (u32 i = 0; i < count; ++i) buffers.insert(base + i);
+            for (u32 i = 1; i < 24; ++i) {
+                const u32 binding = plan.Binding(resources[i]);
+                buffers.insert(binding);
+                if (resources[i].type == ResourceBinding::UniformBuffer)
+                    assert(binding < plan.set0[0] || binding >= plan.set0[0] + 3);
+            }
+            assert(buffers.size() == count + 23);
+            assert((*buffers.rbegin() >= 31) == (buffers.size() > 31));
+        }
+    }
+}
 
 int main(int argc, char** argv) {
+    CheckResourceBindings();
     assert(argc == 2);
     std::filesystem::path dir = argv[1];
     std::filesystem::create_directories(dir);
