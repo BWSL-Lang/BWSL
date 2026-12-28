@@ -13,7 +13,7 @@ Primary implementation sources:
 The current source language includes these built-in scalar, vector, and matrix
 type spellings:
 
-- `bool`
+- `bool`, `bool2`, `bool3`, `bool4`
 - `int`, `int2`, `int3`, `int4`
 - `uint`, `uint2`, `uint3`, `uint4`
 - `float`, `float2`, `float3`, `float4`
@@ -38,6 +38,14 @@ The scalar constructors `bool`, `int`, `uint`, and `float` take exactly one
 scalar argument. Select a component before converting a vector or matrix
 to a scalar. Explicit conversion from `bool` gives zero for `false` and one
 for `true`. Conversion to `bool` uses the same zero test as a condition.
+
+Vector constructors take scalars and vectors. A lone scalar fills every
+lane. A lone vector can have the target width or be wider, in which case
+the constructor keeps its leading lanes. Multiple arguments must supply
+exactly the target width in total. Each component converts independently,
+including the boolean lanes of a comparison mask. A numeric lane converts
+to `false` when zero and `true` otherwise. For example,
+`int2(float3(1.5, 2.5, 3.5))` produces `int2(1, 2)`.
 
 Matrix constructors accept one numeric scalar (the diagonal), one matrix
 (conversion or resize), exactly one float-vector column per column of the

@@ -1,0 +1,26 @@
+pipeline VectorConstructorConversions {
+    resources { output: buffer<uint> }
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            int4 x = int4(int(i), 1, 2, 3);
+
+            // Truncate a mask, then convert each remaining lane to zero or one.
+            int2 a = int2(x > int4(1, 0, 2, 4));
+            resources.output[i] = uint(a.x + 2 * a.y);
+
+            // A mask can also contribute just part of the target vector.
+            float4 b = float4(x.xy == int2(1, 1), float2(x));
+            resources.output[4u + i] = uint(b.x + 2.0 * b.y + 4.0 * b.z + 8.0 * b.w);
+
+            uint3 c = uint3(float4(float(i) + 0.75, 2.75, 3.5, 40.0));
+            resources.output[8u + i] = c.x + 10u * c.y + 100u * c.z;
+
+            bool2 low = bool2(int3(int(i) - 1, 0, 7));
+            bool4 mask = bool4(low, float(i) - 2.0, i);
+            uint4 d = uint4(mask);
+            resources.output[12u + i] = d.x + 2u * d.y + 4u * d.z + 8u * d.w;
+        }
+    }
+}

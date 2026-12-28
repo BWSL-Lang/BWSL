@@ -1139,21 +1139,18 @@ inline u16 IRLowering::EnsureBoolCondition(u16 condReg, NodeRef expr, u16 boolRe
     return condReg;
   }
 
-  if (boolReg == IR::UnusedOperand) boolReg = AllocateRegister();
-  SetRegisterType(boolReg, CoreType::BOOL);
+  return NumberToBool(boolReg, condReg);
+}
 
-  if (mask(condType) & TypeMasks::FLOAT_TYPES) {
-    u16 zero = builder.EmitConstant(0.0f);
-    builder.EmitInstruction(OP_FNE, boolReg, condReg, zero);
-  } else if (mask(condType) & TypeMasks::UINT_TYPES) {
-    u16 zero = EmitConstantUint(0);
-    builder.EmitInstruction(OP_INE, boolReg, condReg, zero);
-  } else {
-    u16 zero = EmitConstantInt(0);
-    builder.EmitInstruction(OP_INE, boolReg, condReg, zero);
-  }
-
-  return boolReg;
+inline u16 IRLowering::NumberToBool(u16 dest, u16 value) {
+  const CoreType source = GetRegisterType(value);
+  const u32 width = GetVectorDimension(source);
+  if (dest == IR::UnusedOperand) dest = AllocateRegister();
+  SetRegisterType(dest, GetVectorType(CoreType::BOOL, width));
+  const OpCode op = GetScalarComponentType(source) == CoreType::FLOAT ? OP_FNE : OP_INE;
+  const u16 zero = EmitZeroConstant(source);
+  builder.EmitInstruction(op, dest, value, zero);
+  return dest;
 }
 
 inline u16 IRLowering::CombineLoopCondition(u16 condReg) {

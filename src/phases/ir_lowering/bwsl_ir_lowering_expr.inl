@@ -620,6 +620,21 @@ inline u16 IRLowering::SplatScalar(u16 scalar, CoreType vectorType) {
   return splat;
 }
 
+// A comparison mask selects zero or one independently for each lane.
+inline u16 IRLowering::BoolToNumber(u16 dest, u16 value, CoreType numericType) {
+  const CoreType component = GetScalarComponentType(numericType);
+  u16 zero = EmitZeroConstant(component);
+  u16 one = component == CoreType::FLOAT ? builder.EmitConstant(1.0f)
+          : component == CoreType::INT ? EmitConstantInt(1) : EmitConstantUint(1);
+  if (component != numericType) {
+    zero = SplatScalar(zero, numericType);
+    one = SplatScalar(one, numericType);
+  }
+  builder.EmitInstruction(OP_SELECT, dest, zero, one, value);
+  SetRegisterType(dest, numericType);
+  return dest;
+}
+
 inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
   const UnaryOpData &unop = ast->GetUnaryOp(ref);
   if (unop.op == UnaryOpType::ADDRESS_OF) {
@@ -1314,20 +1329,26 @@ inline u16 IRLowering::CaptureOperand(u16 value) {
   return copy;
 }
 
+// Shuffle the leading lanes before any component conversion. The shuffle
+// mask packs component indices in nibbles, and the result type sets the width.
+inline void IRLowering::TruncateVector(u16 dest, u16 value, CoreType vectorType) {
+  u32 shuffle = 0;
+  for (u32 i = 0; i < GetVectorDimension(vectorType); ++i) shuffle |= i << (i * 4);
+  builder.EmitInstruction(OP_VEC_SHUFFLE, dest, value, value);
+  program.metadata[builder.currentInstruction - 1] = shuffle;
+  SetRegisterType(dest, vectorType);
+}
+
 // Keep the leading lanes or pad a float vector with zeros. Matrix columns
 // and direction vectors both use this conversion.
 inline void IRLowering::ResizeFloatVector(u16 dest, u16 value, CoreType vectorType) {
   const u32 from = GetVectorDimension(GetRegisterType(value));
   const u32 to = GetVectorDimension(vectorType);
-  SetRegisterType(dest, vectorType);
   if (to < from) {
-    // OP_VEC_SHUFFLE packs indices in nibbles. Its result type gives the width.
-    u32 shuffle = 0;
-    for (u32 i = 0; i < to; i++) shuffle |= i << (i * 4);
-    builder.EmitInstruction(OP_VEC_SHUFFLE, dest, value, value);
-    program.metadata[builder.currentInstruction - 1] = shuffle;
+    TruncateVector(dest, value, vectorType);
     return;
   }
+  SetRegisterType(dest, vectorType);
   // OP_VEC_CONSTRUCT takes one scalar operand per lane, including in
   // unoptimized IR consumed directly by the WGSL backend.
   u16 lanes[4] = {IR::UnusedOperand, IR::UnusedOperand, IR::UnusedOperand, IR::UnusedOperand};

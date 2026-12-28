@@ -2520,32 +2520,9 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     // OpCompositeConstruct can take mixed vectors and scalars
     // Handle scalar broadcast: float3(x) -> OpCompositeConstruct %v3float %x %x
     // %x
+    const u32 requiredComponents = CoreTypeScalarComponentCount(resultType);
     if (inputCount == 0) {
       // No operands provided: emit a zero vector to ensure a defined ID
-      u32 requiredComponents = 1;
-      switch (resultType) {
-      case CoreType::FLOAT2:
-      case CoreType::INT2:
-      case CoreType::UINT2:
-      case CoreType::BOOL2:
-        requiredComponents = 2;
-        break;
-      case CoreType::FLOAT3:
-      case CoreType::INT3:
-      case CoreType::UINT3:
-      case CoreType::BOOL3:
-        requiredComponents = 3;
-        break;
-      case CoreType::FLOAT4:
-      case CoreType::INT4:
-      case CoreType::UINT4:
-      case CoreType::BOOL4:
-        requiredComponents = 4;
-        break;
-      default:
-        break;
-      }
-
       CoreType desiredScalarType = GetScalarComponentType(resultType);
       u32 zeroId = 0;
       if (desiredScalarType == CoreType::FLOAT) {
@@ -2573,31 +2550,6 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     }
 
     if (inputCount > 0) {
-      // Determine required component count for target vector type
-      u32 requiredComponents = 1;
-      switch (resultType) {
-      case CoreType::FLOAT2:
-      case CoreType::INT2:
-      case CoreType::UINT2:
-      case CoreType::BOOL2:
-        requiredComponents = 2;
-        break;
-      case CoreType::FLOAT3:
-      case CoreType::INT3:
-      case CoreType::UINT3:
-      case CoreType::BOOL3:
-        requiredComponents = 3;
-        break;
-      case CoreType::FLOAT4:
-      case CoreType::INT4:
-      case CoreType::UINT4:
-      case CoreType::BOOL4:
-        requiredComponents = 4;
-        break;
-      default:
-        break;
-      }
-
       CoreType desiredScalarType = GetScalarComponentType(resultType);
 
       // A vector of scalar constants is a module-scope constant. That keeps
@@ -2692,42 +2644,8 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
         if (op_reg == 0xFFFF)
           continue;
 
-                // Check the type of this operand
-                CoreType opType = CoreType::FLOAT;
-                if (IR::IsBoolConstant(op_reg)) {
-                    opType = CoreType::BOOL;
-                } else if (IR::IsFloatConstant(op_reg)) {
-                    opType = CoreType::FLOAT;
-                } else if (IR::IsIntConstant(op_reg)) {
-                    opType = CoreType::INT;
-                } else if (IR::IsUintConstant(op_reg)) {
-                    opType = CoreType::UINT;
-                } else if (ir->registerTypes && op_reg < ir->registerCount) {
-                    opType = static_cast<CoreType>(ir->registerTypes[op_reg]);
-                }
-
-        // Determine how many components this operand contributes
-        u32 opComponents = 1;
-        switch (opType) {
-        case CoreType::FLOAT2:
-        case CoreType::INT2:
-        case CoreType::UINT2:
-          opComponents = 2;
-          break;
-        case CoreType::FLOAT3:
-        case CoreType::INT3:
-        case CoreType::UINT3:
-          opComponents = 3;
-          break;
-        case CoreType::FLOAT4:
-        case CoreType::INT4:
-        case CoreType::UINT4:
-          opComponents = 4;
-          break;
-        default:
-          break;
-        }
-
+        const CoreType opType = GetOperandType(op_reg);
+        const u32 opComponents = CoreTypeScalarComponentCount(opType);
         CoreType opScalarType = GetScalarComponentType(opType);
         // If type is CUSTOM or unknown, use it as-is without conversion
         // (CUSTOM types shouldn't be components of vectors)
@@ -2965,17 +2883,11 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     if (ir->registerTypes && dest_reg < ir->registerCount) {
       destType = static_cast<CoreType>(ir->registerTypes[dest_reg]);
     }
-    u32 numComponents = 4;
-    if (destType == CoreType::FLOAT3 || destType == CoreType::INT3 ||
-        destType == CoreType::UINT3) {
-      numComponents = 3;
-    } else if (destType == CoreType::FLOAT2 || destType == CoreType::INT2 ||
-               destType == CoreType::UINT2) {
-      numComponents = 2;
-    } else if (destType == CoreType::FLOAT || destType == CoreType::INT ||
-               destType == CoreType::UINT || destType == CoreType::BOOL) {
-      // Single component: use OpCompositeExtract instead of OpVectorShuffle
-      numComponents = 1;
+    // A boolean mask has exactly the same shuffle width as a numeric vector.
+    const u32 numComponents = CoreTypeScalarComponentCount(
+        CoreTypeScalarType(destType) == CoreType::INVALID ? GetOperandType(src0_reg) : destType);
+    if (numComponents == 1) {
+      // A single lane needs OpCompositeExtract.
       u32 idx = shuffleMask & 0xF;
       u32 result_type = GetTypeId(destType);
       if (currentFunctionSize + 5 > currentFunctionCapacity) {
@@ -2988,19 +2900,6 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       currentFunction[currentFunctionSize++] = (idx < 4) ? src0_id : src1_id;
       currentFunction[currentFunctionSize++] = (idx < 4) ? idx : (idx - 4);
       break;
-    } else if (destType == CoreType::CUSTOM || destType == CoreType::ENUM ||
-               destType == CoreType::INVALID || destType == CoreType::VOID) {
-      // For unknown types, try to infer from source vector type
-      if (ir->registerTypes && src0_reg < ir->registerCount) {
-        CoreType src0Type = static_cast<CoreType>(ir->registerTypes[src0_reg]);
-        if (src0Type == CoreType::FLOAT3 || src0Type == CoreType::INT3 ||
-            src0Type == CoreType::UINT3) {
-          numComponents = 3;
-        } else if (src0Type == CoreType::FLOAT2 || src0Type == CoreType::INT2 ||
-                   src0Type == CoreType::UINT2) {
-          numComponents = 2;
-        }
-      }
     }
 
     u32 result_type = GetResultType(dest_reg, src0_reg);

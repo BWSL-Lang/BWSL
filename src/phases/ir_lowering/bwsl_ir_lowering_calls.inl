@@ -1389,13 +1389,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         if (constructedType == CoreType::BOOL)
           return EnsureBoolCondition(value, call.arguments[0], dest);
 
-        const u16 zero = EmitZeroConstant(constructedType);
-        const u16 one = constructedType == CoreType::FLOAT ? builder.EmitConstant(1.0f)
-                      : constructedType == CoreType::INT ? EmitConstantInt(1)
-                                                        : EmitConstantUint(1);
-        builder.EmitInstruction(OP_SELECT, dest, zero, one, value);
-        SetRegisterType(dest, constructedType);
-        return dest;
+        return BoolToNumber(dest, value, constructedType);
       } else if (constructedType == CoreType::MAT2 ||
                  constructedType == CoreType::MAT3 ||
                  constructedType == CoreType::MAT4) {
@@ -1565,51 +1559,62 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref) {
         program.metadata[builder.currentInstruction - 1] = numColumns;
         SetRegisterType(dest, constructedType);
       } else {
-        // Validate component arity: a single scalar splats and a single
-        // wider vector truncates; any other argument list must cover the
-        // target component count exactly. Without this, float4(1.0, 2.0,
-        // 3.0) silently zero-pads the missing lane.
-        {
-          u32 targetWidth = GetVectorDimension(constructedType);
-          u32 providedComponents = 0;
-          // An argument that already failed to lower (e.g. an unresolved
-          // call) has no type and would count as one component, turning
-          // its error into a misleading arity error as well.
-          bool hasFailedArg = false;
-          for (u32 i = 0; i < argCount; i++) {
-            CoreType argType = GetRegisterType(args[i]);
-            hasFailedArg |= argType == CoreType::INVALID;
-            providedComponents += GetVectorDimension(argType);
+        // A single scalar splats and a single wider vector truncates.
+        // Every other argument list has to fill the target exactly.
+        const u32 width = GetVectorDimension(constructedType);
+        u32 components = 0;
+        for (u32 i = 0; i < argCount; ++i) {
+          const CoreType type = GetRegisterType(args[i]);
+          if (type == CoreType::INVALID && hadError) return IR::UnusedOperand;
+          if (CoreTypeScalarType(type) == CoreType::INVALID ||
+              GetResourceHandleType(call.arguments[i], args[i]) != CoreType::INVALID) {
+            ReportErrorAt(call.arguments[i], "Error: vector constructor requires numeric or bool components\n");
+            SetRegisterType(dest, CoreType::INVALID);
+            return dest;
           }
-          if (hasFailedArg && hadError) {
-            return 0;
-          }
-          bool validArity;
-          if (argCount == 1) {
-            validArity = providedComponents == 1 ||
-                         providedComponents >= targetWidth;
-          } else {
-            validArity = providedComponents == targetWidth;
-          }
-          if (targetWidth > 1 && !validArity) {
-            char msg[160];
-            snprintf(msg, sizeof(msg),
-                     "Error: vector constructor expects %u components, got "
-                     "%u\n",
-                     targetWidth, providedComponents);
-            ReportError(msg);
-            return 0;
-          }
+          components += GetVectorDimension(type);
+        }
+        const bool valid = argCount == 1 ? components == 1 || components >= width
+                                         : components == width;
+        if (width > 1 && !valid) {
+          char msg[160];
+          snprintf(msg, sizeof(msg), "Error: vector constructor expects %u components, got %u\n",
+                   width, components);
+          ReportErrorAt(ref, msg);
+          SetRegisterType(dest, CoreType::INVALID);
+          return dest;
         }
 
-        // Vector type constructor - emit OP_VEC_CONSTRUCT with up to 4
-        // operands Use 0xFFFF as sentinel for unused operands
-        u16 op0 = argCount > 0 ? args[0] : 0xFFFF;
-        u16 op1 = argCount > 1 ? args[1] : 0xFFFF;
-        u16 op2 = argCount > 2 ? args[2] : 0xFFFF;
-        u16 op3 = argCount > 3 ? args[3] : 0xFFFF;
-        builder.EmitInstruction(OP_VEC_CONSTRUCT, dest, op0, op1, op2, op3);
-        // Store arg count in metadata for SPIR-V backend
+        if (argCount == 1 && components > width && width > 1) {
+          const CoreType source = GetScalarComponentType(GetRegisterType(args[0]));
+          const CoreType narrow = GetVectorType(source, width);
+          const u16 narrowed = narrow == constructedType ? dest : AllocateRegister();
+          TruncateVector(narrowed, args[0], narrow);
+          if (narrowed == dest) return dest;
+          args[0] = narrowed;
+        }
+        // Numeric casts are supported by OP_VEC_CONSTRUCT. Converting
+        // between a boolean mask and a number needs a comparison or select
+        // with the same width as the source, including for mixed lists.
+        const CoreType component = GetScalarComponentType(constructedType);
+        for (u32 i = 0; i < argCount; ++i) {
+          const CoreType type = GetRegisterType(args[i]);
+          const bool toBool = component == CoreType::BOOL;
+          if (toBool == (GetScalarComponentType(type) == CoreType::BOOL)) continue;
+          const u32 count = GetVectorDimension(type);
+          if (count == 1) {
+            const u16 constant = TryConvertScalarConstant(args[i], component);
+            if (constant != IR::UnusedOperand) {
+              args[i] = constant;
+              continue;
+            }
+          }
+          const u16 target = count == width ? dest : AllocateRegister();
+          args[i] = toBool ? NumberToBool(target, args[i])
+                           : BoolToNumber(target, args[i], GetVectorType(component, count));
+          if (target == dest) return dest;
+        }
+        builder.EmitInstruction(OP_VEC_CONSTRUCT, dest, args[0], args[1], args[2], args[3]);
         program.metadata[builder.currentInstruction - 1] = argCount;
         SetRegisterType(dest, constructedType);
         RecordConstantVector(dest);
