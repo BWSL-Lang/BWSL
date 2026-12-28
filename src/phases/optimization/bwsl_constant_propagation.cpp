@@ -1595,7 +1595,10 @@ static bool IsLoopValueOp(u16 op) {
 constexpr u32 LOOP_EVALUATION_BUDGET = 1 << 16;
 
 static bool Dominates(const CFG* cfg, u32 dominator, u32 block) {
-    while (block < cfg->blockCount) {
+    // A strict dominator is an ancestor in the DFS tree and therefore
+    // finishes later in postorder. This rejects forward edges immediately
+    // when looking for loop headers in a long chain of branches.
+    while (block < cfg->blockCount && cfg->postorderIndex[block] <= cfg->postorderIndex[dominator]) {
         if (block == dominator) return true;
         u32 parent = cfg->immediateDominators[block];
         if (parent == block) return false;
@@ -1872,11 +1875,12 @@ static void PropagateWithLoops(ConstantPropagationData* data) {
                 anyFolded = true;
             }
         }
-        if (!anyFolded) break;
+        // Without a change the ranges computed above are already current.
+        if (!anyFolded) return;
         ResetPropagation(data);
         Propagate(data);
     }
-    // Ranges for the rewrites, from the final propagation.
+    // The final round folded something and reached the iteration cap.
     ComputeRanges(data);
 }
 
