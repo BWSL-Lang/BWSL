@@ -2696,25 +2696,6 @@ inline NodeRef IRLowering::TryResolveGenericFunction(const FunctionCallData &cal
     return NodeRef::Null();
   }
 
-  // Determine return type for the specialized function
-  CoreType returnType = ast->GetFunction(srcFuncRef).returnType;
-  if (gfn->returnMatchesParam >= 0 &&
-      static_cast<u32>(gfn->returnMatchesParam) < argCount) {
-    // Return type matches a parameter's type
-    returnType = argTypes[static_cast<u32>(gfn->returnMatchesParam)];
-  } else if (gfn->returnConstraint != 0) {
-    // Return type is a constraint - use the first matching substitution
-    for (u32 i = 0; i < subCount; i++) {
-      if (substitutions[i].constraintHash == gfn->returnTypeName.nameHash) {
-        returnType = substitutions[i].coreType;
-        break;
-      }
-    }
-  }
-
-  // Update the specialized function's return type
-  ast->GetFunction(specializedFunc).returnType = returnType;
-
   // Register the specialization
   mutableSymbols->specializationRegistry.Register(
       gfn->nameHash, specHash,

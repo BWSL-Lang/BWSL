@@ -889,10 +889,7 @@ namespace {
         const FunctionDeclData& decl,
         NodeRef functionRef,
         const std::vector<TypeMask>& constraintMasks,
-        const std::vector<bool>& isConstrained,
-        const ArenaString& returnTypeName,
-        TypeMask returnConstraint,
-        s32 returnMatchesParam
+        const std::vector<bool>& isConstrained
     ) {
         GenericFunctionData gfn;
         gfn.name = decl.name;
@@ -911,11 +908,6 @@ namespace {
             info.isPointer = IsPointerParameter(decl, i);
             gfn.parameters.Push(arena, info);
         }
-
-        // Set return type info
-        gfn.returnTypeName = returnTypeName;
-        gfn.returnConstraint = returnConstraint;
-        gfn.returnMatchesParam = returnMatchesParam;
 
         SymbolTable::AddGenericFunction(table, gfn);
     }

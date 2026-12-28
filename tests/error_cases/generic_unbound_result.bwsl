@@ -1,0 +1,8 @@
+pipeline InvalidGenericResult {
+    constraint Num = float | int;
+    constraint Other = float | uint;
+
+    unbound :: (Num x) -> Other { return x; }
+
+    pass "P" { compute "C" [1, 1, 1] { } }
+}

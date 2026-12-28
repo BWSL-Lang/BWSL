@@ -829,8 +829,21 @@ genericAdd :: (FloatVectors a, FloatVectors b) -> FloatVectors {
 }
 ```
 
-This supports specialization over allowed concrete types, and the current test
-suite exercises it heavily.
+The argument types determine the concrete types for a call. A constraint used
+as the result type must also appear on a parameter. Inside the function, use
+that constraint for local declarations, array elements, and constructors.
+
+```bwsl
+addOne :: (Scalars x) -> Scalars {
+    Scalars[2] terms = {x, Scalars(1)};
+    Scalars total = Scalars(0);
+    for (Scalars term in terms) { total += term; }
+    return total;
+}
+```
+
+`addOne(2)` returns the integer `3`. With a floating-point argument,
+`addOne(2.5)` returns `3.5`.
 
 ### Type-pattern dispatch
 

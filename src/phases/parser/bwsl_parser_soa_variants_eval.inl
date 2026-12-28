@@ -1062,13 +1062,17 @@ NodeRef Parser::ParseForStatement(bool isEval) {
         u32 line = loc.line;
         u32 col = loc.column;
 
+        const bool constrainedIterator = Check(TokenType::IDENTIFIER) &&
+            stream->GetType(PeekNext()) == TokenType::IDENTIFIER &&
+            SymbolTable::LookupConstraint(&symbolTable,
+                ArenaString::Make(sourceBase(), stream->GetOffset(current), stream->GetLength(current)));
         if (Check(TokenType::IDENTIFIER) && stream->GetType(PeekNext()) == TokenType::IN) {
             // A declaration name must not fold to an outer constant.
             Advance();
             ArenaString name = ArenaString::Make(sourceBase(), stream->GetOffset(previous),
                                                   stream->GetLength(previous));
             firstPart = ASTFactory::MakeIdentifier(ast, name, line, col);
-        } else if (CheckMask(TokenMasks::CORE_TYPES)) {
+        } else if (CheckMask(TokenMasks::CORE_TYPES) || constrainedIterator) {
             Advance(); // consume type
             TokenType varType = static_cast<TokenType>(stream->GetType(previous));
             std::string typeStr(stream->GetValue(previous));

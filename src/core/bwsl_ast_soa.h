@@ -1815,10 +1815,18 @@ namespace ASTClone {
         NodeRef clonedInit = src.initializer.IsValid() ? CloneNode(ctx, src.initializer) : NodeRef::Null();
 
         if (src.isConst) ctx.ast->CopyFoldedOperand(src.initializer, clonedInit);
+        // Array loads and pointer projections use the element hash directly.
+        // Specialize that metadata along with the written declaration type.
+        u32 elementHash = src.arrayElementTypeHash;
+        if (elementHash) {
+            if (const auto* element = ctx.FindSubstitution(elementHash))
+                elementHash = element->concreteType.nameHash;
+        }
         NodeRef newVar = ASTFactory::MakeVariableDecl(ctx.ast, src.name, newType, clonedInit, src.isConst,
                                                       line, col, src.storageClass, src.arrayDimensions,
-                                                      src.arrayLength, src.arrayElementTypeHash);
+                                                      src.arrayLength, elementHash);
         VariableDeclData& newData = ctx.ast->GetVariableDecl(newVar);
+        newData.isEval = src.isEval;
         newData.typePosition = src.typePosition;
         newData.namePosition = src.namePosition;
         newData.arraySizes = src.arraySizes;
@@ -1991,8 +1999,17 @@ namespace ASTClone {
             case ASTNodeType::VARIABLE_DECL:
                 return CloneVariableDecl(ctx, node);
 
-            case ASTNodeType::FUNCTION_CALL:
-                return CloneFunctionCall(ctx.ast, node, [&](NodeRef child) { return CloneNode(ctx, child); });
+            case ASTNodeType::FUNCTION_CALL: {
+                NodeRef copy = CloneFunctionCall(ctx.ast, node, [&](NodeRef child) { return CloneNode(ctx, child); });
+                auto& call = ctx.ast->GetFunctionCall(copy);
+                // A constraint can name a constructor. A method or module
+                // function with the same spelling is not a type reference.
+                if (!(call.flags & (FunctionCallFlags::IS_METHOD_CALL | FunctionCallFlags::IS_MODULE_FUNCTION |
+                                    FunctionCallFlags::IS_INTRINSIC))) {
+                    call.name = ctx.SubstituteType(call.name);
+                }
+                return copy;
+            }
 
             case ASTNodeType::RETURN:
                 return CloneReturn(ctx, node);
@@ -2058,7 +2075,7 @@ namespace ASTClone {
         u32 substitutionCount,
         const std::string& mangledName
     ) {
-        const FunctionDeclData& src = ast->GetFunction(srcFuncRef);
+        const FunctionDeclData src = ast->GetFunction(srcFuncRef);
         u32 line = ast->GetLine(srcFuncRef);
         u32 col = ast->GetColumn(srcFuncRef);
 
@@ -2069,18 +2086,13 @@ namespace ASTClone {
         ctx.substitutions = substitutions;
         ctx.substitutionCount = substitutionCount;
 
-        // Determine return type - substitute if needed
-        CoreType returnType = src.returnType;
-        for (u32 i = 0; i < substitutionCount; i++) {
-            // If return type was a constraint, use the concrete type
-            // This is a simplification - we might need to check the original return type name
-            // For now, we leave the return type as-is since we set it during instantiation
-        }
-
-        // Create new function
-        NodeRef newFunc = ASTFactory::MakeFunction(ast, mangledName, returnType, line, col);
+        const auto* result = ctx.FindSubstitution(src.returnTypeNameHash);
+        NodeRef newFunc = ASTFactory::MakeFunction(ast, mangledName,
+            result ? result->coreType : src.returnType, line, col);
         FunctionDeclData& dst = ast->GetFunction(newFunc);
 
+        dst.returnTypeNameHash = result ? result->concreteType.nameHash : src.returnTypeNameHash;
+        dst.returnTypeHash = result ? 0 : src.returnTypeHash;
         dst.isEval = src.isEval;
         dst.parameterPositions = src.parameterPositions;
         dst.parameterArraySizes = src.parameterArraySizes;

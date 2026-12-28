@@ -486,6 +486,7 @@ ERROR_CASE_TESTS = {
     "collection_iterator_name.bwsl": "Expected a collection iterator name",
     "collection_iterator_type.bwsl": "a collection iterator must match the element type",
     "collection_iterator_init.bwsl": "a collection iterator must match the element type",
+    "generic_unbound_result.bwsl": "A constrained return type must match a parameter constraint",
     "loop_count_float.bwsl": "a loop count must be an int or uint scalar",
     "loop_count_bool.bwsl": "a loop count must be an int or uint scalar",
     "loop_count_vector.bwsl": "a loop count must be an int or uint scalar",

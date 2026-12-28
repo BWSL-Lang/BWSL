@@ -1,0 +1,38 @@
+pipeline GenericNamedResult {
+    constraint Num = float | int;
+    resources { output: buffer<float> }
+
+    enum Mode : uint {
+        Dim = 0u,
+        Bright = 1u,
+
+        score :: () -> float {
+            Dim: 2.0
+            Bright: 8.0
+        }
+    }
+
+    struct Offset {
+        float value;
+        Num :: (float x) -> float { return x + value; }
+    }
+
+    classify :: (Num x) -> Mode {
+        if (x > Num(1)) { return Mode::Bright; }
+        return Mode::Dim;
+    }
+
+    adjust :: (Num x) -> float {
+        Offset offset = Offset(0.5);
+        // A method named Num must keep its spelling.
+        return offset.Num(float(x));
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            resources.output[i] = classify(int(i)).score() + adjust(float(i));
+        }
+    }
+}
