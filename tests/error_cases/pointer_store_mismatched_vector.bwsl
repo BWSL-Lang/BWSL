@@ -1,0 +1,12 @@
+pipeline Pointers {
+    resources { output: buffer<uint> }
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            float2 x = float2(0.0);
+            float2^ p = ^x;
+            p^ = float3(1.0);
+            resources.output[0] = uint(x.x);
+        }
+    }
+}

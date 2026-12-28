@@ -1,0 +1,24 @@
+// Storing through a pointer applies the same scalar conversions as assignment.
+pipeline PointerStoreConversion {
+    resources { output: buffer<float> }
+
+    writeFloat :: (float^ dst, int n) -> void {
+        dst^ = n;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            float a = 0.0;
+            float^ p = ^a;
+            p^ = 42;
+            float b = 0.0;
+            writeFloat(^b, int(i) - 2);
+            int c = 0;
+            int^ q = ^c;
+            q^ = float(i) + 1.75;
+            resources.output[i] = a + b * 10.0 + float(c);
+        }
+    }
+}

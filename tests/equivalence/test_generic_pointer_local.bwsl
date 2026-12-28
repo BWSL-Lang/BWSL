@@ -1,0 +1,25 @@
+// Specialization must substitute Num^ as well as Num, including when a
+// pointer's first binding is an assignment after its declaration.
+pipeline PointerLocal {
+    constraint Num = float | int;
+    resources { output: buffer<float> }
+
+    twice :: (Num^ a) -> void {
+        Num^ alias = a;
+        Num^ deferred;
+        deferred = alias;
+        deferred^ = alias^ + alias^;
+    }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [4, 1, 1] {
+            uint i = input.global_id.x;
+            int x = int(i);
+            float y = float(i) + 0.25;
+            twice(^x);
+            twice(^y);
+            resources.output[i] = float(x) * 10.0 + y;
+        }
+    }
+}

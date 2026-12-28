@@ -2210,6 +2210,17 @@ namespace ASTClone {
 
         // Substitute type if it's a constrained type
         ArenaString newType = ctx.SubstituteType(src.type);
+        // A local pointer carries the caret in its type name. Specialize
+        // the pointee just as we do for the enclosing function's parameters.
+        if (newType == src.type && ctx.substitutionCount) {
+            std::string name = src.type.ToString();
+            if (name.ends_with('^')) {
+                name.pop_back();
+                if (const auto* sub = ctx.FindSubstitution(ReverseLookup::Intern(name))) {
+                    newType = ArenaString::MakeHashOnly(sub->concreteType.ToString() + "^");
+                }
+            }
+        }
 
         // Clone initializer first
         NodeRef clonedInit = src.initializer.IsValid() ? CloneNode(ctx, src.initializer) : NodeRef::Null();

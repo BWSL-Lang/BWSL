@@ -815,6 +815,32 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
   u32 customTypeHash = 0;
   CoreType coreType =
       ResolveCoreTypeFromHash(varDecl.type.nameHash, &customTypeHash);
+  // Local pointer types retain the written `^` suffix in the AST. Resolve
+  // them before falling back to symbols, which only carry the base type.
+  if (!isArray && !isShared && coreType == CoreType::INVALID) {
+    u32 typeHash = SymbolTable::ResolveTypeAliasHashInScope(
+        symbols, varDecl.type.nameHash, AliasOwnerKind(), AliasOwnerModuleIndex());
+    std::string typeName = ReverseLookup::GetString(typeHash);
+    if (typeName.ends_with('^')) {
+      typeName.pop_back();
+      if (typeName.ends_with('^')) {
+        ReportErrorAt(ref, "Error: pointer-to-pointer variables are not supported\n");
+        return;
+      }
+      const auto expected = MakeOverloadMaskFromResolvedTypeHash(ReverseLookup::Intern(typeName)) |
+                            OVERLOAD_POINTER_MASK;
+      program.registerNameHashes[varReg] = nameHash;
+      variableDepth[varReg] = controlDepth;
+      SetRegisterType(varReg, CoreType::CUSTOM);
+      if (varDecl.initializer.IsNull()) {
+        unboundPointers.Push(pool, {varReg, expected});
+        return;
+      }
+      const u16 init = LowerExpression(varDecl.initializer);
+      BindLocalPointer(ref, expected, varReg, init, true);
+      return;
+    }
+  }
   if ((coreType == CoreType::INVALID || coreType == CoreType::VOID) &&
       varData && varData->typeInfo.coreType != CoreType::INVALID) {
     coreType = varData->typeInfo.coreType;
@@ -959,6 +985,10 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
       initializedVariables.insert(nameHash);
     } else {
       u16 initReg = LowerExpression(varDecl.initializer);
+      if (!isArray && IsPointerArgument(varDecl.initializer, initReg)) {
+        BindLocalPointer(ref, 0, varReg, initReg, true);
+        return;
+      }
 
       if (isArray) {
         StoreArrayValue(varDecl.initializer, varReg, initReg);
@@ -1198,6 +1228,21 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
       return;
     }
     u16 varReg = declared ? variable->second : GetOrAllocateVariable(ident.name.nameHash);
+    if (declared && (IsPointerValue(varReg) || IsPointerValue(valueReg) || !unboundPointers.Empty())) {
+      OverloadTypeMask expected = IsPointerValue(varReg) ? ArgumentOverloadMask(NodeRef::Null(), varReg) : 0;
+      for (u32 i = 0; i < unboundPointers.count; ++i) {
+        if (unboundPointers[i].reg == varReg) {
+          expected = unboundPointers[i].type;
+          unboundPointers[i] = unboundPointers.Back();
+          unboundPointers.Pop();
+          break;
+        }
+      }
+      if (expected || IsPointerValue(valueReg)) {
+        BindLocalPointer(target, expected, varReg, valueReg, false);
+        return;
+      }
+    }
     if (declared && !CheckStoreShape(target, valueReg, GetRegisterType(varReg),
                                      program.registerStructTypes[varReg]))
       return;
@@ -1984,11 +2029,26 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
     if (unaryOp.op == UnaryOpType::DEREFERENCE) {
       // Get the pointer value
       u16 ptrReg = LowerExpression(unaryOp.operand);
+      if (!IsPointerArgument(unaryOp.operand, ptrReg)) {
+        ReportErrorAt(target, "Error: cannot store through a non-pointer value\n");
+        return;
+      }
       if (InPointerLoop()) {
         // Checked when the loop ends, against every target it can hold.
         pointerEvents.Push(pool, {PointerEvent::STORE, false, ptrReg, 0, 0, target});
       } else if (auto problem = pointerProblems.find(ptrReg); problem != pointerProblems.end()) {
         ReportPointerStoreProblem(target, problem->second);
+        return;
+      }
+      if (IsPointerValue(valueReg)) {
+        ReportErrorAt(target, "Error: cannot store a pointer through another pointer\n");
+        return;
+      }
+      CoreType pointee = static_cast<CoreType>((program.registerStorageInfo[ptrReg] >> 8) & 0xFF);
+      if (!CheckStoreShape(target, valueReg, pointee, program.registerStructTypes[ptrReg])) return;
+      valueReg = ConvertRegisterToType(valueReg, pointee);
+      if (GetRegisterType(valueReg) != pointee) {
+        ReportErrorAt(target, "Error: stored value does not match the pointer's target type\n");
         return;
       }
       // Store through the pointer
