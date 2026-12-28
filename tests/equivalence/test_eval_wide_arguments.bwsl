@@ -1,0 +1,26 @@
+// The last argument crosses the old 16-parameter boundary and needs int-to-float
+// conversion before division. Exercise both constant folding and the interpreter.
+pipeline EvalWideArguments {
+    resources { output: buffer<float> }
+
+    eval halfSum :: (
+        int a, int b, int c, int d, int e, int f, int g, int h,
+        int i, int j, int k, int l, int m, int n, int o, int p, float q
+    ) -> float {
+        return float(a + p) + q / 2;
+    }
+    eval zero :: () -> int { return 11; }
+
+    const float K = halfSum(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17);
+
+    pass "P" {
+        use resources { output }
+        compute "C" [1, 1, 1] {
+            eval float result = halfSum(2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19);
+            resources.output[0] = K;
+            resources.output[1] = result;
+            resources.output[2] = halfSum(3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21);
+            resources.output[3] = float(zero());
+        }
+    }
+}

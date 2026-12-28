@@ -549,7 +549,7 @@ private:
     void ResolvePassBlockInstances(NodeRef pipeline);
     void ResolveShaderStageExpressions(NodeRef pipeline);
     NodeRef ResolveShaderStageExpr(NodeRef stageNode, const PassData& pass, ASTNodeType expectedType);
-    NodeRef LookupShaderFunction(u32 nameHash, const PassData& pass, CoreType expectedReturnType);
+    NodeRef LookupShaderFunction(u32 nameHash, const PassData& pass, CoreType expectedReturnType, u32 arity);
     bool ResolvePipelineVariants(NodeRef pipeline, std::string* outError = nullptr);
     bool IsOptionalAttributeFeature(NodeRef pipeline, u8 attributeIndex) const;
     bool IsOptionalResourceFeature(NodeRef pipeline, u8 resourceIndex) const;

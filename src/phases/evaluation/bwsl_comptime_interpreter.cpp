@@ -1017,7 +1017,6 @@ static bool EvalFunctionHook(void* user, NodeRef call, const LiteralValue* args,
     }
     const PipelineData& pipeline = state->ast->GetPipeline(state->currentPipeline);
     NodeRef selected = NodeRef::Null();
-    LiteralValue selectedArgs[16]{};
     u32 bestConversions = INVALID_U32;
     for (u32 i = 0; i < pipeline.functions.count; ++i) {
         NodeRef candidate = pipeline.functions[i];
@@ -1025,17 +1024,16 @@ static bool EvalFunctionHook(void* user, NodeRef call, const LiteralValue* args,
         if (!fn.isEval || fn.name.nameHash != callData.name.nameHash || fn.parameters.count != argCount) continue;
         if (!args) return true;
         u32 conversions = 0;
-        LiteralValue coerced[16]{};
-        bool compatible = argCount <= 16;
+        bool compatible = true;
         for (u32 p = 0; p < argCount && compatible; ++p) {
-            coerced[p] = args[p];
-            compatible = CoerceLiteralToType(TypeInfoFromTypeName(fn.parameters[p].second), &coerced[p]);
-            if (coerced[p].type != args[p].type) ++conversions;
+            LiteralValue coerced = args[p];
+            compatible = CoerceLiteralToType(TypeInfoFromTypeName(fn.parameters[p].second), &coerced);
+            if (coerced.type != args[p].type) ++conversions;
         }
         if (compatible && conversions < bestConversions) {
             selected = candidate;
             bestConversions = conversions;
-            for (u32 p = 0; p < argCount; ++p) selectedArgs[p] = coerced[p];
+            if (!conversions) break;
         }
     }
     if (selected.IsNull()) return false;
@@ -1050,8 +1048,10 @@ static bool EvalFunctionHook(void* user, NodeRef call, const LiteralValue* args,
     ++state->functionDepth;
     PushScope(state);
     for (u32 p = 0; p < argCount; ++p) {
-        AddBinding(state, fn.parameters[p].first.nameHash,
-                   TypeInfoFromTypeName(fn.parameters[p].second), selectedArgs[p]);
+        const TypeInfo type = TypeInfoFromTypeName(fn.parameters[p].second);
+        LiteralValue value = args[p];
+        if (bestConversions) CoerceLiteralToType(type, &value);
+        AddBinding(state, fn.parameters[p].first.nameHash, type, value);
     }
     BlockData unused{};
     bool ok = ExecuteStatement(state, fn.body, unused, true);
