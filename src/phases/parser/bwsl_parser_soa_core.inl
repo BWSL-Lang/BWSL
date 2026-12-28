@@ -364,8 +364,9 @@ void Parser::FinalizeParsedResourceBindings(NodeRef pipeline, std::initializer_l
     };
     std::vector<ResourceData*> resources;
     std::vector<NodeRef> resourceDecls;
-    std::vector<u32> hashes;
-    std::vector<bool> referenced;
+    resources.reserve(declarations.count);
+    resourceDecls.reserve(declarations.count);
+    u32 samplerCount = 0;
     for (u32 i = 0; i < declarations.count; ++i) {
         const auto& declaration = ast->GetResourceDecl(declarations[i]);
         Symbol* symbol = SymbolTable::LookupResource(&symbolTable, declaration.name);
@@ -373,8 +374,7 @@ void Parser::FinalizeParsedResourceBindings(NodeRef pipeline, std::initializer_l
         auto* resource = &symbolTable.resources[symbol->index];
         resources.push_back(resource);
         resourceDecls.push_back(declarations[i]);
-        hashes.push_back(declaration.name.nameHash);
-        referenced.push_back(false);
+        if (resource->type == ResourceBinding::Sampler) ++samplerCount;
     }
     // A declaration's slot is the number of slots declared before it, as
     // each texture array element takes one (GetResourceSlotCount).
@@ -385,69 +385,68 @@ void Parser::FinalizeParsedResourceBindings(NodeRef pipeline, std::initializer_l
         if (hasTextureArray) resource->bindingIndex = slotCount;
         slotCount += GetResourceSlotCount(*resource);
     }
-    auto resourceIndex = [&](NodeRef node) -> int {
-        if (!node.IsNull() && node.Type() == ASTNodeType::ARRAY_ACCESS)
-            node = ast->GetArrayAccess(node).array;  // texture array element
-        if (node.IsNull() || node.Type() != ASTNodeType::MEMBER_ACCESS) return -1;
-        const auto& access = ast->GetMemberAccess(node);
-        if (access.object.IsNull() || access.object.Type() != ASTNodeType::IDENTIFIER ||
+    const bool needReferences = slotCount > 32;
+    if (!needReferences && !samplerCount) return;
+
+    U32Map byName;
+    for (u32 i = 0; i < resourceDecls.size(); ++i)
+        byName.Set(arena, ast->GetResourceDecl(resourceDecls[i]).name.nameHash, i + 1);
+    auto memberIndex = [&](const MemberAccessData& access) -> int {
+        if (access.object.Type() != ASTNodeType::IDENTIFIER ||
             ast->GetIdentifier(access.object).identifierKind != SpecialIdentifier::RESOURCES) return -1;
-        for (size_t i = 0; i < hashes.size(); ++i)
-            if (hashes[i] == access.member.nameHash) return static_cast<int>(i);
-        return -1;
+        return static_cast<int>(byName.Find(access.member.nameHash)) - 1;
     };
-    std::vector<std::pair<int, int>> pairs;
-    const size_t samplerCount = std::count_if(resources.begin(), resources.end(), [](const ResourceData* r) {
-        return r->type == ResourceBinding::Sampler;
-    });
+    auto resourceIndex = [&](NodeRef node) -> int {
+        if (node.Type() == ASTNodeType::ARRAY_ACCESS)
+            node = ast->GetArrayAccess(node).array;
+        return node.Type() == ASTNodeType::MEMBER_ACCESS ? memberIndex(ast->GetMemberAccess(node)) : -1;
+    };
+
+    // Repeated samples of the same pair are compatible with a combined
+    // descriptor. A second distinct partner requires separate descriptors.
+    std::vector<int> partner(samplerCount ? resources.size() : 0, -1);
+    auto observe = [&](int resource, int other) {
+        if (partner[resource] < 0) partner[resource] = other;
+        else if (partner[resource] != other) resources[resource]->separateSampler = true;
+    };
+    std::vector<bool> referenced(needReferences ? resources.size() : 0);
     for (const auto& range : uses) {
-        for (u32 i = range.firstMember; i < range.endMember; ++i) {
-            const auto& access = ast->memberAccesses[i];
-            if (access.object.IsNull() || access.object.Type() != ASTNodeType::IDENTIFIER ||
-                ast->GetIdentifier(access.object).identifierKind != SpecialIdentifier::RESOURCES) continue;
-            for (size_t j = 0; j < hashes.size(); ++j)
-                if (hashes[j] == access.member.nameHash) referenced[j] = true;
+        if (needReferences) {
+            for (u32 i = range.firstMember; i < range.endMember; ++i) {
+                const int index = memberIndex(ast->memberAccesses[i]);
+                if (index >= 0) referenced[index] = true;
+            }
         }
+        if (!samplerCount) continue;
         for (u32 i = range.firstCall; i < range.endCall; ++i) {
             const auto& call = ast->functionCalls[i];
-            if (call.arguments.count < 1) continue;
-            if (!(call.flags & FunctionCallFlags::IS_INTRINSIC) && samplerCount > 1) {
+            if (!(call.flags & FunctionCallFlags::IS_INTRINSIC)) {
+                if (samplerCount < 2) continue;
                 for (u32 argument = 0; argument < call.arguments.count; ++argument) {
-                    int index = resourceIndex(call.arguments[argument]);
+                    const int index = resourceIndex(call.arguments[argument]);
                     if (index >= 0 && resources[index]->type == ResourceBinding::Texture)
                         resources[index]->separateSampler = true;
                 }
                 continue;
             }
-            int texture = resourceIndex(call.arguments[0]);
+            if (call.arguments.count < 2) continue;
+            const int texture = resourceIndex(call.arguments[0]);
             if (texture < 0 || resources[texture]->type != ResourceBinding::Texture) continue;
-            if (call.flags & FunctionCallFlags::IS_INTRINSIC) {
-                int sampler = call.arguments.count > 1 ? resourceIndex(call.arguments[1]) : -1;
-                if (sampler >= 0 && resources[sampler]->type == ResourceBinding::Sampler)
-                    pairs.emplace_back(texture, sampler);
-            }
+            const int sampler = resourceIndex(call.arguments[1]);
+            if (sampler < 0 || resources[sampler]->type != ResourceBinding::Sampler) continue;
+            observe(texture, sampler);
+            observe(sampler, texture);
         }
     }
-    for (const auto& a : pairs) for (const auto& b : pairs) {
-        if ((a.first == b.first && a.second != b.second) ||
-            (a.second == b.second && a.first != b.first)) {
-            resources[a.first]->separateSampler = true;
-            resources[a.second]->separateSampler = true;
-            resources[b.first]->separateSampler = true;
-            resources[b.second]->separateSampler = true;
-        }
+
+    // Every resource with multiple partners is already marked. An unmarked
+    // resource can only depend on its sole partner, including a texture
+    // marked by a helper call. This also handles a single isolated pair.
+    for (size_t i = 0; i < partner.size(); ++i) {
+        if (partner[i] >= 0 && resources[partner[i]]->separateSampler)
+            resources[i]->separateSampler = true;
     }
-    bool changed;
-    do {
-        changed = false;
-        for (const auto& pair : pairs) {
-            bool separate = resources[pair.first]->separateSampler || resources[pair.second]->separateSampler;
-            if (separate && (!resources[pair.first]->separateSampler || !resources[pair.second]->separateSampler)) {
-                resources[pair.first]->separateSampler = resources[pair.second]->separateSampler = true;
-                changed = true;
-            }
-        }
-    } while (changed);
+
     // Elements of one array share a descriptor, so they can't be split
     // between combined and separate texture/sampler pairs.
     for (size_t i = 0; i < resources.size(); ++i) {
