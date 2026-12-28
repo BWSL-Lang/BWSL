@@ -1139,9 +1139,6 @@ struct IRLowering {
   // vectors)
   u32 GetVectorDimension(CoreType type);
 
-  // Get the vector type with a specific dimension for a base scalar/vector type
-  CoreType GetVectorTypeWithDimension(CoreType baseType, u32 dim);
-
   CoreType LookupCoreType(u32 typeHash) const;
 
   CoreType ResolveCoreTypeFromHash(u32 typeHash, u32 *outCustomHash = nullptr);

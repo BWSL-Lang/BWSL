@@ -1721,83 +1721,31 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
     }
   }
 
-  // Use leftMask for type dispatch (renamed from typeMask for clarity)
-  TypeMask typeMask = leftMask;
-
-  // Handle vector dimension mismatch: if both operands are vectors but with
-  // different dimensions, truncate the larger vector to match the smaller
-  // one. This handles cases like: vec4 - vec3 -> truncate vec4 to vec3, then
-  // subtract
-  u32 leftDim = GetVectorDimension(leftType);
-  u32 rightDim = GetVectorDimension(rightType);
-
-  // Handle vector-scalar ops by splatting the scalar to a matching vector.
-  if ((leftDim > 1 && rightDim == 1) || (rightDim > 1 && leftDim == 1)) {
-    bool leftIsVector = (leftDim > 1);
-    CoreType vectorType = leftIsVector ? leftType : rightType;
-    CoreType scalarType = leftIsVector ? rightType : leftType;
-    if ((scalarType == CoreType::FLOAT || scalarType == CoreType::INT ||
-         scalarType == CoreType::UINT) && scalarType == GetScalarComponentType(vectorType)) {
-      u16 splat = SplatScalar(leftIsVector ? right : left, vectorType);
-      if (leftIsVector) {
-        right = splat;
-        rightType = vectorType;
-        rightMask = mask(rightType);
-      } else {
-        left = splat;
-        leftType = vectorType;
-        leftMask = mask(leftType);
-      }
-
-      leftDim = GetVectorDimension(leftType);
-      rightDim = GetVectorDimension(rightType);
-      resultType = leftType;
+  // The vector determines the width and component type. Convert an
+  // integer scalar before building the vector, including a shift count.
+  // Both operands must have the same shape when they reach the backend.
+  const bool leftVector = (leftMask & vectors) != 0;
+  const bool rightVector = (rightMask & vectors) != 0;
+  if (leftVector != rightVector) {
+    const CoreType vectorType = leftVector ? leftType : rightType;
+    const CoreType component = CoreTypeScalarType(vectorType);
+    const CoreType scalarType = leftVector ? rightType : leftType;
+    u16& scalar = leftVector ? right : left;
+    if ((scalarType == CoreType::INT || scalarType == CoreType::UINT) &&
+        (component == CoreType::INT || component == CoreType::UINT)) {
+      scalar = ConvertRegisterToType(scalar, component);
+    } else if (component != scalarType || component == CoreType::INVALID) {
+      std::string message = "Error: incompatible component types in binary expression (" +
+          SourceTypeName(leftType) + " and " + SourceTypeName(rightType) +
+          "); use an explicit conversion\n";
+      ReportErrorAt(ref, message.c_str());
+      return 0xFFFF;
     }
+    scalar = SplatScalar(scalar, vectorType);
+    leftType = rightType = resultType = vectorType;
   }
 
-  if (leftDim > 1 && rightDim > 1 && leftDim != rightDim) {
-    u32 targetDim = (leftDim < rightDim) ? leftDim : rightDim;
-    CoreType targetType = GetVectorTypeWithDimension(leftType, targetDim);
-
-    if (leftDim > targetDim) {
-      // Truncate left operand using VEC_SHUFFLE
-      u16 truncated = AllocateRegister();
-      // Emit VEC_SHUFFLE with identity indices for first targetDim components
-      // The metadata encodes the shuffle mask: component indices 0, 1, 2 for
-      // vec3
-      u32 shuffleMask = 0;
-      for (u32 i = 0; i < targetDim; i++) {
-        shuffleMask |= (i << (i * 8)); // Each component index in 8 bits
-      }
-      builder.EmitInstruction(OP_VEC_SHUFFLE, truncated, left, left);
-      program.metadata[builder.currentInstruction - 1] =
-          shuffleMask | (targetDim << 24);
-      SetRegisterType(truncated, targetType);
-      left = truncated;
-      leftType = targetType;
-      leftMask = mask(leftType);
-      typeMask = leftMask;
-    }
-
-    if (rightDim > targetDim) {
-      // Truncate right operand using VEC_SHUFFLE
-      u16 truncated = AllocateRegister();
-      u32 shuffleMask = 0;
-      for (u32 i = 0; i < targetDim; i++) {
-        shuffleMask |= (i << (i * 8));
-      }
-      builder.EmitInstruction(OP_VEC_SHUFFLE, truncated, right, right);
-      program.metadata[builder.currentInstruction - 1] =
-          shuffleMask | (targetDim << 24);
-      SetRegisterType(truncated, targetType);
-      right = truncated;
-      rightType = targetType;
-      rightMask = mask(rightType);
-    }
-
-    resultType = targetType;
-  }
-
+  TypeMask typeMask = mask(leftType);
   if (typeMask & TypeMasks::FLOAT_TYPES) {
     switch (binop.op) {
     case BinaryOpType::ADD:
@@ -2013,30 +1961,9 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
                        binop.op == BinaryOpType::GREATER ||
                        binop.op == BinaryOpType::GREATER_EQUAL);
 
-  // For scalar-vector operations, the result type is the wider type (vector)
-  // This handles cases like: 1.0 - vec2, 1.0 * vec3, etc.
-  if (!isComparison) {
-    bool leftIsScalar = (leftMask & TypeMasks::SCALAR_TYPES) != 0;
-    bool rightIsVector =
-        (rightMask & (TypeMasks::FLOAT_VECTORS | TypeMasks::INT_VECTORS |
-                      TypeMasks::UINT_VECTORS)) != 0;
-    if (leftIsScalar && rightIsVector) {
-      resultType = rightType; // Use the vector type
-    }
-  }
-
-  // Comparisons over vector operands are component-wise and produce a bool
-  // vector of the wider operand's width (a scalar bool otherwise).
-  CoreType comparisonType = CoreType::BOOL;
-  if (isComparison) {
-    u32 leftWidth = GetVectorDimension(leftType);
-    u32 rightWidth = GetVectorDimension(rightType);
-    u32 width = leftWidth > rightWidth ? leftWidth : rightWidth;
-    if (width > 1) {
-      comparisonType = GetVectorType(CoreType::BOOL, (int)width);
-    }
-  }
-
+  const u32 width = GetVectorDimension(leftType);
+  CoreType comparisonType = width > 1 ? GetVectorType(CoreType::BOOL, (int)width)
+                                      : CoreType::BOOL;
   SetRegisterType(dest, isComparison ? comparisonType : resultType);
   return dest;
 }
