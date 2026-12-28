@@ -9,13 +9,16 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def shader(count: int, distinct_locals: bool = False) -> str:
+def shader(count: int, distinct_locals: bool = False, conditional: bool = False) -> str:
     lines = []
     previous = "result"
     for n in range(count):
         result = f"result{n}" if distinct_locals else "result"
         decl = "uint " if distinct_locals else ""
-        lines.append(f"            {decl}{result} = roundTrip({previous}, {n}u);")
+        value = f"roundTrip({previous}, {n}u)"
+        if conditional:
+            value = f"(i & 1u) == 0u ? {value} : {previous}"
+        lines.append(f"            {decl}{result} = {value};")
         previous = result
     calls = "\n".join(lines)
     return """pipeline ManyCalls {
@@ -54,6 +57,8 @@ def main() -> None:
     parser.add_argument("--runs", type=int, default=9, help="Measured runs after one warm-up")
     parser.add_argument("--distinct-locals", action="store_true",
                         help="Declare a new result at every call to grow the caller's scope")
+    parser.add_argument("--conditional", action="store_true",
+                        help="Put each inlined call in one arm of a conditional expression")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
@@ -66,7 +71,7 @@ def main() -> None:
     with TemporaryDirectory() as tmp:
         for count in (32, 128, 384, 768):
             source = Path(tmp) / f"calls_{count}.bwsl"
-            source.write_text(shader(count, args.distinct_locals), encoding="utf-8")
+            source.write_text(shader(count, args.distinct_locals, args.conditional), encoding="utf-8")
             timings = {name: [] for name in compilers}
             reference = None
             for n in range(args.runs + 1):

@@ -164,24 +164,24 @@ inline bool Run(Simulation* sim, u32 first, u32 last) {
 
 }  // namespace Unroll
 
-inline IRLowering::UnrollCheckpoint IRLowering::BeginUnrollCandidate() const {
-    UnrollCheckpoint checkpoint;
-    checkpoint.active = Optimizations::IsEnabled(optimizations, OptimizationId::LOOP_UNROLLING) && !hadError;
-    checkpoint.instruction = builder.currentInstruction;
-    checkpoint.undefRegCount = program.undefRegCount;
-    checkpoint.switchCount = program.switchCount;
-    checkpoint.localArrayCount = program.localArrayCount;
-    checkpoint.sharedVarCount = program.sharedVarCount;
-    checkpoint.inlineReturnCounter = inlineReturnCounter;
-    checkpoint.inlineReturnFlagReads = inlineReturnFlagReads;
-    if (checkpoint.active) checkpoint.nodeRegisters = nodeRegisters;
-    return checkpoint;
+inline IRLowering::UnrollCheckpoint IRLowering::BeginUnrollCandidate() {
+    bool active = Optimizations::IsEnabled(optimizations, OptimizationId::LOOP_UNROLLING) && !hadError;
+    return {
+        .instruction = builder.currentInstruction,
+        .undefRegCount = program.undefRegCount,
+        .switchCount = program.switchCount,
+        .localArrayCount = program.localArrayCount,
+        .sharedVarCount = program.sharedVarCount,
+        .inlineReturnCounter = inlineReturnCounter,
+        .inlineReturnFlagReads = inlineReturnFlagReads,
+        .expressions = {nodeRegisters, active}
+    };
 }
 
 inline bool IRLowering::CountLoopIterations(const UnrollCheckpoint &checkpoint,
                                             const LoopShape &shape, u32 *tripCount,
                                             std::vector<u32> *iteratorValues) {
-    if (!checkpoint.active || hadError || recursionDiagnosed) return false;
+    if (!checkpoint.expressions.active || hadError || recursionDiagnosed) return false;
     // Lowering the body again must not add a second switch table, array
     // declaration or diagnostic, or emit a return the first lowering counted.
     if (program.switchCount != checkpoint.switchCount ||
@@ -256,7 +256,7 @@ inline void IRLowering::RollBackLoop(const UnrollCheckpoint &checkpoint) {
     program.instructionCount = checkpoint.instruction;
     program.undefRegCount = checkpoint.undefRegCount;
     inlineReturnFlagReads = checkpoint.inlineReturnFlagReads;
-    nodeRegisters = checkpoint.nodeRegisters;
+    checkpoint.expressions.Restore();
 }
 
 inline void IRLowering::UnrollForCStyle(NodeRef ref, const UnrollCheckpoint &checkpoint,
@@ -269,14 +269,13 @@ inline void IRLowering::UnrollForCStyle(NodeRef ref, const UnrollCheckpoint &che
     BindingScope loopScope(*this);
     if (!forLoop.init.IsNull()) LowerStatement(forLoop.init);
     for (u32 t = 0; t < trips; t++) {
-        nodeRegisters = checkpoint.nodeRegisters;
+        checkpoint.expressions.Restore();
         if (!forLoop.body.IsNull()) {
             BindingScope bodyScope(*this);
             LowerStatement(forLoop.body);
         }
         if (!forLoop.increment.IsNull()) LowerStatement(forLoop.increment);
     }
-    nodeRegisters = checkpoint.nodeRegisters;
 }
 
 inline void IRLowering::UnrollForRange(NodeRef ref, const UnrollCheckpoint &checkpoint,
@@ -298,10 +297,9 @@ inline void IRLowering::UnrollForRange(NodeRef ref, const UnrollCheckpoint &chec
     for (u32 value : values) {
         u16 constant = iterType == CoreType::UINT ? EmitConstantUint(value) : EmitConstantInt(value);
         builder.EmitInstruction(OP_STORE_REG, iterReg, constant);
-        nodeRegisters = checkpoint.nodeRegisters;
+        checkpoint.expressions.Restore();
         if (!forLoop.body.IsNull()) LowerStatement(forLoop.body);
     }
-    nodeRegisters = checkpoint.nodeRegisters;
 }
 
 }  // namespace BWSL::IR

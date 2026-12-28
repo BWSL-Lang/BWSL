@@ -1,0 +1,31 @@
+// Each unrolled iteration reuses the index captured before the branch.
+// Short-circuit calls and ternary arms must see only dominating expressions.
+pipeline BranchCacheIsolation {
+    resources { output: buffer<uint> }
+
+    accept :: (uint^ calls, uint k) -> bool {
+        calls^ += 1u;
+        return k == 1u;
+    }
+    contribution :: (uint k) -> uint { return 6u * k + 2u; }
+
+    pass "P" {
+        use resources { output }
+        compute "C" [2, 1, 1] {
+            uint i = input.global_id.x;
+            uint[3] values = { 10u, 20u, 30u };
+            uint cursor = 0u;
+            uint calls = 0u;
+            for (k in 0u..3u) {
+                values[cursor++] += (i == k || accept(^calls, k))
+                    ? contribution(k) : contribution(k + 3u);
+            }
+            uint base = i * 5u;
+            resources.output[base] = cursor;
+            resources.output[base + 1u] = calls;
+            resources.output[base + 2u] = values[0];
+            resources.output[base + 3u] = values[1];
+            resources.output[base + 4u] = values[2];
+        }
+    }
+}

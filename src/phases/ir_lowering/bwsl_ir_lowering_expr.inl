@@ -45,16 +45,8 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
   }
   LowerDepthGuard _guard(lowerDepth);
 
-  {
-    // Check if we already computed this (keyed by packed NodeRef)
-    auto it = nodeRegisters.find(ref.packed);
-    if (it != nodeRegisters.end()) {
-      if (it->second != 0xFFFF) {
-        return it->second;
-      }
-      nodeRegisters.erase(it);
-    }
-}
+  u16 cached = nodeRegisters.Get(ref.packed);
+  if (cached != 0xFFFF) return cached;
 
   u16 result = 0;
 
@@ -263,7 +255,7 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, bool discardResult) {
   }
 
   if (result != 0xFFFF) {
-    nodeRegisters[ref.packed] = result;
+    nodeRegisters.Set(ref.packed, result);
   }
   return result;
 }
@@ -1135,7 +1127,7 @@ inline bool IRLowering::CheckTernaryArms(NodeRef ref, u16 trueReg, u16 falseReg)
 inline u16 IRLowering::LowerTernaryBranches(NodeRef ref, u16 condReg, u16 trueReg,
                                             u16 falseReg) {
     const TernaryExprData& tern = ast->GetTernaryExpression(ref);
-    auto dominatingNodes = nodeRegisters;
+    ExpressionScope expressions(nodeRegisters);
     u16 selected = AllocateRegister();
     u32 branch = builder.currentInstruction;
     builder.EmitInstruction(OP_BRANCH, 0, condReg);
@@ -1148,7 +1140,7 @@ inline u16 IRLowering::LowerTernaryBranches(NodeRef ref, u16 condReg, u16 trueRe
     builder.EmitInstruction(OP_STORE_REG, selected, trueReg);
     u32 jump = builder.currentInstruction;
     builder.EmitInstruction(OP_JUMP, 0, 0);
-    nodeRegisters = dominatingNodes;
+    expressions.Restore();
     u32 falseTarget = builder.currentInstruction;
     if (falseReg == 0xFFFF) falseReg = LowerNonArrayExpression(tern.falseExpr);
     CheckTernaryArms(ref, trueReg, falseReg);
@@ -1158,7 +1150,6 @@ inline u16 IRLowering::LowerTernaryBranches(NodeRef ref, u16 condReg, u16 trueRe
     program.SetBranchTargets(branch, trueTarget, falseTarget);
     program.structureInfo[branch] = IRProgram::PackStructure(IRProgram::STRUCT_IF_HEADER, merge);
     program.metadata[jump] = merge;
-    nodeRegisters = std::move(dominatingNodes);
     return selected;
 }
 
@@ -1457,7 +1448,7 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
       builder.EmitInstruction(binop.op == BinaryOpType::AND ? OP_AND : OP_OR, dest, left, right);
       return dest;
     }
-    auto dominatingNodes = nodeRegisters;
+    ExpressionScope expressions(nodeRegisters);
     u16 selected = AllocateRegister();
     SetRegisterType(selected, CoreType::BOOL);
     builder.EmitInstruction(OP_STORE_REG, selected, left);
@@ -1471,7 +1462,6 @@ inline u16 IRLowering::LowerBinaryOp(NodeRef ref) {
     if (binop.op == BinaryOpType::AND) program.SetBranchTargets(branch, rightTarget, merge);
     else program.SetBranchTargets(branch, merge, rightTarget);
     program.structureInfo[branch] = IRProgram::PackStructure(IRProgram::STRUCT_IF_HEADER, merge);
-    nodeRegisters = std::move(dominatingNodes);
     return selected;
   }
   if (IR::IsRegister(left) && program.registerNameHashes[left] && MayWriteLocals(binop.right))
