@@ -25,6 +25,9 @@
 
 #ifdef __APPLE__
 #import <Metal/Metal.h>
+#include <map>
+#include <tuple>
+#include <unordered_set>
 
 // Metal-specific compiled variant with MTLLibrary handles
 struct MetalCompiledVariant {
@@ -76,6 +79,7 @@ public:
     
     void Shutdown() {
         metalVariants_.clear();
+        reloadRequests_.clear();
         if (metalMiddleware_) {
             metalMiddleware_->Destroy();
             metalMiddleware_ = nullptr;
@@ -96,66 +100,20 @@ public:
         u16 attributeMask,
         BWSL::VertexInputMode vertexMode = BWSL::VertexInputMode::SeparateBuffers
     ) {
-        // Configure compilation
-        BWSL::CompilationConfig config;
-        config.targetBackend = BWSL::TargetBackend::Metal;
-        config.vertexPulling.mode = vertexMode;
-        config.vertexPulling.attributeMask = attributeMask;
-        
-        // Get SPIR-V from core service
-        BWSL::CompiledVariant* coreVariant = coreService_.GetOrCompileVariant(
-            pipelineName, passName, attributeMask, config);
-        
-        if (!coreVariant || !metalMiddleware_) {
-            return nullptr;
-        }
-
-        // The core owns the request key and tracks hits for hot reload.
-        auto cached = metalVariants_.find(coreVariant->variantKey);
-        if (cached != metalVariants_.end() && cached->second.coreVariant == coreVariant)
-            return &cached->second;
-        
-        // Compile to Metal via middleware 
-        BWSL::MiddlewareCompilationResult result = metalMiddleware_->CompileVariant(*coreVariant);
-        
-        if (!result.success) {
-            return nullptr;
-        }
-        
-        // Store in Metal cache
-        MetalCompiledVariant metalVariant;
-        metalVariant.variantKey = coreVariant->variantKey;
-        metalVariant.pipelineName = pipelineName;
-        metalVariant.passName = passName;
-        metalVariant.vertexMode = vertexMode;
-        metalVariant.vertexSource = std::move(result.vertexSource);
-        metalVariant.fragmentSource = std::move(result.fragmentSource);
-        metalVariant.computeSource = std::move(result.computeSource);
-        metalVariant.vertexLib = (__bridge_transfer id<MTLLibrary>)result.handle.vertexShader;
-        metalVariant.fragmentLib = (__bridge_transfer id<MTLLibrary>)result.handle.fragmentShader;
-        metalVariant.computeLib = (__bridge_transfer id<MTLLibrary>)result.handle.computeShader;
-        // SPIRV-Cross renames the reserved SPIR-V entry point "main" in MSL.
-        NSString* entry = metalVariant.vertexLib.functionNames.firstObject;
-        if (!entry) entry = metalVariant.fragmentLib.functionNames.firstObject;
-        if (!entry) entry = metalVariant.computeLib.functionNames.firstObject;
-        if (!entry || (metalVariant.fragmentLib &&
-                       ![metalVariant.fragmentLib.functionNames containsObject:entry]))
-            return nullptr;
-        metalVariant.functionName = entry.UTF8String;
-        metalVariant.attributeMask = attributeMask;
-        metalVariant.coreVariant = coreVariant;
-        
-        return &metalVariants_.insert_or_assign(coreVariant->variantKey, std::move(metalVariant)).first->second;
+        return ResolveRequest(pipelineName, {passName, attributeMask, vertexMode, {}});
     }
-    
+
     // Convenience: Get variant using attribute name list
     MetalCompiledVariant* GetOrCompileVariant(
         const std::string& pipelineName,
         const std::string& passName,
         const std::vector<std::string>& activeAttributes
     ) {
-        u16 mask = CalculateAttributeMask(activeAttributes);
-        return GetOrCompileVariant(pipelineName, passName, mask);
+        ReloadRequest request{passName, 0, BWSL::VertexInputMode::SeparateBuffers, activeAttributes};
+        auto& names = request.names;
+        std::sort(names.begin(), names.end());
+        names.erase(std::unique(names.begin(), names.end()), names.end());
+        return ResolveRequest(pipelineName, request);
     }
     
     // Convenience: Get variant using VertexAttributeType list
@@ -222,49 +180,107 @@ private:
     std::unordered_map<std::string, MetalCompiledVariant> metalVariants_;
     std::function<void(const std::string&, const std::string&, id<MTLLibrary>)> computeUpdateCallback_;
     
-    static u16 CalculateAttributeMask(const std::vector<std::string>& attributes) {
-        static const std::unordered_map<std::string, u8> attributeBits = {
-            {"position", 0}, {"normal", 1}, {"texcoord", 2}, {"color", 3},
-            {"tangent", 4}, {"bitangent", 5}, {"boneIndices", 6}, {"boneWeights", 7}
-        };
-        
-        u16 mask = 0;
-        for (const auto& attr : attributes) {
-            auto it = attributeBits.find(attr);
-            if (it != attributeBits.end()) {
-                mask |= (1 << it->second);
-            }
+    // A numeric request keeps its locations on reload. A named request
+    // follows the declarations even if the shader changes their order.
+    struct ReloadRequest {
+        std::string pass;
+        u16 mask;
+        BWSL::VertexInputMode mode;
+        std::vector<std::string> names;
+
+        bool operator<(const ReloadRequest& other) const {
+            return std::tie(pass, mask, mode, names) <
+                   std::tie(other.pass, other.mask, other.mode, other.names);
         }
-        return mask;
+    };
+    // Record the last successful stage kind for each request independently
+    // of the current libraries. A failed edit can be retried on the next one.
+    std::unordered_map<std::string, std::map<ReloadRequest, bool>> reloadRequests_;
+
+    MetalCompiledVariant* ResolveRequest(const std::string& pipelineName, const ReloadRequest& request) {
+        u16 mask = request.mask;
+        if (!request.names.empty() && !coreService_.ResolveAttributeMask(pipelineName, request.names, mask))
+            return nullptr;
+        auto* variant = CompileResolved(pipelineName, request.pass, mask, request.mode);
+        if (variant)
+            reloadRequests_[pipelineName].insert_or_assign(request, variant->computeLib != nil);
+        return variant;
     }
-    
+
+    MetalCompiledVariant* CompileResolved(const std::string& pipelineName, const std::string& passName,
+                                         u16 attributeMask, BWSL::VertexInputMode vertexMode) {
+        // Configure compilation
+        BWSL::CompilationConfig config;
+        config.targetBackend = BWSL::TargetBackend::Metal;
+        config.vertexPulling.mode = vertexMode;
+        config.vertexPulling.attributeMask = attributeMask;
+
+        // Get SPIR-V from core service
+        BWSL::CompiledVariant* coreVariant = coreService_.GetOrCompileVariant(
+            pipelineName, passName, attributeMask, config);
+
+        if (!coreVariant || !metalMiddleware_) {
+            return nullptr;
+        }
+
+        // The core owns the request key and tracks hits for hot reload.
+        auto cached = metalVariants_.find(coreVariant->variantKey);
+        if (cached != metalVariants_.end() && cached->second.coreVariant == coreVariant)
+            return &cached->second;
+
+        // Compile to Metal via middleware
+        BWSL::MiddlewareCompilationResult result = metalMiddleware_->CompileVariant(*coreVariant);
+
+        if (!result.success) {
+            return nullptr;
+        }
+
+        // Store in Metal cache
+        MetalCompiledVariant metalVariant;
+        metalVariant.variantKey = coreVariant->variantKey;
+        metalVariant.pipelineName = pipelineName;
+        metalVariant.passName = passName;
+        metalVariant.vertexMode = vertexMode;
+        metalVariant.vertexSource = std::move(result.vertexSource);
+        metalVariant.fragmentSource = std::move(result.fragmentSource);
+        metalVariant.computeSource = std::move(result.computeSource);
+        metalVariant.vertexLib = (__bridge_transfer id<MTLLibrary>)result.handle.vertexShader;
+        metalVariant.fragmentLib = (__bridge_transfer id<MTLLibrary>)result.handle.fragmentShader;
+        metalVariant.computeLib = (__bridge_transfer id<MTLLibrary>)result.handle.computeShader;
+        // SPIRV-Cross renames the reserved SPIR-V entry point "main" in MSL.
+        NSString* entry = metalVariant.vertexLib.functionNames.firstObject;
+        if (!entry) entry = metalVariant.fragmentLib.functionNames.firstObject;
+        if (!entry) entry = metalVariant.computeLib.functionNames.firstObject;
+        if (!entry || (metalVariant.fragmentLib &&
+                       ![metalVariant.fragmentLib.functionNames containsObject:entry]))
+            return nullptr;
+        metalVariant.functionName = entry.UTF8String;
+        metalVariant.attributeMask = attributeMask;
+        metalVariant.coreVariant = coreVariant;
+
+        return &metalVariants_.insert_or_assign(coreVariant->variantKey, std::move(metalVariant)).first->second;
+    }
+
     void HandlePipelineRecompiled(std::string pipelineName) {
-        struct Request {
-            std::string pass;
-            u16 mask;
-            BWSL::VertexInputMode mode;
-        };
-        std::vector<Request> requests;
+        // Core variants have already been replaced. Remove all old pointers
+        // before any callback can request a variant for this pipeline.
+        std::erase_if(metalVariants_, [&](const auto& entry) {
+            return entry.second.pipelineName == pipelineName;
+        });
+        auto found = reloadRequests_.find(pipelineName);
+        if (found == reloadRequests_.end()) return;
         const auto callback = pipelineUpdateCallback;
         const auto computeCallback = computeUpdateCallback_;
-        // The old core pointers are invalid already. Invalidate all matching
-        // entries before compiling or calling user code, either can grow the map.
-        for (auto it = metalVariants_.begin(); it != metalVariants_.end();) {
-            auto& variant = it->second;
-            if (variant.pipelineName != pipelineName) {
-                ++it;
-            } else if (variant.computeLib ? !computeCallback : !callback) {
-                it = metalVariants_.erase(it);
-            } else {
-                // Keep the request on failure so a subsequent edit can retry.
-                variant.coreVariant = nullptr;
-                requests.push_back({variant.passName, static_cast<u16>(variant.attributeMask), variant.vertexMode});
-                ++it;
-            }
-        }
-        for (const auto& request : requests) {
-            auto* variant = GetOrCompileVariant(pipelineName, request.pass, request.mask, request.mode);
-            if (!variant) continue;
+        std::erase_if(found->second, [&](const auto& entry) {
+            return entry.second ? !computeCallback : !callback;
+        });
+
+        const auto requests = found->second;
+        std::unordered_set<std::string> notified;
+        for (const auto& entry : requests) {
+            const auto& request = entry.first;
+            auto* variant = ResolveRequest(pipelineName, request);
+            if (!variant || !notified.insert(variant->variantKey).second) continue;
             if (variant->computeLib) {
                 if (computeCallback) computeCallback(pipelineName, request.pass, variant->computeLib);
             } else if (callback) {

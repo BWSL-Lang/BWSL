@@ -14,6 +14,7 @@
 #include "bwsl_lexer.h"
 #include "bwsl_arena.h"
 #include "bwsl_render_config.h"
+#include <algorithm>
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -297,6 +298,26 @@ public:
         }
         if (variant) TrackVariantUsage(*variant, config);
         return variant;
+    }
+
+    // Extra mesh streams are allowed. Match the names declared by this pipeline
+    // and use the exact same locations as lowering and vertex reflection.
+    bool ResolveAttributeMask(const std::string& pipelineName,
+                              const std::vector<std::string>& names, u16& outMask) {
+        outMask = 0;
+        auto found = pipelineShaders.find(pipelineName);
+        if (found == pipelineShaders.end() || !EnsureASTCached(found->second)) return false;
+        const auto& shader = found->second;
+        const auto& context = *shader.cachedContext;
+        const auto& attributes = context.ast.GetPipeline(context.root).attributes;
+        for (u32 i = 0; i < attributes.count; ++i) {
+            const auto& attr = context.ast.GetAttributeDecl(attributes[i]);
+            const auto name = attr.name.isHashOnly() ? ReverseLookup::FindString(attr.name.nameHash)
+                                                     : attr.name.view(shader.cachedSource.data());
+            if (std::find(names.begin(), names.end(), name) != names.end())
+                outMask |= static_cast<u16>(1u << attr.attributeIndex);
+        }
+        return true;
     }
 
     // Convenience overload using active attributes list

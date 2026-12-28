@@ -536,6 +536,11 @@ binding. The order of names in `use attributes` does not change locations.
 The [runtime draw test](tests/run_compiler_service_smoke.py) builds both buffer
 layouts for the same triangle and checks the resulting pixels.
 
+On Metal, the overload taking `std::vector<std::string>` resolves stream
+names against the pipeline's attribute declarations. It ignores extra mesh
+streams and repeated names. When editing a shader, a named request follows
+the new declaration order. A numeric mask keeps its original bit positions.
+
 ### Runtime compute passes
 
 Call `BWSLCompilerServiceCore::GetOrCompileVariant(pipeline, pass, 0)` for a
