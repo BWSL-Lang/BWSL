@@ -408,8 +408,7 @@ private:
     void ParseVariantRules(NodeRef owner, bool ownerIsPipeline = true);
     void ParsePassBody(NodeRef pass);
     void ParseComputeBody(NodeRef compute);
-    void ParseUseAttributes(NodeRef pass);
-    void ParseUseResources(NodeRef pass);
+    void ParseUseList(NodeRef pass, U32Map& seen);
     void ParseFunctionsBlockBody(NodeRef block);
     // pointerError, when set, rejects `Type^` parameters with that message.
     void ParseFunctionParameters(NodeRef function, const char* pointerError = nullptr);
@@ -427,8 +426,8 @@ private:
     void ParsePassBlockBindingList(ArenaArray<PassBlockBindingData>& bindings,
                                    const char* groupName);
     void ParsePassOutputs(NodeRef pass);
-    NodeRef ParseAttributeDecl();
-    NodeRef ParseResourceDecl();
+    NodeRef ParseAttributeDecl(TokenRef& nameToken);
+    NodeRef ParseResourceDecl(TokenRef& nameToken);
 
     // @bounds(...) on attributes, resources and struct fields. Clauses are
     // read first and resolved once the declaration's type is known.

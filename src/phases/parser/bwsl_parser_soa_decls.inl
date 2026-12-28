@@ -722,8 +722,16 @@ void Parser::ParseAttributes(NodeRef owner, bool ownerIsPipeline) {
     while (!Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
         ProgressGuard _pg_(this);
         TokenRef start = current;
-        NodeRef attr = ParseAttributeDecl();
+        TokenRef nameToken;
+        NodeRef attr = ParseAttributeDecl(nameToken);
         if (attr.IsValid()) {
+            const ArenaString& name = ast->GetAttributeDecl(attr).name;
+            if (ownerIsPipeline ? LookupPipelineAttributeDecl(name)
+                                : LookupModuleAttributeDecl(owner, name)) {
+                ErrorAt(nameToken, "Duplicate attribute declaration '" + name.ToString() + "'");
+                panicMode = false;  // Already at the next declaration.
+                continue;
+            }
             if (ownerIsPipeline && declarations.count >= 16) {
                 ErrorAt(start, "Vertex attribute declaration exceeds the supported limit of 16 attributes");
                 continue;
@@ -767,18 +775,27 @@ void Parser::ParseAttributes(NodeRef owner, bool ownerIsPipeline) {
 void Parser::ParseResources(NodeRef owner, bool ownerIsPipeline) {
     Consume(TokenType::LEFT_BRACE, "Expected '{' after 'resources'");
     u32 resourceIndex = 0;
+    U32Map declared;
 
     while (!Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
         ProgressGuard _pg_(this);
         TokenRef start = current;
-        NodeRef resource = ParseResourceDecl();
+        TokenRef nameToken;
+        NodeRef resource = ParseResourceDecl(nameToken);
         if (resource.IsValid()) {
+            const ArenaString& name = ast->GetResourceDecl(resource).name;
+            if (declared.Find(name.nameHash)) {
+                ErrorAt(nameToken, "Duplicate resource declaration '" + name.ToString() + "'");
+                panicMode = false;
+                continue;
+            }
             if (resourceIndex >= 255) {
                 ErrorAt(start, ownerIsPipeline
                     ? "Pipeline resource declarations exceed the supported limit of 255"
                     : "Module resource declarations exceed the supported limit of 255");
                 continue;
             }
+            declared.Set(arena, name.nameHash, resourceIndex + 1);
             ast->GetResourceDecl(resource).resourceIndex = static_cast<u8>(resourceIndex);
             if (ownerIsPipeline) {
                 ast->GetPipeline(owner).resources.Push(arena, resource);
@@ -929,14 +946,14 @@ void Parser::ParseVariantRules(NodeRef owner, bool ownerIsPipeline) {
     Consume(TokenType::RIGHT_BRACE, "Expected '}' after rules block");
 }
 
-NodeRef Parser::ParseAttributeDecl() {
+NodeRef Parser::ParseAttributeDecl(TokenRef& nameToken) {
     TokenRef declToken = current;  // First token of the declaration; a doc block precedes it
     BoundsSpec bounds;
     while (IsBoundsDecorator(current)) {
         Advance();
         if (!ParseBoundsDecorator(&bounds)) return NodeRef::Null();
     }
-    TokenRef nameToken = current;
+    nameToken = current;
     if (!Consume(TokenType::IDENTIFIER, "Expected attribute name")) {
         if (stream->GetType(current) != TokenType::RIGHT_BRACE && stream->GetType(current) != TokenType::EOF_TOKEN) {
             Advance();
@@ -1031,13 +1048,14 @@ NodeRef Parser::ParseAttributeDecl() {
     return attr;
 }
 
-NodeRef Parser::ParseResourceDecl() {
+NodeRef Parser::ParseResourceDecl(TokenRef& nameToken) {
     TokenRef declToken = current;  // First token of the declaration; a doc block precedes it
     BoundsSpec bounds;
     while (IsBoundsDecorator(current)) {
         Advance();
         if (!ParseBoundsDecorator(&bounds)) return NodeRef::Null();
     }
+    nameToken = current;
     if (!Consume(TokenType::IDENTIFIER, "Expected resource name")) {
         if (stream->GetType(current) != TokenType::RIGHT_BRACE && stream->GetType(current) != TokenType::EOF_TOKEN) {
             Advance();
@@ -1575,6 +1593,7 @@ void Parser::ParsePassBlockBindingList(ArenaArray<PassBlockBindingData>& binding
 void Parser::ParsePassBody(NodeRef pass) {
     // A depth-only "fragment = null" still declares the fragment slot.
     bool hasVertex = false, hasFragment = false, hasCompute = false;
+    U32Map usedAttributes, usedResources;
     while (!Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
         ProgressGuard _pg_(this);
         if (Match(TokenType::USE)) {
@@ -1582,9 +1601,9 @@ void Parser::ParsePassBody(NodeRef pass) {
                 if (!ast->GetPass(pass).computeShader.IsNull()) {
                     Error("Compute passes cannot use attributes");
                 }
-                ParseUseAttributes(pass);
+                ParseUseList(pass, usedAttributes);
             } else if (Check(TokenType::RESOURCES)) {
-                ParseUseResources(pass);
+                ParseUseList(pass, usedResources);
             } else {
                 Error("Expected 'attributes' or 'resources' after 'use'");
             }
@@ -1850,96 +1869,58 @@ void Parser::ParsePassOutputs(NodeRef pass) {
     Consume(TokenType::RIGHT_BRACE, "Expected '}' after outputs");
 }
 
-void Parser::ParseUseAttributes(NodeRef pass) {
-    Consume(TokenType::ATTRIBUTES, "Expected 'attributes'");
-    Consume(TokenType::LEFT_BRACE, "Expected '{'");
-
-    while (!Check(TokenType::RIGHT_BRACE)) {
-        ProgressGuard _pg_(this);
-        Consume(TokenType::IDENTIFIER, "Expected attribute name");
-        ArenaString attrName = ArenaString::Make(sourceBase(), stream->GetOffset(previous), stream->GetLength(previous));
-        SourceLocation attrLoc = getLocation(stream->GetOffset(previous));
-        bool isOptional = Match(TokenType::QUESTION);
-
-        u8 idx = 0xFF;
-        const AttributeDeclData* decl = nullptr;
-        if (!currentPipeline.IsNull()) {
-            decl = LookupPipelineAttributeDecl(attrName);
-        } else if (!currentModule.IsNull()) {
-            decl = LookupModuleAttributeDecl(currentModule, attrName);
-        }
-        if (decl) {
-            idx = decl->attributeIndex;
-        }
-        if (idx == 0xFF) { Error("Unknown attribute in 'use attributes'"); break; }
-
-        for (u32 i = 0; i < ast->GetPass(pass).usedAttributes.count; i++) {
-            if (ast->GetPass(pass).usedAttributes[i].nameHash ==
-                attrName.nameHash) {
-                Error("Duplicate attribute in 'use attributes'");
-                break;
-            }
-        }
-
-        ast->GetPass(pass).usedAttributes.Push(arena, attrName);
-        ast->GetPass(pass).usedAttributePositions.Push(arena,
-            AST::PackPosition(attrLoc.line, attrLoc.column));
-
-        // Set the optional bit for this attribute
-        if (isOptional && idx < 32) {
-            ast->GetPass(pass).optionalAttributesMask |= (1u << idx);
-        }
-
-        if (!Match(TokenType::COMMA) || Check(TokenType::RIGHT_BRACE)) break;
-    }
-    Consume(TokenType::RIGHT_BRACE, "Expected '}'");
-}
-
-void Parser::ParseUseResources(NodeRef pass) {
-    Consume(TokenType::RESOURCES, "Expected 'resources'");
-    Consume(TokenType::LEFT_BRACE, "Expected '{'");
-
-    while (!Check(TokenType::RIGHT_BRACE)) {
-        ProgressGuard _pg_(this);
-        Consume(TokenType::IDENTIFIER, "Expected resource name");
-        ArenaString resourceName = ArenaString::Make(sourceBase(), stream->GetOffset(previous), stream->GetLength(previous));
-        bool isOptional = Match(TokenType::QUESTION);
-
-        const ResourceDeclData* pipelineDecl = LookupPipelineResourceDecl(resourceName);
-        const ResourceDeclData* moduleDecl = currentPipeline.IsNull() && currentModule.IsValid()
-            ? LookupModuleResourceDecl(currentModule, resourceName)
-            : nullptr;
-        const bool pipelineOwnsResources = PipelineDeclaresResources();
-        if (pipelineOwnsResources) {
-            if (!pipelineDecl) {
-                Error("Unknown resource in 'use resources'");
+void Parser::ParseUseList(NodeRef pass, U32Map& seen) {
+    const bool attributes = Check(TokenType::ATTRIBUTES);
+    Advance();  // 'attributes' or 'resources'
+    if (!Consume(TokenType::LEFT_BRACE, "Expected '{'")) return;
+    auto& data = ast->GetPass(pass);
+    while (!Check(TokenType::RIGHT_BRACE) && !Check(TokenType::EOF_TOKEN)) {
+        const TokenRef token = current;
+        if (!Consume(TokenType::IDENTIFIER, attributes ? "Expected attribute name"
+                                                       : "Expected resource name")) break;
+        const ArenaString name = ArenaString::Make(sourceBase(), stream->GetOffset(token),
+                                                   stream->GetLength(token));
+        const bool optional = Match(TokenType::QUESTION);
+        const char* error = nullptr;
+        if (seen.Find(name.nameHash)) {
+            error = attributes ? "Duplicate attribute in 'use attributes'"
+                               : "Duplicate resource in 'use resources'";
+        } else if (attributes) {
+            const auto* decl = currentPipeline.IsValid() ? LookupPipelineAttributeDecl(name)
+                                                         : LookupModuleAttributeDecl(currentModule, name);
+            if (!decl) {
+                error = "Unknown attribute in 'use attributes'";
             } else {
-                ast->GetPass(pass).usedResources.Push(arena, resourceName);
-
-                if (isOptional) ast->GetPass(pass).MarkOptionalResource(pipelineDecl->resourceIndex);
+                const auto loc = getLocation(stream->GetOffset(token));
+                data.usedAttributes.Push(arena, name);
+                data.usedAttributePositions.Push(arena, AST::PackPosition(loc.line, loc.column));
+                if (optional && decl->attributeIndex < 32)
+                    data.optionalAttributesMask |= 1u << decl->attributeIndex;
             }
-        } else if (moduleDecl) {
-            ast->GetPass(pass).usedResources.Push(arena, resourceName);
-
-            if (isOptional) ast->GetPass(pass).MarkOptionalResource(moduleDecl->resourceIndex);
         } else {
-            Symbol* sym = SymbolTable::LookupResource(&symbolTable, resourceName);
-            if (!sym || sym->kind != SymbolKind::RESOURCE) {
-                Error("Unknown resource in 'use resources'");
-            } else {
-                ast->GetPass(pass).usedResources.Push(arena, resourceName);
+            const auto* decl = currentPipeline.IsValid() ? LookupPipelineResourceDecl(name)
+                                                         : LookupModuleResourceDecl(currentModule, name);
+            if (!decl) {
+                const auto* symbol = PipelineDeclaresResources() ? nullptr
+                    : SymbolTable::LookupResource(&symbolTable, name);
+                if (!symbol || symbol->kind != SymbolKind::RESOURCE)
+                    error = "Unknown resource in 'use resources'";
+            }
+            if (!error) {
+                data.usedResources.Push(arena, name);
+                if (optional && decl) data.MarkOptionalResource(decl->resourceIndex);
             }
         }
-
-        if (!Match(TokenType::COMMA) || Check(TokenType::RIGHT_BRACE)) break;
+        if (error) {
+            ErrorAt(token, error);
+            panicMode = false;  // The entire name, including any '?', has been consumed.
+        } else {
+            seen.Set(arena, name.nameHash, 1);
+        }
+        if (!Match(TokenType::COMMA)) break;
     }
-
     Consume(TokenType::RIGHT_BRACE, "Expected '}'");
 }
-
-//==============================================================================
-// Compute graph parsing
-//==============================================================================
 
 NodeRef Parser::ParseComputeGraph() {
     SourceLocation loc = getLocation(stream->GetOffset(previous));
