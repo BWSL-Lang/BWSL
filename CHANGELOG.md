@@ -2,6 +2,14 @@
 
 ## unreleased
 
+## v0.20.0
+
+BWSL now emits WGSL for WebGPU alongside SPIR-V, Metal, HLSL, GLSL and
+GLSL ES. This release adds 64-bit arithmetic on supported targets, pointer
+parameters, a shader optimizer, source-level debugging and a formatter.
+If you pack buffers on the host, check the layout changes below before
+recompiling your shaders.
+
 ### Breaking changes
 - Struct data in storage buffers follows std430 and uniform structs follow
   std140 (see "Buffer layout" in the language reference). A nested struct
@@ -38,6 +46,11 @@
   `int2`. `int2 s = texture_size(volume);` is now a source error; write
   `texture_size(volume).xy`. Overloads on the result pick their `int3`
   version.
+- `select(a, b, condition)` requires a boolean condition. For a numeric
+  flag, write `select(a, b, flag != 0)` to keep the previous behavior.
+- Each pass can declare a given shader stage only once. Attribute names
+  and resource names must each be unique within their pipeline or module.
+  List each name only once across a pass's `use` blocks of the same kind.
 
 ### Language
 - Added `int64`, `uint64`, `double`, their two- through four-lane vectors
@@ -45,6 +58,10 @@
   explicit constructor to narrow a value. See [64-bit arithmetic and
   portability](docs/spec/03-types-and-declarations.md#64-bit-arithmetic-and-portability)
   for device requirements and buffer layout.
+- Fixed-size arrays copy by value, including array fields in structs.
+  The element types and dimensions must match. Multidimensional uniform
+  arrays keep their shape. For `grid: float[2][3]`, `resources.grid.length`
+  is 2 and `resources.grid[i].length` is 3.
 - A pattern arm can bind a struct payload, as in `Crate(box, w): box.size.x`;
   it reported "binding flattened struct enum payloads is not supported
   yet". Payloads holding nested structs or matrices (`Frame(mat2 basis)`)
@@ -153,6 +170,9 @@
   on its device. `-bindings` emits WebGPU binding metadata, including the
   device features a shader requires.
   WGSL-only compilation bypasses SPIR-V. Use `-wgsl -spv` to generate both.
+  For 64-bit arithmetic or vertex-stage writes to storage buffers or
+  textures, `-all` warns and omits the affected WGSL stage and its binding
+  metadata. Explicit `-wgsl` reports an error even when used with `-all`.
   Texture arrays (`texture2D[N]` and the other sampled kinds) bind each
   element as its own WGSL texture, reported per element in the bindings
   metadata with `arrayLength` and `arrayIndex`.
@@ -378,7 +398,29 @@
   location. A `bool` variant selector still works, because the switch is
   reduced to one arm at compile time.
 
+### Runtime
+- The [compiler service](README.md#runtime-compute-passes) compiles
+  compute passes and reports the workgroup dimensions and live resources.
+  The Metal service also supports hot reload for compute passes.
+- [Vertex pulling](README.md#runtime-vertex-pulling) supports one buffer
+  per live attribute with `SeparateBuffers` and packed streams with
+  `UnifiedWithOffsets`. Index the byte offsets by declaration location.
+  A `float3` takes 16 bytes in separate buffers and 12 in packed streams.
+- Regenerate binding metadata with `-bindings` after upgrading. The compiler
+  reserves live vertex streams when assigning buffer slots. The Metal
+  service reports the actual buffer, texture and sampler slots for each
+  stage in [`bindingRemaps`](README.md#metal-resource-bindings).
+
+### Standard library
+- `Math::fast_atan2(y, x)` approximates the angle in radians without
+  branching. It accepts floats and float vectors and returns zero at the
+  origin.
+- The embedded `Globals` and `Noise` modules can be imported again.
+
 ### Tooling
+- Release binaries now use the same filenames across versions. For
+  example, download `bwslc-linux-x64` from the `v0.20.0` release. The
+  rolling `dev` prerelease uses the same filenames.
 - Format one BWSL source with `bwslc --format file.bwsl` or check its
   formatting in CI with `bwslc --format-check file.bwsl`. Both accept
   standard input and leave source files untouched.
@@ -392,8 +434,6 @@
   arenas grow the same way.
 - The comptime pass may clone up to 1,000,000 AST nodes, up from 100,000.
   The same shader clones about 94,000.
-
-### Tooling
 - `bwslc --list-optimizations` prints a JSON catalog of optimization keys,
   descriptions, HTML examples and group membership for editor integration.
   Pass the flag by itself.
