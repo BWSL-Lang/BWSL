@@ -159,6 +159,17 @@ static void TestBoundedExpressionDepth() {
     assert(fixture.builder.Source().size() < 1024);
 }
 
+static void TestBitcastOfNonFiniteBits() {
+    WGSLFixture fixture;
+    fixture.constants[1] = 0xFFFFFFFDu;
+    fixture.Add(IR::OP_BITCAST, 0, CoreType::FLOAT, IR::MakeUintConstant(1));
+    fixture.Add(IR::OP_BITCAST, 1, CoreType::UINT, 0);
+    assert(fixture.builder.Emit());
+    const auto source = fixture.builder.Source();
+    assert(source.find("let bwsl_lhs_0 = 4294967293u;") != std::string_view::npos);
+    assert(source.find("bitcast<f32>(bwsl_lhs_0)") != std::string_view::npos);
+}
+
 static void TestSSAInitializesNewMetadata() {
     WGSLFixture fixture;
     u32 storageInfo[2] = {0x12340000u, 0xABCD0000u};
@@ -298,6 +309,7 @@ static void TestInvalidGraphicsInterfaces() {
     assert(missingPosition.builder.Initialize(&missingPosition.arena, &missingPosition.ir,
                                              nullptr, nullptr, ShaderStage::Vertex));
     assert(!missingPosition.builder.Emit());
+    assert(!missingPosition.builder.IsCapabilityError());
     assert(std::strstr(missingPosition.builder.Error(), "output.position") != nullptr);
 
     WGSLFixture unassignedOutput;
@@ -337,6 +349,7 @@ static void TestInvalidGraphicsInterfaces() {
     vertexWrite.Add(IR::OP_STORE_OUTPUT, 1, CoreType::VOID, OutputSlot::POSITION);
     vertexWrite.Add(IR::OP_ARRAY_STORE, 0, CoreType::FLOAT4, IR::MakeUintConstant(0), 1);
     assert(!vertexWrite.builder.Emit());
+    assert(vertexWrite.builder.IsCapabilityError());
     assert(std::strstr(vertexWrite.builder.Error(), "cannot write storage") != nullptr);
 }
 
@@ -529,6 +542,7 @@ int main() {
     TestArenaExhaustion();
     TestSpareRegisterCapacity();
     TestBoundedExpressionDepth();
+    TestBitcastOfNonFiniteBits();
     TestSSAInitializesNewMetadata();
     TestPhiBlockIndexSurvivesCompaction();
     TestGraphicsInterfaces();

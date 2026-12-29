@@ -143,16 +143,16 @@
   was at offset 40, inside `mid`'s 48 padded bytes, which SPIR-V
   consumers such as Naga reject as overlapping members. Structs laid out
   this way move members after a nested struct to the next 16 bytes.
-- Experimental native WGSL output is available with `-wgsl` for compute,
-  vertex and fragment shaders, including structured control flow, std140
+- WGSL is a fully supported target for compute, vertex and fragment shaders.
+  `-all` now includes WGSL and per-stage WebGPU binding metadata.
+  The native backend supports structured control flow, std140
   uniforms, sampled textures with texel offsets, storage image writes,
   structs, enums with payloads, local arrays, pointers, storage buffers of
   structs and matrices, workgroup memory, barriers and atomics. Wave
   operations use WGSL's `subgroups` extension, which the host must enable
   on its device. `-bindings` emits WebGPU binding metadata, including the
   device features a shader requires.
-  WGSL-only compilation bypasses SPIR-V; request `-spv` or another target
-  alongside `-wgsl` to generate both. `-all` keeps its existing targets.
+  WGSL-only compilation bypasses SPIR-V. Use `-wgsl -spv` to generate both.
   Texture arrays (`texture2D[N]` and the other sampled kinds) bind each
   element as its own WGSL texture, reported per element in the bindings
   metadata with `arrayLength` and `arrayIndex`.

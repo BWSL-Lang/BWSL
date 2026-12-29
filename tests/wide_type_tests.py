@@ -235,9 +235,13 @@ def run_wide_type_tests(compiler, runner=None, *, metal=False, glsl=False, dxc=N
             assert bits in values, values
 
         def targets():
+            (root / "wide.comp.wgsl").unlink(missing_ok=True)
             log = compile_shader(FLOAT, "-all")
             assert "Metal target omitted" in log and "GLSL ES target omitted" in log, log
+            assert "WGSL target omitted by -all" in log and not list(root.glob("wide.comp.wgsl*")), log
             assert (root / "wide.comp.hlsl").is_file() and (root / "wide.glsl.comp").is_file()
+            for flags in (("-all", "-wgsl"), ("-wgsl", "-all")):
+                compile_shader(FLOAT, *flags, error="WGSL does not support")
             compile_shader(INTEGER, "-metal", "-glsl", "-hlsl")
 
         def execute(name, flags, backend="spirv"):

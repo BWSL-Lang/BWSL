@@ -13,6 +13,13 @@ build/
 *.hlsl
 *.glsl
 *.gles
+*.vert.wgsl
+*.frag.wgsl
+*.comp.wgsl
+*.wgsl.bindings.json
+
+# Handwritten WebGPU reference shaders
+!tests/wgsl*/**/*.wgsl
 
 # Generated JSON files (IR dumps, internals)
 *.internals.json
@@ -50,6 +57,7 @@ tests/qa_2026_09_06
 # Golden files should be tracked (un-ignore)
 !tests/golden/
 !tests/golden/*.metal
+!tests/golden/*.wgsl
 
 # Fuzzer artifacts (grown corpus + raw crashes). Seeds live in tests/; verified
 # minimized reproducers live in tests/fuzz_regressions/ and ARE tracked.

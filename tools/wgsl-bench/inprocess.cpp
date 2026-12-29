@@ -97,7 +97,7 @@ Observation CompileSource(const std::string& source, const std::string& name, bo
                 CompileResult result = CompileShaderStage(
                     context, parser, pass, stage, false, false, false, true, false,
                     pipelineRef, passRef, &varyings, false, false, false, nullptr,
-                    nullptr, "", true, true, false, reflection);
+                    nullptr, "", true, WgslTarget::Required, false, reflection);
                 if (!result.success) {
                     throw std::runtime_error(result.error);
                 }

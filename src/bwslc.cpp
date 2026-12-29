@@ -141,6 +141,8 @@ struct ValidationResult {
     std::string message;
 };
 
+enum class WgslTarget { Disabled, IfSupported, Required };
+
 struct CompilerConfig {
     std::string inputFile;                 // Current compilation unit (one per job)
     std::vector<std::string> inputPaths;   // Positional inputs: files and/or directories
@@ -156,9 +158,9 @@ struct CompilerConfig {
     bool outputHlsl  = false;              // HLSL output (requires -hlsl flag)
     bool outputGlsl  = false;              // GLSL output (requires -glsl flag)
     bool outputGlslEs = false;             // GLSL ES output for WebGL/mobile (requires -gles flag)
-    bool outputWgsl = false;               // Experimental direct compute backend
+    WgslTarget wgsl = WgslTarget::Disabled; // -all includes WGSL, -wgsl requires it
     bool generateSpirv = true;            // False for a WGSL-only compilation, including -check
-    bool allowTargetCapabilityExclusions = false; // -all may omit documented unavailable GL/ES features
+    bool allowTargetCapabilityExclusions = false; // -all may omit targets with known capability limits
     bool useDirectGles = false;            // Use direct IR→GLES backend (bypass SPIRV-Cross)
     bool verbose     = false;
     bool dumpIr      = false;
@@ -324,12 +326,12 @@ void PrintUsage(const char* programName) {
     printf("  -gles          Generate GLSL ES output for WebGL 2.0 / OpenGL ES 3.0 via SPIR-V\n");
     printf("                 (version 300 es)\n");
     printf("  -gles-direct   Generate GLSL ES from IR (local pointers use SPIRV-Cross)\n");
-    printf("  -wgsl          Generate WGSL directly from IR (experimental native backend)\n");
+    printf("  -wgsl          Generate WGSL for WebGPU directly from IR\n");
     printf("  -webgl         Alias for -gles\n");
     printf("  -bindings      Output resolved resource bindings JSON\n");
     printf("  -errors-json   Print machine-readable diagnostics JSON for IDE integrations\n");
     printf("  -ast-json      Print parsed AST JSON for IDE integrations and exit\n");
-    printf("  -all           Generate established outputs (add -wgsl explicitly)\n");
+    printf("  -all           Generate all supported output formats and binding metadata\n");
     printf("----------------------------------------\n");
     printf("Debug options:\n");
     printf("  -v             Verbose output\n");
@@ -359,6 +361,7 @@ void PrintUsage(const char* programName) {
     printf("\nExamples:\n");
     printf("  %s shader.bwsl                      # SPIR-V only\n", programName);
     printf("  %s shader.bwsl -metal               # Metal artifact only (SPIR-V generated internally)\n", programName);
+    printf("  %s shader.bwsl -wgsl -bindings      # WGSL and WebGPU binding metadata\n", programName);
     printf("  %s shader.bwsl -gles -spv           # WebGL artifacts + emitted SPIR-V sidecars\n", programName);
     printf("  %s shader.bwsl -metal -hlsl -gles   # Metal + HLSL + WebGL\n", programName);
     printf("  %s shader.bwsl -variant lighting=Clustered -variant skinning=true\n", programName);
@@ -2256,7 +2259,7 @@ CompileResult CompileShaderStage(
     DiagnosticStream* diagnosticStream = nullptr,
     const std::string& diagnosticPassName = "",
     bool suppressDiagnostics = false,
-    bool generateWgsl = false,
+    WgslTarget wgsl = WgslTarget::Disabled,
     bool generateSpirv = true,
     bool captureWgslBindings = false,
     bool avoidGlslReservedNames = false,  // Rename local debug names reserved in GLSL
@@ -2413,7 +2416,12 @@ CompileResult CompileShaderStage(
         }
     }
 
-    if (hasControlFlow || generateWgsl) {
+    // WGSL-only builds can normalize straight-line assignments and strip
+    // SSA alias markers. In mixed builds keep the same IR as SPIR-V alone:
+    // removing STORE_REG before optimization changes which loops fold.
+    // The WGSL backend handles registers with multiple definitions as vars.
+    const bool wgslOnly = wgsl != WgslTarget::Disabled && !generateSpirv;
+    if (hasControlFlow || wgslOnly) {
         // CFG/SSA initializes its own arrays. Do not clear an entire scratch
         // arena, or allocate one for targets which do not need control flow.
         cfgMemory.reset(new u8[stageScratchBytes]);
@@ -2426,7 +2434,7 @@ CompileResult CompileShaderStage(
         cfgBuilder.Build();
         cfgPtr = &cfgBuilder.cfg;
 
-        if (cfgBuilder.cfg.blockCount > 1 || generateWgsl) {
+        if (cfgBuilder.cfg.blockCount > 1 || wgslOnly) {
             const u32 originalRegisterCount = lowering.program.registerCount;
             SSA::SSAConstructor ssa;
             ssa.Init(&lowering.program, &cfgBuilder.cfg, &cfgBuilder, &cfgArena);
@@ -2438,7 +2446,7 @@ CompileResult CompileShaderStage(
                 result.diagnosticsAlreadyReported = diagnosticStream != nullptr;
                 return result;
             }
-            if (generateWgsl) {
+            if (wgslOnly) {
                 // SSA rewrites uses of tracked assignments to their source values,
                 // but retains STORE_REG alias markers for the existing backends.
                 // They no longer define a value. Preserve untracked copies and
@@ -2490,7 +2498,7 @@ CompileResult CompileShaderStage(
 
     result.explicitSamplerUses = CollectExplicitSamplerUses(lowering.program, stage);
 
-    if (generateWgsl) {
+    if (wgsl != WgslTarget::Disabled) {
         const Clock::time_point wgslStart = Clock::now();
         std::unique_ptr<u8[]> wgslMemory(new u8[stageScratchBytes]);
         BWSL_Arena wgslArena;
@@ -2506,7 +2514,24 @@ CompileResult CompileShaderStage(
         wgslBuilder.SetComputeWorkgroupSize(shaderStageData->workgroupSizeX,
                                            shaderStageData->workgroupSizeY,
                                            shaderStageData->workgroupSizeZ);
-        if (!wgslBuilder.Emit()) {
+        if (wgslBuilder.Emit()) {
+            result.wgslSource.assign(wgslBuilder.Source());
+            result.timing.wgslArenaBytes = wgslArena.allocated;
+            result.timing.wgslSourceBytes = result.wgslSource.size();
+            result.timing.wgslEmitMs =
+                std::chrono::duration<double, std::milli>(Clock::now() - wgslStart).count();
+            if (captureWgslBindings) {
+                result.wgslBindingsJson = BuildWGSLBindingsJson(
+                    wgslBuilder, parser.symbolTable, parser.sourceBase(), *shaderStageData, stage, lowering.program);
+            }
+        } else if (wgsl == WgslTarget::IfSupported && wgslBuilder.IsCapabilityError()) {
+            if (diagnosticStream) {
+                AddStageDiagnostic(*diagnosticStream, DiagnosticSeverity::Warning, DiagnosticPhase::Compile,
+                                   DiagnosticMessageId::CrossCompileFailed,
+                                   std::string("WGSL target omitted by -all: ") + wgslBuilder.Error(),
+                                   "", diagnosticPassName, lowering.DiagnosticStageName());
+            }
+        } else {
             // Report at the source the failing instruction was lowered from,
             // when it has one.
             const u32 failed = wgslBuilder.ErrorInstruction();
@@ -2527,15 +2552,6 @@ CompileResult CompileShaderStage(
                 result.error += ")";
             }
             return result;
-        }
-        result.wgslSource.assign(wgslBuilder.Source());
-        result.timing.wgslArenaBytes = wgslArena.allocated;
-        result.timing.wgslSourceBytes = result.wgslSource.size();
-        result.timing.wgslEmitMs =
-            std::chrono::duration<double, std::milli>(Clock::now() - wgslStart).count();
-        if (captureWgslBindings) {
-            result.wgslBindingsJson = BuildWGSLBindingsJson(
-                wgslBuilder, parser.symbolTable, parser.sourceBase(), *shaderStageData, stage, lowering.program);
         }
     }
 
@@ -2791,7 +2807,7 @@ static StageOutputResult WriteStageOutputs(const CompilerConfig& config,
     const std::string stageOutputPath = BuildStageOutputPath(outputStemPath, stageName);
     const bool disambiguateGlslOutputs = config.outputGlsl && config.outputGlslEs;
 
-    if (config.outputWgsl && !config.checkOnly) {
+    if (!result.wgslSource.empty() && !config.checkOnly) {
         const std::string wgslPath = stageOutputPath + ".wgsl";
         const bool sourceWritten = WriteTextFile(wgslPath, result.wgslSource);
         const bool bindingsWritten = !config.outputBindings ||
@@ -3414,7 +3430,7 @@ int main(int argc, char* argv[]) {
         } else if (arg == "-spv") {
             config.outputSpirv = true;
         } else if (arg == "-wgsl") {
-            config.outputWgsl = true;
+            config.wgsl = WgslTarget::Required;
         } else if (arg == "-metal") {
             config.outputMetal = true;
         } else if (arg == "-hlsl") {
@@ -3429,6 +3445,7 @@ int main(int argc, char* argv[]) {
         } else if (arg == "-all") {
             config.allowTargetCapabilityExclusions = true;
             config.outputSpirv = true;
+            if (config.wgsl == WgslTarget::Disabled) config.wgsl = WgslTarget::IfSupported;
             config.outputMetal = true;
             config.outputHlsl = true;
             config.outputGlsl = true;
@@ -3584,11 +3601,11 @@ int main(int argc, char* argv[]) {
         !config.outputHlsl &&
         !config.outputGlsl &&
         !config.outputGlslEs &&
-        !config.outputWgsl) {
+        config.wgsl == WgslTarget::Disabled) {
         config.outputSpirv = true;
     }
 
-    config.generateSpirv = !config.outputWgsl || config.outputSpirv || config.outputMetal ||
+    config.generateSpirv = config.wgsl == WgslTarget::Disabled || config.outputSpirv || config.outputMetal ||
         config.outputHlsl || config.outputGlsl || config.outputGlslEs;
 
     if (config.checkOnly) {
@@ -3609,7 +3626,7 @@ int main(int argc, char* argv[]) {
     }
 
     if (config.astJson) {
-        config.outputWgsl = false;
+        config.wgsl = WgslTarget::Disabled;
         config.outputSpirv = false;
         config.outputMetal = false;
         config.outputHlsl = false;
@@ -4216,7 +4233,7 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
                 false, false, true, false, specializedPipelineRef,
                 pipeline.passes[passIdx], &passVaryings, false, false, false,
                 &config.renderConfig, &diagnostics, passName, config.errorsJson,
-                false, false, false, false, config.optimizations);
+                WgslTarget::Disabled, false, false, false, config.optimizations);
             if (!interfaceResult.success) {
                 AddCompileResultDiagnostics(diagnostics, interfaceResult, config.inputFile, passName, "vertex");
                 ++errorCount;
@@ -4238,7 +4255,7 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
                                                        config.useDirectGles, config.outputGlslEs, &config.renderConfig,
                                                        &diagnostics,
                                                        passName,
-                                                       config.errorsJson, config.outputWgsl,
+                                                       config.errorsJson, config.wgsl,
                                                        config.generateSpirv, config.outputBindings,
                                                        config.outputGlsl || config.outputGlslEs,
                                                        config.optimizations,
@@ -4287,7 +4304,7 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
                                                        config.useDirectGles, config.outputGlslEs, &config.renderConfig,
                                                        &diagnostics,
                                                        passName,
-                                                       config.errorsJson, config.outputWgsl,
+                                                       config.errorsJson, config.wgsl,
                                                        config.generateSpirv, config.outputBindings,
                                                        config.outputGlsl || config.outputGlslEs,
                                                        config.optimizations,
@@ -4333,7 +4350,7 @@ static JobOutcome CompileInputFile(CompilerConfig config, bool includeJsonHeader
                                                        config.useDirectGles, config.outputGlslEs, &config.renderConfig,
                                                        &diagnostics,
                                                        passName,
-                                                       config.errorsJson, config.outputWgsl,
+                                                       config.errorsJson, config.wgsl,
                                                        config.generateSpirv, config.outputBindings,
                                                        config.outputGlsl || config.outputGlslEs,
                                                        config.optimizations,

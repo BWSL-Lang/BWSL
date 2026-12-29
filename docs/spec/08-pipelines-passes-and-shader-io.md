@@ -91,13 +91,22 @@ reports an error when its resolved bindings exceed those limits. Ordinary
 shaders target MSL 2.0; subgroup vote, arithmetic, ballot, clustered and quad
 operations select MSL 2.1, which supports those operations on macOS.
 
-An explicitly requested text target that cannot be generated makes the CLI
-return a nonzero exit code and includes the backend's diagnostic. `-all` can
-omit the documented GLSL subgroup operations requiring Vulkan semantics and
-GLES 300 compute/storage resources and unavailable ES 3.1 integer builtins; it prints a capability-exclusion warning
-for each omitted target. Other target failures still fail the compilation.
-Successfully generated stages or targets may remain in the output directory
-when another requested target fails; callers must check the exit code.
+### Target limitations
+
+When an explicitly requested target cannot be generated, the CLI reports the
+backend's diagnostic and returns a nonzero exit code. With `-all`, the CLI
+warns and omits the affected target for known capability limits, including
+[unsupported 64-bit operations](03-types-and-declarations.md#choosing-a-target),
+GLSL subgroup operations requiring Vulkan semantics, and compute, storage
+or ES 3.1 integer operations unavailable in GLSL ES 300.
+
+WGSL also disallows vertex-stage writes to storage buffers and storage
+textures. For such a vertex shader, `-all` omits both the `.vert.wgsl` file
+and its `.wgsl.bindings.json` metadata.
+
+Other target failures still fail the compilation. Successfully generated
+stages or targets may remain in the output directory when another requested
+target fails. Callers must check the exit code.
 
 ## Attributes
 

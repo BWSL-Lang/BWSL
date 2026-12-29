@@ -1,6 +1,6 @@
 # BWSL - Shader Language Compiler
 
-BWSL (Brawl Shading Language) is a graphics and compute shader language with a compiler that generates SPIR-V and cross-compiles to Metal, HLSL, GLSL, and GLSL ES (WebGL).
+BWSL (Brawl Shading Language) is a graphics and compute shader language. Its compiler generates SPIR-V and WGSL (WebGPU) directly and cross-compiles SPIR-V to Metal, HLSL, GLSL, and GLSL ES (WebGL).
 
 [Documentation](https://www.bwsl.dev) · [Language reference](https://www.bwsl.dev/docs/language) · [Getting started](#getting-started)
 
@@ -234,7 +234,7 @@ On Windows, the repo now also includes `build.bat` and `make.bat`. `build.bat` b
 # Basic usage - generates SPIR-V only
 ./build/bwslc shader.bwsl
 
-# Generate all output formats
+# Generate all supported output formats and binding metadata
 ./build/bwslc shader.bwsl -all
 
 # Specific output artifacts. Cross-compiled artifacts still use generated SPIR-V internally.
@@ -243,6 +243,9 @@ On Windows, the repo now also includes `build.bat` and `make.bat`. `build.bat` b
 ./build/bwslc shader.bwsl -glsl            # GLSL 450
 ./build/bwslc shader.bwsl -gles            # GLSL ES 300 (WebGL 2.0)
 ./build/bwslc shader.bwsl -gles -spv       # GLSL ES + emitted SPIR-V sidecars
+./build/bwslc shader.bwsl -wgsl            # WGSL (WebGPU)
+./build/bwslc shader.bwsl -wgsl -bindings  # WGSL + WebGPU binding metadata
+./build/bwslc shader.bwsl -wgsl -spv       # WGSL + SPIR-V
 
 # Output to specific directory
 ./build/bwslc shader.bwsl -o output_dir/ -all
@@ -314,7 +317,9 @@ same tokens and comments before printing it.
 | `-glsl` | Generate GLSL output via SPIR-V (version 450) |
 | `-gles` / `-webgl` | Generate GLSL ES output via SPIR-V (version 300 es) |
 | `-gles-direct` | Generate GLSL ES directly from BWSL IR |
-| `-all` | Generate all output formats |
+| `-wgsl` | Generate WGSL for WebGPU directly from BWSL IR |
+| `-bindings` | Write resource binding metadata as JSON |
+| `-all` | Generate all supported output formats, including WGSL, and binding metadata |
 | `--format <file>` | Write formatted BWSL to standard output. Use `-` for standard input |
 | `--format-check <file>` | Check whether a source is already formatted |
 | `-check` | Run diagnostics without writing shader outputs |
@@ -329,7 +334,19 @@ same tokens and comments before printing it.
 | `-no-validate` | Alias for `-validation off` |
 | `--list-optimizations` | Print the optimization catalog as JSON. Use this flag alone |
 | `--optimizations <list>` | Choose optimizations: at most one group (`off`, `default`, `amd`, `nvidia`, `intel`) plus names to enable, or to disable with `no-` (e.g. `amd,no-dead-values`). Names override the group; `default` applies when no group is given. See below |
-| `-internals` | Output SPIR-V disassembly and IR to JSON |
+| `-internals` | Write IR and SPIR-V disassembly to JSON, or IR and WGSL for WGSL-only builds |
+
+### WebGPU output
+
+WGSL is a fully supported target for vertex, fragment, and compute shaders.
+`-wgsl` alone bypasses SPIR-V and writes a `.vert.wgsl`, `.frag.wgsl`, or
+`.comp.wgsl` file for each selected stage. Use `-wgsl -check` to check the
+shader without writing files.
+
+With `-bindings` or `-all`, use the matching `.wgsl.bindings.json` file for
+WebGPU bind groups, entry points, and required device features. WebGPU binding
+numbers can differ from SPIR-V bindings. See the [WGSL binding layout](docs/wgsl-backend-design.md#implemented-backend)
+and [target limitations](docs/spec/08-pipelines-passes-and-shader-io.md#target-limitations).
 
 ### Source debugging
 
@@ -597,6 +614,7 @@ bwsl/
 │   ├── ssa/                 # SSA conversion and verification
 │   └── backends/
 │       ├── spirv/           # SPIR-V backend
+│       ├── wgsl/            # Native WGSL backend for WebGPU
 │       └── gles/            # Direct GLES backend
 ├── tools/
 │   ├── bwslc.cpp            # CLI compiler

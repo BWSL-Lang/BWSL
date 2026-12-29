@@ -69,7 +69,10 @@ def run_resource_remaining_suite(compiler: Path, output_dir: Path, verbose=False
                 run(source.stem + "-all", source, ["-all"], expected)
         elif source.stem.startswith("num_workgroups"):
             row = run(source.stem, source, ["-all"], artifact="*.hlsl")
-            for reflection in (output / source.stem).glob("*.bindings.json"):
+            reflection = output / source.stem / f"{source.stem}.bindings.json"
+            if not reflection.is_file():
+                row["errors"].append("Missing common binding metadata")
+            else:
                 data = json.loads(reflection.read_text())
                 auxiliary = data.get("hlslResources", [])
                 if len(auxiliary) != 1 or auxiliary[0].get("builtin") != "num_workgroups" or \
