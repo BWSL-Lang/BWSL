@@ -55,6 +55,9 @@ public:
     // Check if expression can be evaluated at compile time
     static bool CanEvaluateNode(EvalStateSoA* state, NodeRef node);
 
+    static bool CoerceWideLiteral(CoreType type, LiteralValue* value);
+    static bool ScalarCondition(const LiteralValue& value, bool* result);
+
     // Specialized evaluators for common cases
     static bool EvaluateBinaryOp(EvalStateSoA* state, NodeRef node, LiteralValue* outValue);
     // Apply an eager operator to values already captured by a compound store.

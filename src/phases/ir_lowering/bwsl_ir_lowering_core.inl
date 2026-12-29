@@ -186,6 +186,8 @@ inline void IRLowering::Initialize(IRMemoryPool *memPool, const SymbolTableData 
   program.uintConstants = (u32 *)pool->Allocate(256 * sizeof(u32), 64);
   program.boolConstants =
       (u8 *)pool->Allocate(8 * sizeof(u8), 64); // Only need 2 (true/false)
+  program.wideConstants = nullptr;
+  program.wideCount = program.wideCapacity = 0;
   program.floatCount = 0;
   program.floatCapacity = 256;
   program.intCapacity = 256;

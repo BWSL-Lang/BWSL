@@ -21,7 +21,7 @@ The current regression suite contains 545 `.bwsl` files, including 150 equivalen
 | Lexical structure | Stable | ASCII identifiers, whitespace, line comments, nestable block comments, strings, integers, floats, scientific notation, hex, binary, unsigned suffixes, operators, decorators. | The lexer intentionally handles shader-specific ambiguity such as `0..10` ranges and `value.x` member access. |
 | Core scalar/vector/matrix types | Stable | `bool`, `int`, `uint`, `float`, `int2/3/4`, `uint2/3/4`, `float2/3/4`, `mat2/3/4`, `void`. | Uses concise GPU-native type names while targeting SPIR-V, Metal, HLSL, GLSL, and GLES. |
 | Matrix aliases | Provisional | `float2x2`, `float3x3`, `float4x4` accepted as aliases for `mat2`, `mat3`, `mat4`. | Smooths migration from backend shader languages while keeping canonical BWSL spelling shorter. |
-| Reserved 64-bit types | Reserved or planned | Tokens and `CoreType` entries for `double`, `int64`, `uint64`, vector forms, and `dmat*`. | Indicates future direction, but not a documented stable source surface. |
+| 64-bit types | Target-dependent | Signed and unsigned integers, doubles, vectors and square double matrices. | See [64-bit arithmetic and portability](docs/spec/03-types-and-declarations.md#64-bit-arithmetic-and-portability) for capability and layout requirements. |
 | Resource types | Stable | `texture2D`, `texture3D`, `textureCube`, `texture2DArray`, `sampler`, `buffer<T>`, `cbuffer<T>`, plus custom struct-backed resources. | BWSL separates source-level resource names from backend binding layout and emits reflection as ABI. |
 | Structs | Stable | Pipeline/module structs, custom nominal types, nested structs, arrays in fields, positional constructors, struct returns, and member chains. | Structs are used both as shader data types and as reflected resource payload shapes. |
 | Fixed-size arrays | Stable | Local arrays, struct-field arrays, multidimensional arrays, array indexing, dynamic indexing, arrays of structs, and array field access. | The implementation flattens complex array access through IR and backend lowering while preserving source convenience. |
@@ -115,6 +115,6 @@ The current regression suite contains 545 `.bwsl` files, including 150 equivalen
 - Recursion is intentionally rejected.
 - `eval` is useful but provisional; the README explicitly calls out planned movement toward a dedicated comptime model.
 - `compute_graph` is implemented but lacks settled public documentation.
-- 64-bit scalar/vector/matrix tokens exist but are not part of the stable documented source surface.
+- 64-bit values require device support. WGSL and GLSL ES reject them, and Metal rejects doubles.
 - Custom cast extension syntax is scaffolded but not currently a stable parser feature.
 - Some overload resolution, constant substitution, flag-enum auto-value details, and pattern/eval interactions remain implementation-defined.

@@ -235,25 +235,9 @@ NodeRef Parser::ParsePostfix() {
                         const VariableData& varData = symbolTable.variables[sym->index];
                         if (varData.hasEvalValue) {
                             // Replace with literal value
-                            switch (varData.evalValue.type) {
-                                case LiteralValue::FLOAT:
-                                    return RecordFoldedConstant(
-                                        ASTFactory::MakeLiteralFloat(ast, varData.evalValue.floatValue, loc.line, loc.column),
-                                        expr, memberToken);
-                                case LiteralValue::INT:
-                                    return RecordFoldedConstant(
-                                        ASTFactory::MakeLiteralInt(ast, varData.evalValue.intValue, loc.line, loc.column),
-                                        expr, memberToken);
-                                case LiteralValue::UINT:
-                                    return RecordFoldedConstant(
-                                        ASTFactory::MakeLiteralUint(ast, varData.evalValue.uintValue, loc.line, loc.column),
-                                        expr, memberToken);
-                                case LiteralValue::BOOL:
-                                    return RecordFoldedConstant(
-                                        ASTFactory::MakeLiteralBool(ast, varData.evalValue.boolValue, loc.line, loc.column),
-                                        expr, memberToken);
-                                default:
-                                    break;
+                            if (!varData.evalValue.IsVector() && varData.evalValue.type != LiteralValue::STRING) {
+                                return RecordFoldedConstant(MakeLiteralNodeFromValue(varData.evalValue, loc.line, loc.column),
+                                                            expr, memberToken);
                             }
                         }
                     }
@@ -372,7 +356,6 @@ NodeRef Parser::ParsePostfix() {
                 TokenType nextType = static_cast<TokenType>(nextTypeVal);
                 // If next token can start an expression (excluding ambiguous binary ops),
                 // this is binary XOR, not dereference
-                // Core types are 0-16, so we check if nextTypeVal <= 16
                 bool nextIsExprStart = (nextType == TokenType::IDENTIFIER ||
                                         nextType == TokenType::NUMBER ||
                                         nextType == TokenType::LEFT_PAREN ||
@@ -381,7 +364,7 @@ NodeRef Parser::ParsePostfix() {
                                         nextType == TokenType::BITWISE_NOT ||
                                         // Don't include BITWISE_XOR - consecutive ^ means deref-then-XOR
                                         // e.g., mPtr^ ^ nPtr^ should be (mPtr^) ^ (nPtr^)
-                                        nextTypeVal <= 16); // Core types (FLOAT..VOID)
+                                        TokenMasks::isType(nextType));
                 if (nextIsExprStart) {
                     // It's binary XOR - don't match here, let ParseBitwiseXor handle it
                     break;
@@ -453,6 +436,27 @@ NodeRef Parser::ParsePrimary() {
         bool hasExponent = (!isHex && !isBin) &&
                            (numStr.find('e') != std::string::npos ||
                             numStr.find('E') != std::string::npos);
+        if (!isHex && !isBin && (numStr.back() == 'd' || numStr.back() == 'D')) {
+            std::string number(numStr.substr(0, numStr.size() - 1));
+            char* end = nullptr;
+            double value = std::strtod(number.c_str(), &end);
+            if (end != number.c_str() + number.size() || !std::isfinite(value)) {
+                ErrorAtPrevious("Invalid or out-of-range double literal");
+                return NodeRef::Null();
+            }
+            return ASTFactory::MakeLiteral64(ast, LiteralValue::DOUBLE, std::bit_cast<u64>(value), line, col);
+        }
+        if (numStr.back() == 'l' || numStr.back() == 'L') {
+            numStr.remove_suffix(1);
+            bool isUnsigned = numStr.back() == 'u' || numStr.back() == 'U';
+            u64 bits = 0;
+            if (!TryParseUnsigned(numStr, &bits)) {
+                ErrorAtPrevious("Invalid or out-of-range 64-bit integer literal");
+                return NodeRef::Null();
+            }
+            return ASTFactory::MakeLiteral64(ast, isUnsigned ? LiteralValue::UINT64 : LiteralValue::INT64,
+                                             bits, line, col);
+        }
         if (hasDecimal || hasFloatSuffix || hasExponent) {
             float value = 0.0f;
             if (!TryParseFloat(numStr, &value)) {
@@ -540,25 +544,9 @@ NodeRef Parser::ParsePrimary() {
             const VariableData& varData = symbolTable.variables[sym->index];
             // Keep a const receiver associated with its declaration.
             if (varData.hasEvalValue && !Check(TokenType::DOT)) {
-                switch (varData.evalValue.type) {
-                    case LiteralValue::FLOAT:
-                        return RecordFoldedConstant(
-                            ASTFactory::MakeLiteralFloat(ast, varData.evalValue.floatValue, line, col),
-                            NodeRef::Null(), previous);
-                    case LiteralValue::INT:
-                        return RecordFoldedConstant(
-                            ASTFactory::MakeLiteralInt(ast, varData.evalValue.intValue, line, col),
-                            NodeRef::Null(), previous);
-                    case LiteralValue::UINT:
-                        return RecordFoldedConstant(
-                            ASTFactory::MakeLiteralUint(ast, varData.evalValue.uintValue, line, col),
-                            NodeRef::Null(), previous);
-                    case LiteralValue::BOOL:
-                        return RecordFoldedConstant(
-                            ASTFactory::MakeLiteralBool(ast, varData.evalValue.boolValue, line, col),
-                            NodeRef::Null(), previous);
-                    default:
-                        break;
+                if (!varData.evalValue.IsVector() && varData.evalValue.type != LiteralValue::STRING) {
+                    return RecordFoldedConstant(MakeLiteralNodeFromValue(varData.evalValue, line, col),
+                                                NodeRef::Null(), previous);
                 }
             }
         }

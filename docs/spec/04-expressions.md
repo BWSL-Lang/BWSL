@@ -72,7 +72,9 @@ function-call results are not assignment targets.
 Bitwise and shift operators require signed or unsigned integer operands. Use
 an explicit integer conversion or bitcast when starting with a floating value.
 Scalar float-to-int/uint assignment performs the same truncating conversion
-as the corresponding explicit cast.
+as the corresponding explicit cast. Converting a 64-bit value to a 32-bit
+type requires an explicit constructor. See [64-bit arithmetic and
+portability](03-types-and-declarations.md#64-bit-arithmetic-and-portability).
 
 Implicit conversion on assignment, initialization and `return` is scalar to
 scalar only. A vector value must already have the target's width and
@@ -89,10 +91,10 @@ operator. For example, `uint2(9u, 12u) / 2` uses unsigned division and
 `int2(-8, 8) >> 2u` uses signed right shift. An integer vector and a float
 scalar require an explicit conversion.
 
-Matrix operands must have the same dimensions. For a pair of matrices,
+Matrix operands must have the same dimensions and component precision. For a pair of matrices,
 `*` is matrix multiplication and `+`, `-`, and `/` operate element-wise.
 With a numeric scalar, all four operations apply to each element in
-operand order. Multiplication by a float vector on either side uses the
+operand order. Multiplication by a vector of matching floating-point precision uses the
 matrix's upper-left square of the vector's width. For example, `mat4 * float3`
 transforms a direction without translation and yields a `float3`.
 A vector wider than the matrix is an error.
@@ -102,9 +104,11 @@ Floating-point `!=` is true if either input is NaN. The other comparisons
 each vector component independently. Positive and negative zero compare
 equal. To classify a value explicitly, use `isnan(x)`.
 
-With two integer scalars or two integer vectors of equal width, the left
-operand determines signedness. The right operand keeps its 32 bits per
-component. This also applies to comparisons and compile-time arithmetic.
+For integer operands with the same component width, the left operand
+determines signedness and the right operand keeps its bit pattern. When
+two integer scalars have different widths, the smaller one converts to the
+wider one's type first. This also applies to comparisons and compile-time
+arithmetic.
 For example, `1 < 0xffffffffu` compares signed values 1 and -1, while
 `0xffffffffu > 1` compares unsigned values 4294967295 and 1. Use explicit
 constructors when you need the other signedness.

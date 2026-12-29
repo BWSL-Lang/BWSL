@@ -307,6 +307,11 @@ TokenRef Lexer::ScanNumber() {
         return lo >= 'a' && lo <= 'f';
     };
 
+    auto scanIntegerSuffix = [&]() {
+        if (Peek() == 'u' || Peek() == 'U') Advance();
+        if (Peek() == 'l' || Peek() == 'L') Advance();
+    };
+
     // Hex integer: 0x...
     if (Peek() == '0' && (PeekNext() == 'x' || PeekNext() == 'X')) {
         Advance(); // '0'
@@ -315,10 +320,7 @@ TokenRef Lexer::ScanNumber() {
         while (is_hex_digit(static_cast<unsigned>(Peek()))) {
             Advance();
         }
-        // Optional unsigned suffix
-        if (Peek() == 'u' || Peek() == 'U') {
-            Advance();
-        }
+        scanIntegerSuffix();
         u16 len = static_cast<u16>(current - startPos);
         return stream.PushWithLength(startPos, static_cast<uint8_t>(TokenType::NUMBER), len);
     }
@@ -331,10 +333,7 @@ TokenRef Lexer::ScanNumber() {
         while (Peek() == '0' || Peek() == '1') {
             Advance();
         }
-        // Optional unsigned suffix
-        if (Peek() == 'u' || Peek() == 'U') {
-            Advance();
-        }
+        scanIntegerSuffix();
         u16 len = static_cast<u16>(current - startPos);
         return stream.PushWithLength(startPos, static_cast<uint8_t>(TokenType::NUMBER), len);
     }
@@ -386,13 +385,10 @@ TokenRef Lexer::ScanNumber() {
     }
 
     // Float suffix
-    if (Peek() == 'f' || Peek() == 'F') {
+    if (Peek() == 'f' || Peek() == 'F' || Peek() == 'd' || Peek() == 'D') {
         Advance();
     } else if (!hasFraction) {
-        // Optional unsigned suffix for plain decimal integers
-        if (Peek() == 'u' || Peek() == 'U') {
-            Advance();
-        }
+        scanIntegerSuffix();
     }
 
     u16 len = static_cast<u16>(current - startPos);

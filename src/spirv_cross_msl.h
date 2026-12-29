@@ -4,6 +4,12 @@
 // standalone wrapper and the Objective-C++ middleware use the same layout.
 namespace spirv_cross_wrapper {
 
+inline bool RequiresDouble(const spirv_cross::CompilerMSL& compiler) {
+    for (auto cap : compiler.get_declared_capabilities())
+        if (cap == spv::CapabilityFloat64) return true;
+    return false;
+}
+
 inline uint32_t DescriptorCount(const spirv_cross::CompilerMSL& compiler,
                                 const spirv_cross::Resource& resource) {
     const auto& type = compiler.get_type(resource.type_id);

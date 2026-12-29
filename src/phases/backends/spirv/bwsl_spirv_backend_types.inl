@@ -148,14 +148,13 @@ const u32 *SPIRVBuilder::GetStructTypeOperands(u32 structTypeHash, u32 *memberCo
     // Add ColMajor and MatrixStride decorations for matrix fields
     CoreType fieldType = static_cast<CoreType>(
         ir->structFieldTypes[structInfo->fieldOffset + i]);
-    if (fieldType == CoreType::MAT2 || fieldType == CoreType::MAT3 ||
-        fieldType == CoreType::MAT4) {
+    if (CoreTypeMatrixDimension(fieldType)) {
       // Emit ColMajor decoration (no value)
       u32 col_major_ops[] = {struct_type_id, i, spv::DecorationColMajor};
       EmitToSection(&decorations, spv::OpMemberDecorate, col_major_ops, 3);
       // A mat2 column is 8 bytes apart in std430, 16 in std140; wider
       // columns are 16 apart in both.
-      u32 matrixStride = fieldType == CoreType::MAT2 && !structInfo->std140 ? 8 : 16;
+      u32 matrixStride = MatrixColumnStride(fieldType, structInfo->std140);
       u32 matrix_stride_ops[] = {struct_type_id, i, spv::DecorationMatrixStride,
                                  matrixStride};
       EmitToSection(&decorations, spv::OpMemberDecorate, matrix_stride_ops, 4);

@@ -30,18 +30,21 @@
 namespace spirv_cross_wrapper {
 
 static uint32_t RequiredMSLVersion(const spirv_cross::CompilerMSL& compiler) {
+    uint32_t minor = 0;
     for (auto capability : compiler.get_declared_capabilities()) {
         switch (capability) {
+            case spv::CapabilityInt64: minor = 3; break;
             case spv::CapabilityGroupNonUniformVote:
             case spv::CapabilityGroupNonUniformArithmetic:
             case spv::CapabilityGroupNonUniformBallot:
             case spv::CapabilityGroupNonUniformClustered:
             case spv::CapabilityGroupNonUniformQuad:
-                return spirv_cross::CompilerMSL::Options::make_msl_version(2, 1);
+                if (minor < 1) minor = 1;
+                break;
             default: break;
         }
     }
-    return spirv_cross::CompilerMSL::Options::make_msl_version(2, 0);
+    return spirv_cross::CompilerMSL::Options::make_msl_version(2, minor);
 }
 
 static bool LiteralStringEquals(const std::vector<uint32_t>& words,
@@ -281,13 +284,14 @@ static bool PackType(const Module& m, uint32_t type, bool rowMajor, Packing* out
     switch (TypeOp(m, type)) {
         case spv::OpTypeFloat:
         case spv::OpTypeInt:
-            if (Operand(m, type, 2) != 32) return false;
-            *out = {4, 4, false};
+            if (Operand(m, type, 2) == 64) *out = {8, 8, false};
+            else if (Operand(m, type, 2) == 32) *out = {4, 4, false};
+            else return false;
             return true;
         case spv::OpTypeVector: {
             Packing component;
             if (!PackType(m, Operand(m, type, 2), false, &component)) return false;
-            *out = {4 * Operand(m, type, 3), 4, false};
+            *out = {component.size * Operand(m, type, 3), component.alignment, false};
             return true;
         }
         case spv::OpTypeMatrix: {
@@ -295,7 +299,9 @@ static bool PackType(const Module& m, uint32_t type, bool rowMajor, Packing* out
             // components.
             uint32_t column = Operand(m, type, 2);
             if (rowMajor || TypeOp(m, column) != spv::OpTypeVector) return false;
-            *out = {Operand(m, type, 3) * 16 - (4 - Operand(m, column, 3)) * 4, 16, false};
+            Packing vector;
+            if (!PackType(m, column, false, &vector)) return false;
+            *out = {(Operand(m, type, 3) - 1) * ((vector.size + 15) & ~15u) + vector.size, 16, false};
             return true;
         }
         case spv::OpTypeArray: {
@@ -384,8 +390,15 @@ static void AppendName(std::vector<uint32_t>& out, uint32_t type, uint32_t membe
     }
 }
 
+static bool IsDoubleType(const Module& m, uint32_t type) {
+    if (TypeOp(m, type) == spv::OpTypeMatrix) type = Operand(m, type, 2);
+    if (TypeOp(m, type) == spv::OpTypeVector) type = Operand(m, type, 2);
+    return TypeOp(m, type) == spv::OpTypeFloat && Operand(m, type, 2) == 64;
+}
+
 static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words,
-                                            std::vector<uint32_t>& typedCasts) {
+                                            std::vector<uint32_t>& typedCasts,
+                                            std::string& error) {
     if (words.size() < 5) return words;
     Module m{words, {}, {}, {}, {}, {}};
     std::unordered_map<uint32_t, uint32_t> padTypes; // struct id -> a 32-bit scalar declared before it
@@ -393,6 +406,7 @@ static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words,
     uint32_t floatType = 0, intType = 0;
     std::unordered_set<uint32_t> vectorCasts;
     uint32_t unorderedTests = 0;
+    bool doubleDot = false;
     for (size_t offset = 5; offset < words.size();) {
         uint16_t op = uint16_t(words[offset] & 0xffffu);
         uint16_t count = uint16_t(words[offset] >> 16);
@@ -416,6 +430,21 @@ static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words,
             vectorCasts.insert(words[offset + 2]);
         }
         if (op == spv::OpFUnordNotEqual && count == 5) ++unorderedTests;
+        // DXC accepts many double intrinsics by implicitly truncating
+        // their arguments to float. Keep only the native overloads.
+        if (op == spv::OpDot && count == 5 && IsDoubleType(m, words[offset + 1])) doubleDot = true;
+        if ((op == spv::OpExtInst || op == spv::OpFMod) && IsDoubleType(m, words[offset + 1])) {
+            const uint32_t fn = op == spv::OpExtInst ? words[offset + 4] : 0;
+            if (fn != GLSLstd450FAbs && fn != GLSLstd450FSign && fn != GLSLstd450FMin &&
+                fn != GLSLstd450FMax && fn != GLSLstd450FClamp && fn != GLSLstd450Fma) {
+                error = "error: HLSL cannot preserve double precision for this math operation";
+                return {};
+            }
+        }
+        if ((op == spv::OpIsNan || op == spv::OpIsInf) && IsDoubleType(m, m.resultTypes.at(words[offset + 3]))) {
+            error = "error: HLSL cannot preserve double precision for this classification operation";
+            return {};
+        }
         if (op == spv::OpTypeFloat && words[offset + 2] == 32 && !floatType) floatType = words[offset + 1];
         if (op == spv::OpTypeInt && words[offset + 2] == 32 && !intType) intType = words[offset + 1];
         if (op == spv::OpTypeStruct) padTypes[words[offset + 1]] = floatType ? floatType : intType;
@@ -443,6 +472,11 @@ static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words,
         uint16_t op = TypeOp(m, type);
         if (op == spv::OpTypeArray || op == spv::OpTypeRuntimeArray) {
             pending.push_back(Operand(m, type, 2));
+        } else if (op == spv::OpTypeMatrix && IsDoubleType(m, type) && Operand(m, type, 3) == 2) {
+            // DXC reads the second column of a cbuffer double2x2 at byte
+            // 32 instead of byte 16. Storage buffers have explicit offsets.
+            error = "error: HLSL cannot preserve dmat2 uniform layout; use a storage buffer";
+            return {};
         } else if (op == spv::OpTypeStruct && reached.insert(type).second) {
             for (uint32_t i = 0; i < MemberCount(m, type); i++) pending.push_back(Operand(m, type, 2 + i));
         }
@@ -452,7 +486,7 @@ static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words,
         Plan plan;
         if (!m.blocks.count(type) && PlanStruct(m, type, padTypes[type], &plan)) plans[type] = std::move(plan);
     }
-    if (plans.empty() && !unorderedTests) return words;
+    if (plans.empty() && !unorderedTests && !doubleDot) return words;
 
     // Renumbered access chain indices are new constants, declared ahead of
     // the functions.
@@ -484,6 +518,27 @@ static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words,
         offset += count;
 
         if (op == spv::OpFunction && functionsStart == 0) functionsStart = out.size();
+
+        // DXIL has no dotN.f64 overload. Preserve double precision with
+        // a vector product followed by scalar additions.
+        if (op == spv::OpDot && count == 5 && IsDoubleType(m, w[1])) {
+            const uint32_t vectorType = m.resultTypes.at(w[3]);
+            const uint32_t width = Operand(m, vectorType, 3);
+            const uint32_t product = nextId++;
+            out.insert(out.end(), {(5u << 16) | spv::OpFMul, vectorType, product, w[3], w[4]});
+            uint32_t sum = 0;
+            for (uint32_t lane = 0; lane < width; ++lane) {
+                const uint32_t term = nextId++;
+                out.insert(out.end(), {(5u << 16) | spv::OpCompositeExtract, w[1], term, product, lane});
+                if (lane == 0) sum = term;
+                else {
+                    const uint32_t result = lane + 1 == width ? w[2] : nextId++;
+                    out.insert(out.end(), {(5u << 16) | spv::OpFAdd, w[1], result, sum, term});
+                    sum = result;
+                }
+            }
+            continue;
+        }
 
         // DXC's SPIR-V path lowers HLSL a != b to an ordered comparison,
         // which fails for NaNs. !(a == b) preserves unordered inequality
@@ -586,6 +641,8 @@ static std::vector<uint32_t> RewriteForHLSL(const std::vector<uint32_t>& words,
 
 static std::string CompileToMSLImpl(const std::vector<uint32_t>& spirv) {
     spirv_cross::CompilerMSL compiler(spirv);
+    if (RequiresDouble(compiler))
+        return "error: Metal does not support 64-bit floating-point types (double)";
     spirv_cross::CompilerMSL::Options mslOpts;
     mslOpts.platform = spirv_cross::CompilerMSL::Options::macOS;
     mslOpts.msl_version = RequiredMSLVersion(compiler);
@@ -621,7 +678,9 @@ public:
 
 std::string CompileHLSLImpl(const std::vector<uint32_t>& spirv, int shaderModel) {
     std::vector<uint32_t> typedCasts;
-    auto words = hlsl_rewrite::RewriteForHLSL(spirv, typedCasts);
+    std::string error;
+    auto words = hlsl_rewrite::RewriteForHLSL(spirv, typedCasts, error);
+    if (!error.empty()) return error;
     HLSLCompiler compiler(words, typedCasts);
     spirv_cross::CompilerHLSL::Options hlslOpts;
     auto numWorkgroups = compiler.remap_num_workgroups_builtin();
@@ -629,6 +688,15 @@ std::string CompileHLSLImpl(const std::vector<uint32_t>& spirv, int shaderModel)
         compiler.set_name(numWorkgroups, "bwsl_num_workgroups");
         compiler.set_decoration(numWorkgroups, spv::DecorationDescriptorSet, 3);
         compiler.set_decoration(numWorkgroups, spv::DecorationBinding, 0);
+    }
+    for (auto cap : compiler.get_declared_capabilities()) {
+        if (cap != spv::CapabilityInt64 && cap != spv::CapabilityFloat64) continue;
+        // SPIRV-Cross gates templated ByteAddressBuffer.Load/Store<T>
+        // for non-32-bit values on this SM 6.2 option.
+        if (!compiler.get_shader_resources().storage_buffers.empty()) {
+            hlslOpts.enable_16bit_types = true;
+            if (shaderModel < 62) shaderModel = 62;
+        } else if (cap == spv::CapabilityInt64 && shaderModel < 60) shaderModel = 60;
     }
     hlslOpts.shader_model = numWorkgroups && shaderModel < 51 ? 51 : shaderModel;
     compiler.set_hlsl_options(hlslOpts);
@@ -655,7 +723,11 @@ std::string CompileToHLSL(const std::vector<uint32_t>& spirv, int shaderModel) {
 // require GLSL ES 3.10+ when the target is below 310.
 static std::string CheckGLSLESCompat(spirv_cross::CompilerGLSL& compiler,
                                      int glslVersion, bool es) {
-    if (!es || glslVersion >= 310) return {};
+    if (!es) return {};
+    for (auto cap : compiler.get_declared_capabilities())
+        if (cap == spv::CapabilityInt64 || cap == spv::CapabilityFloat64)
+            return "error: GLSL ES does not support 64-bit numeric types";
+    if (glslVersion >= 310) return {};
     auto resources = compiler.get_shader_resources();
     if (!resources.storage_buffers.empty()) {
         return "error: GLSL ES " + std::to_string(glslVersion) +

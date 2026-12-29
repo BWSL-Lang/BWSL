@@ -1911,7 +1911,8 @@ static bool IsLiteralSlot(u16 op, u32 slot) {
 // Value operations without side effects, beyond the scalar ones this pass
 // folds. Operands that are scalar registers may become tagged constants.
 static bool IsPureValueOp(u16 op) {
-    return op == IR::OP_SELECT || op == IR::OP_VEC_CONSTRUCT || op == IR::OP_VEC_INSERT ||
+    return op == IR::OP_CONSTANT64 || op == IR::OP_CONVERT64 ||
+           op == IR::OP_SELECT || op == IR::OP_VEC_CONSTRUCT || op == IR::OP_VEC_INSERT ||
            op == IR::OP_MAT_CONSTRUCT || op == IR::OP_MAT_MUL || op == IR::OP_MAT_VEC_MUL ||
            op == IR::OP_VEC_MAT_MUL || op == IR::OP_MAT_SCALE || op == IR::OP_MAT_TRANSPOSE ||
            op == IR::OP_DOT || op == IR::OP_CROSS ||

@@ -368,6 +368,10 @@ static std::string ConvertSPIRVToMSL(
 #if HAS_SPIRV_CROSS
     try {
         spirv_cross::CompilerMSL msl(spirv);
+        if (spirv_cross_wrapper::RequiresDouble(msl)) {
+            if (outError) *outError = "Metal does not support 64-bit floating-point types (double)";
+            return {};
+        }
         
         // Configure MSL options
         spirv_cross::CompilerMSL::Options mslOptions;

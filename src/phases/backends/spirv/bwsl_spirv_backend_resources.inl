@@ -6,8 +6,7 @@
 namespace BWSL {
 
 static bool IsMatrixType(CoreType type) {
-  return type == CoreType::MAT2 || type == CoreType::MAT3 ||
-         type == CoreType::MAT4;
+  return CoreTypeMatrixDimension(type) != 0;
 }
 
 bool SPIRVBuilder::FindResourceName(ResourceBinding::Type type,
@@ -88,11 +87,7 @@ void SPIRVBuilder::DeclareResources() {
         u32 ops[] = {array_type_id, member_type_id, length_const_id};
         EmitToSection(&typesConstants, spv::OpTypeArray, ops, 3);
       }
-      // std140 array stride: 16 for scalars and vectors, 16 per matrix column
-      u32 arrayStride = 16;
-      if (uniformType == CoreType::MAT2) arrayStride = 32;
-      else if (uniformType == CoreType::MAT3) arrayStride = 48;
-      else if (uniformType == CoreType::MAT4) arrayStride = 64;
+      u32 arrayStride = (CoreTypeStd140Size(uniformType) + 15) & ~15u;
         // Struct elements can exceed 16 bytes; round their full size to std140 alignment.
         if (uniformType == CoreType::CUSTOM || uniformType == CoreType::ENUM) {
             u32 structHash = analysis.uniformTypeHashes[binding];
@@ -129,8 +124,7 @@ void SPIRVBuilder::DeclareResources() {
       u32 col_major[] = {struct_type_id, 0, spv::DecorationColMajor};
       EmitToSection(&decorations, spv::OpMemberDecorate, col_major, 3);
 
-      // MatrixStride = 16 (vec4 per column)
-      u32 stride[] = {struct_type_id, 0, spv::DecorationMatrixStride, 16};
+      u32 stride[] = {struct_type_id, 0, spv::DecorationMatrixStride, MatrixColumnStride(uniformType, true)};
       EmitToSection(&decorations, spv::OpMemberDecorate, stride, 4);
     }
 
@@ -405,42 +399,9 @@ void SPIRVBuilder::DeclareResources() {
             EmitToSection(&typesConstants, spv::OpTypeRuntimeArray, ops, 2);
           }
 
-          // ArrayStride decoration - calculate element size (std430 layout).
-          // Vulkan's std140/std430/relaxed block layout require vec3 array
-          // elements to be 16-byte aligned; emitting stride 12 produces SPIR-V
-          // that fails spirv-val and is rejected by conformant drivers.
-          u32 elemSize = 4; // default for float/int/uint
-          switch (elementCoreType) {
-          case CoreType::FLOAT2:
-          case CoreType::INT2:
-          case CoreType::UINT2:
-            elemSize = 8;
-            break;
-          case CoreType::FLOAT3:
-          case CoreType::INT3:
-          case CoreType::UINT3:
-            elemSize = 16;
-            break;
-          case CoreType::FLOAT4:
-          case CoreType::INT4:
-          case CoreType::UINT4:
-            elemSize = 16;
-            break;
-          // Matrices: stored as arrays of column vectors, each aligned to 16
-          // bytes
-          case CoreType::MAT2:
-            elemSize = 32;
-            break; // 2 columns × 16 bytes
-          case CoreType::MAT3:
-            elemSize = 48;
-            break; // 3 columns × 16 bytes
-          case CoreType::MAT4:
-            elemSize = 64;
-            break; // 4 columns × 16 bytes
-          default:
-            elemSize = 4;
-            break;
-          }
+          // Standalone buffers keep BWSL's padded three-lane vectors
+          // and 16-byte minimum matrix column stride.
+          u32 elemSize = CoreTypeStd140Size(elementCoreType);
           u32 stride_ops[] = {runtime_array_type, spv::DecorationArrayStride,
                               elemSize};
           EmitToSection(&decorations, spv::OpDecorate, stride_ops, 3);
@@ -460,14 +421,12 @@ void SPIRVBuilder::DeclareResources() {
           EmitToSection(&decorations, spv::OpMemberDecorate, member_offset, 4);
 
           // Matrix-specific decorations (required for mat2, mat3, mat4)
-          if (elementCoreType == CoreType::MAT2 ||
-              elementCoreType == CoreType::MAT3 ||
-              elementCoreType == CoreType::MAT4) {
+          if (IsMatrixType(elementCoreType)) {
             u32 col_major[] = {ssbo_struct_type, 0, spv::DecorationColMajor};
             EmitToSection(&decorations, spv::OpMemberDecorate, col_major, 3);
 
             u32 matrix_stride[] = {ssbo_struct_type, 0,
-                                   spv::DecorationMatrixStride, 16};
+                                   spv::DecorationMatrixStride, MatrixColumnStride(elementCoreType, true)};
             EmitToSection(&decorations, spv::OpMemberDecorate, matrix_stride,
                           4);
           }

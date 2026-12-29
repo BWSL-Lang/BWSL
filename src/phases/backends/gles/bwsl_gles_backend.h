@@ -323,6 +323,7 @@ inline bool SupportsLocalPointers(const IR::IRProgram& program) {
 // semantics), so the program is excluded from the target rather than emitted
 // with the operations missing.
 inline const char* UnsupportedFeatureError(const IR::IRProgram& program) {
+    if (IR::WideTypesUsed(program)) return "error: GLSL ES does not support 64-bit numeric types";
     for (u32 i = 0; i < program.instructionCount; i++) {
         switch (static_cast<IR::OpCode>(program.opcodes[i])) {
             // Uniform arrays are read through LOAD_UNIFORM and storage-pointer

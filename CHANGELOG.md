@@ -40,6 +40,11 @@
   version.
 
 ### Language
+- Added `int64`, `uint64`, `double`, their two- through four-lane vectors
+  and `dmat2` through `dmat4`. Use `L`, `UL` and `D` on literals and an
+  explicit constructor to narrow a value. See [64-bit arithmetic and
+  portability](docs/spec/03-types-and-declarations.md#64-bit-arithmetic-and-portability)
+  for device requirements and buffer layout.
 - A pattern arm can bind a struct payload, as in `Crate(box, w): box.size.x`;
   it reported "binding flattened struct enum payloads is not supported
   yet". Payloads holding nested structs or matrices (`Frame(mat2 basis)`)

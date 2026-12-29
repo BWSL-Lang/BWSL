@@ -652,8 +652,7 @@ inline bool IRLowering::ResolveStoragePlace(NodeRef expr, bool emit,
     if (base.arrayLength != 0) {
       out->arrayLength = 0;
     } else if (mask(base.type) & TypeMasks::MATRIX_TYPES) {
-      out->type = base.type == CoreType::MAT4 ? CoreType::FLOAT4 :
-                  base.type == CoreType::MAT3 ? CoreType::FLOAT3 : CoreType::FLOAT2;
+      out->type = MatrixColumnType(base.type);
     } else if (GetVectorDimension(base.type) > 1) {
       out->type = GetScalarComponentType(base.type);
       out->swizzled = false;
@@ -1151,6 +1150,10 @@ inline void IRLowering::LowerVariableDecl(NodeRef ref, u32 bindingNameHash,
       builder.EmitInstruction(OP_STORE_REG, varReg, zeroStruct);
       local.initialized = true;
     }
+  } else if (!isArray && Is64BitType(coreType)) {
+    // Partial component stores need a defined composite to insert into.
+    builder.EmitInstruction(OP_STORE_REG, varReg, EmitZeroConstant(coreType));
+    local.initialized = true;
   } else if (!isArray &&
              (coreType == CoreType::FLOAT2 || coreType == CoreType::FLOAT3 ||
               coreType == CoreType::FLOAT4)) {
@@ -1622,7 +1625,9 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
           valueType = targetType;
         }
         if (targetType == CoreType::INVALID && !IsStageLocationType(valueType)) {
-          ReportErrorAt(target, currentStage == ShaderStage::Vertex
+          ReportErrorAt(target, Is64BitType(valueType)
+              ? "Error: stage outputs require 32-bit components; convert explicitly before writing\n"
+              : currentStage == ShaderStage::Vertex
               ? "Error: varyings must be numeric scalars or vectors\n"
               : "Error: fragment color outputs must be numeric scalars or vectors\n");
           return;
@@ -2067,8 +2072,8 @@ inline void IRLowering::StoreLValue(NodeRef target, u16 valueReg,
       }
 
       if (mask(baseType) & TypeMasks::MATRIX_TYPES) {
-        u32 count = baseType == CoreType::MAT4 ? 4 : baseType == CoreType::MAT3 ? 3 : 2;
-        CoreType expectedCol = GetVectorType(CoreType::FLOAT, count);
+        u32 count = CoreTypeMatrixDimension(baseType);
+        CoreType expectedCol = MatrixColumnType(baseType);
         if (!CheckConstComponentIndex(indexReg, arrAccess.index, baseType) ||
             !CheckStoreShape(target, valueReg, expectedCol)) return;
         u16 columns[4] = {};
@@ -2293,27 +2298,8 @@ inline u16 IRLowering::EmitIndexedLoad(u16 baseReg, u16 indexReg, NodeRef indexE
 
       if (!isLocalArray) {
         CheckConstComponentIndex(indexReg, indexExpr, baseType);
-        // Matrix subscript returns a column vector
-        if (baseType == CoreType::MAT2)
-          elemType = CoreType::FLOAT2;
-        else if (baseType == CoreType::MAT3)
-          elemType = CoreType::FLOAT3;
-        else if (baseType == CoreType::MAT4)
-          elemType = CoreType::FLOAT4;
-        // Vector subscript returns a scalar (but NOT for local arrays of
-        // vectors)
-        else if (baseType == CoreType::FLOAT2 ||
-                 baseType == CoreType::FLOAT3 || baseType == CoreType::FLOAT4)
-          elemType = CoreType::FLOAT;
-        else if (baseType == CoreType::INT2 || baseType == CoreType::INT3 ||
-                 baseType == CoreType::INT4)
-          elemType = CoreType::INT;
-        else if (baseType == CoreType::UINT2 || baseType == CoreType::UINT3 ||
-                 baseType == CoreType::UINT4)
-          elemType = CoreType::UINT;
-        else if (baseType == CoreType::BOOL2 || baseType == CoreType::BOOL3 ||
-                 baseType == CoreType::BOOL4)
-          elemType = CoreType::BOOL;
+        if (CoreTypeMatrixDimension(baseType)) elemType = MatrixColumnType(baseType);
+        else if (GetVectorDimension(baseType) > 1) elemType = CoreTypeScalarType(baseType);
       }
       // For local arrays, elemType stays as baseType (the array element type)
 

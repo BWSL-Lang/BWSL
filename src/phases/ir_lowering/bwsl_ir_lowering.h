@@ -915,6 +915,8 @@ struct IRLowering {
   u16 EmitZeroStruct(u32 structTypeHash);
 
   // Emit a zero constant for a given type
+  u16 EmitWideConstant(CoreType type, u64 bits);
+  u16 EmitOneConstant(CoreType type);
   u16 EmitZeroConstant(CoreType type);
 
   // Look up or register a struct type in the IR program

@@ -62,6 +62,7 @@ static bool IsCseOp(u16 op) {
         return true;
     }
     switch (op) {
+        case IR::OP_CONVERT64:
         case IR::OP_BITCAST: case IR::OP_SIGN: case IR::OP_FREM: case IR::OP_LDEXP:
         case IR::OP_TANH: case IR::OP_ISNORMAL:
         case IR::OP_VEC_EXTRACT: case IR::OP_VEC_INSERT: case IR::OP_VEC_SHUFFLE: case IR::OP_VEC_CONSTRUCT:

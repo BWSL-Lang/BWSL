@@ -4411,6 +4411,14 @@ def main() -> int:
     passed += comp_passed
     failed += comp_failed
 
+    from wide_type_tests import run_wide_type_tests
+    wide_passed, wide_failed, wide_skipped = run_wide_type_tests(
+        bwslc, equiv_runner_path(root) if args.equivalence else None,
+        metal=metal_validation, glsl=glsl_validation, dxc=DXC if hlsl_validation else None)
+    passed += wide_passed
+    failed += wide_failed
+    skipped += wide_skipped
+
     if metal_validation:
         from resource_p1_tests import run_resource_p1_suite
         resource_passed, resource_failed = run_resource_p1_suite(bwslc, output_dir, verbose)

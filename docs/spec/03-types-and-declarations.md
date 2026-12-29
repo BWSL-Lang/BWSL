@@ -18,6 +18,10 @@ type spellings:
 - `uint`, `uint2`, `uint3`, `uint4`
 - `float`, `float2`, `float3`, `float4`
 - `mat2`, `mat3`, `mat4`
+- `int64`, `int64x2`, `int64x3`, `int64x4`
+- `uint64`, `uint64x2`, `uint64x3`, `uint64x4`
+- `double`, `double2`, `double3`, `double4`
+- `dmat2`, `dmat3`, `dmat4`
 - `void`
 
 The source language also includes resource-facing built-in type names such as:
@@ -34,9 +38,8 @@ User-defined nominal types include:
 - `enum` types
 - module-qualified custom types such as `Module::Type`
 
-The scalar constructors `bool`, `int`, `uint`, and `float` take exactly one
-scalar argument. Select a component before converting a vector or matrix
-to a scalar. Explicit conversion from `bool` gives zero for `false` and one
+All scalar constructors take exactly one scalar argument. Select a component
+before converting a vector or matrix to a scalar. Explicit conversion from `bool` gives zero for `false` and one
 for `true`. Conversion to `bool` uses the same zero test as a condition.
 
 Vector constructors take scalars and vectors. A lone scalar fills every
@@ -50,8 +53,76 @@ to `false` when zero and `true` otherwise. For example,
 Matrix constructors accept one numeric scalar (the diagonal), one matrix
 (conversion or resize), exactly one float-vector column per column of the
 result, or exactly `rows * columns` numeric scalars in column order. Integer
-scalar arguments convert to float. Partial, excess, mixed-shape and
+scalar arguments convert to the matrix component type. Partial, excess, mixed-shape and
 wrong-width argument lists are rejected rather than padded or truncated.
+
+## 64-bit arithmetic and portability
+
+Use 64-bit integers for values that exceed the 32-bit range. Use `double`
+for computations that require more precision than `float` provides. Keep
+indices and stage inputs and outputs 32-bit. An explicit constructor marks
+where a value loses width.
+
+```bwsl
+uint i = input.global_id.x;
+uint64 key = (uint64(i) << 40) | 0x123456789AUL;
+uint low = uint(key);
+double step = 1.0D / 1000000000.0D;
+double2 offset = double2(double(i) * step, 0D);
+```
+
+- A scalar integer widens to the 64-bit integer operand's type. For two
+  64-bit integers the left operand determines signedness. A scalar numeric
+  operand paired with a double-precision value promotes to `double`.
+  Mixing a 64-bit integer and `float` requires an explicit conversion.
+- Scalar overloads can splat across vector lanes. Use a constructor to
+  convert vectors or matrices between precisions. Narrowing a 64-bit scalar
+  into 32-bit storage also requires a constructor.
+- Scalar constants and `eval` expressions can use 64-bit arithmetic.
+  Use runtime code for 64-bit vectors and matrices. Switch selectors,
+  range bounds, array indices, enum payload slots and atomics retain their
+  existing width limits.
+- Supported operations include arithmetic, comparisons, `select`, integer
+  bit operations, `min`, `max`, `clamp`, and signed `abs` and `sign`.
+  Double precision also supports rounding, square roots, classification,
+  `fma`, vector geometry and matrix operations. Unsupported overloads
+  such as `sin(double)` are source errors.
+
+### Choosing a target
+
+Compile a separate 32-bit variant for devices that lack the required
+features. Choose the variant before creating the pipeline. Profile the
+actual device, since 64-bit throughput and register use can differ
+substantially from 32-bit operations.
+
+| Target | Integer support | Double support |
+| --- | --- | --- |
+| SPIR-V / Vulkan | Enable `shaderInt64` | Enable `shaderFloat64` |
+| Desktop GLSL 450 | Requires `GL_ARB_gpu_shader_int64` or equivalent | Native |
+| HLSL / DXC | Shader Model 6.0 and `Int64ShaderOps` | Check `DoublePrecisionFloatShaderOps` and the operations used |
+| Metal | MSL 2.3 and a device supporting 64-bit integers | Unavailable |
+| WGSL and GLSL ES | Unavailable | Unavailable |
+
+SPIR-V declares `Int64` and `Float64` independently. Query and enable only
+the features the selected module requires. See the [Vulkan feature
+definitions](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceFeatures.html).
+BWSL reports unsupported explicit targets as errors. With `-all`, the CLI
+warns and omits targets with known capability limitations.
+
+For HLSL, use Shader Model 6.2 or newer for wide storage buffers. The
+backend expands double `dot` into multiplies and adds. It rejects operations
+that DXC would reduce to single precision, including double square roots,
+rounding and classification. Use a storage buffer for `dmat2` on HLSL
+because the uniform layout cannot be preserved.
+
+### Buffer layout
+
+A 64-bit scalar occupies 8 bytes. A two-lane vector aligns to 16 bytes.
+Three- and four-lane vectors align to 32 bytes. A three-lane vector contains
+24 bytes of data and occupies a 32-byte array slot. Matrices use column
+strides of 16, 32 and 32 bytes for `dmat2`, `dmat3` and `dmat4`, respectively.
+Scalar arrays use 8-byte strides in std430 storage and 16-byte strides in
+std140 uniforms. Match host-side offsets and strides to the shader layout.
 
 ## Type Aliases
 

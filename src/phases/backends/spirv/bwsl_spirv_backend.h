@@ -789,13 +789,35 @@ inline u32 SPIRVBuilder::GetTypeId(CoreType type) {
             case CoreType::INT:    { u32 ops[] = {id, 32, 1}; EmitToSection(&typesConstants, spv::OpTypeInt, ops, 3); break; } // Signed
             case CoreType::UINT:   { u32 ops[] = {id, 32, 0}; EmitToSection(&typesConstants, spv::OpTypeInt, ops, 3); break; } // Unsigned
 
-            // ============ 64-bit Scalar Types ============
-            // THIS IS CURRENTLY NOT SUPPORTED. WOULD ENTAIL QUITE A BIT OF WORK
-            /* (type casting system (promotion, narrowing), parsing, semantic analysis,ir gen, overload resolution etc. For now, we stick to 32 bit )
-            case CoreType::DOUBLE: { u32 ops[] = {id, 64}; EmitToSection(&typesConstants, spv::OpTypeFloat, ops, 2); break; }
-            case CoreType::INT64:  { u32 ops[] = {id, 64, 1}; EmitToSection(&typesConstants, spv::OpTypeInt, ops, 3); break; }
-            case CoreType::UINT64: { u32 ops[] = {id, 64, 0}; EmitToSection(&typesConstants, spv::OpTypeInt, ops, 3); break; }
-            */
+            // Request features only when the corresponding scalar type
+            // actually reaches the module, including through aggregate fields.
+            case CoreType::DOUBLE: {
+                EmitCapability(spv::CapabilityFloat64);
+                analysis.Set(IRAnalysis::CAP_FLOAT64);
+                u32 ops[] = {id, 64};
+                EmitToSection(&typesConstants, spv::OpTypeFloat, ops, 2);
+                break;
+            }
+            case CoreType::INT64: case CoreType::UINT64: {
+                if (!typeIds[static_cast<u32>(type == CoreType::INT64 ? CoreType::UINT64 : CoreType::INT64)])
+                    EmitCapability(spv::CapabilityInt64);
+                analysis.Set(IRAnalysis::CAP_INT64);
+                u32 ops[] = {id, 64, type == CoreType::INT64 ? 1u : 0u};
+                EmitToSection(&typesConstants, spv::OpTypeInt, ops, 3);
+                break;
+            }
+            case CoreType::INT64X2: case CoreType::INT64X3: case CoreType::INT64X4:
+            case CoreType::UINT64X2: case CoreType::UINT64X3: case CoreType::UINT64X4:
+            case CoreType::DOUBLE2: case CoreType::DOUBLE3: case CoreType::DOUBLE4: {
+                u32 ops[] = {id, GetTypeId(CoreTypeScalarType(type)), CoreTypeScalarComponentCount(type)};
+                EmitToSection(&typesConstants, spv::OpTypeVector, ops, 3);
+                break;
+            }
+            case CoreType::DMAT2: case CoreType::DMAT3: case CoreType::DMAT4: {
+                u32 ops[] = {id, GetTypeId(MatrixColumnType(type)), CoreTypeMatrixDimension(type)};
+                EmitToSection(&typesConstants, spv::OpTypeMatrix, ops, 3);
+                break;
+            }
 
             // ============ Bool Vector Types ============
             case CoreType::BOOL2:  { u32 ops[] = {id, GetTypeId(CoreType::BOOL), 2}; EmitToSection(&typesConstants, spv::OpTypeVector, ops, 3); break; }

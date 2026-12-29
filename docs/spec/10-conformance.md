@@ -35,6 +35,26 @@ including:
 - pass-block instantiation, interface mapping, and parameter substitution
 - compute features, shared memory, atomics, and waves
 
+### 64-bit arithmetic
+
+The regression driver runs `tests/wide_type_tests.py`. It compiles generated
+shaders with optimizations enabled and disabled, checks SPIR-V constant
+bits, layout decorations and device capabilities, and tests diagnostics.
+
+To run the numeric checks on a Vulkan device, build the compiler and
+equivalence runner, then run the suite from the repository root.
+
+```sh
+make build equiv_runner
+python3 tests/wide_type_tests.py --runner build/equiv_runner
+```
+
+Add `--glsl` and `--dxc dxc` to validate and execute GLSL and HLSL round
+trips. On macOS, `--metal` also compiles the integer kernels with Xcode.
+The runner compares each output lane with a CPU reference. It reports a
+skip when the requested device feature is unavailable. Use a device
+exposing both `shaderInt64` and `shaderFloat64` for full execution coverage.
+
 ### Error Cases
 
 `tests/error_cases/*.bwsl` documents intentional rejections, including:

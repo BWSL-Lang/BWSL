@@ -401,23 +401,23 @@
       "patterns": [
         {
           "name": "constant.numeric.integer.hexadecimal.bwsl",
-          "match": "\\b0[xX][0-9A-Fa-f]+[uU]?\\b"
+          "match": "\\b0[xX][0-9A-Fa-f]+[uU]?[lL]?\\b"
         },
         {
           "name": "constant.numeric.integer.binary.bwsl",
-          "match": "\\b0[bB][01]+[uU]?\\b"
+          "match": "\\b0[bB][01]+[uU]?[lL]?\\b"
         },
         {
           "name": "constant.numeric.float.bwsl",
-          "match": "\\b(?:[0-9]+\\.[0-9]*|[0-9]+(?:[eE][+-]?[0-9]+))[fF]?\\b"
+          "match": "\\b(?:[0-9]+\\.[0-9]*(?:[eE][+-]?[0-9]+)?|[0-9]+(?:[eE][+-]?[0-9]+))[fFdD]?\\b"
         },
         {
           "name": "constant.numeric.float.bwsl",
-          "match": "\\b[0-9]+[fF]\\b"
+          "match": "\\b[0-9]+[fFdD]\\b"
         },
         {
           "name": "constant.numeric.integer.decimal.bwsl",
-          "match": "\\b[0-9]+[uU]?\\b"
+          "match": "\\b[0-9]+[uU]?[lL]?\\b"
         }
       ]
     },

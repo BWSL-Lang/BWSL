@@ -55,13 +55,27 @@ The current lexer accepts:
 - scientific notation: `1e3`, `2.5e-4`
 - optional float suffix: `1.0f`
 
-Integer spellings must contain a complete value in the 32-bit unsigned payload
-range `0`–`4294967295`; a `u`/`U` suffix selects `uint`, while unsuffixed
-payloads are interpreted as signed 32-bit integers. Leading zeroes remain
-decimal (`010` is ten). Empty radix prefixes, invalid radix digits and values
-outside that payload range are rejected. Floating literals must round to a
-finite float32 value; overflow is rejected, subnormals are accepted, and values
-below the representable range may round to zero.
+Numeric suffixes are case-insensitive. Integer suffixes work in decimal,
+hexadecimal and binary. Leading zeroes remain decimal (`010` is ten).
+
+| Suffix | Type | Example |
+| --- | --- | --- |
+| none on integers | `int` | `42` |
+| `U` | `uint` | `0xFFFFFFFFu` |
+| `L` | `int64` | `-9007199254740993L` |
+| `UL` | `uint64` | `0xFEDCBA9876543210ul` |
+| `F` or none on fractional or exponent forms | `float` | `1.5f`, `2e3` |
+| `D` | `double` | `1D`, `1.0000000000000002d`, `1e100D` |
+
+Integer literals carry 32 bits by default (0 through 4294967295) and 64
+bits with `L` or `UL` (0 through 18446744073709551615). Signed types interpret
+the bits as two's complement. The lexer treats a leading minus as a separate
+operator. Empty radix prefixes, invalid digits and payload overflow are errors.
+
+Floating literals must round to a finite value at their declared precision.
+Subnormals are accepted and very small values may round to zero. Write the
+`D` suffix when the digits matter. In `double(1.0000000000000002)` the
+unsuffixed argument rounds to `1.0` before conversion.
 
 Two lexical ambiguities are handled in favor of existing language syntax:
 

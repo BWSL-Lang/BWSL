@@ -1,6 +1,9 @@
 #include "bwsl_eval_soa.h"
 #include "phases/parser/bwsl_parser_soa.h"
+#include <bit>
 #include <climits>
+#include <limits>
+#include <type_traits>
 #include <cstring>
 #include <cmath>
 #include <vector>
@@ -24,8 +27,10 @@ static inline u32 SafeFloatToUint(float x) {
     return static_cast<u32>(x);
 }
 
-static bool EvalScalarCondition(const LiteralValue& value, bool* result) {
+bool CompileTimeEvaluatorSoA::ScalarCondition(const LiteralValue& value, bool* result) {
     switch (value.type) {
+        case LiteralValue::INT64: case LiteralValue::UINT64: *result = value.wideBits != 0; return true;
+        case LiteralValue::DOUBLE: *result = std::bit_cast<double>(value.wideBits) != 0; return true;
         case LiteralValue::BOOL: *result = value.boolValue; return true;
         case LiteralValue::INT: *result = value.intValue != 0; return true;
         case LiteralValue::UINT: *result = value.uintValue != 0; return true;
@@ -124,12 +129,20 @@ static const u32 kVec4Hash = Utils::HashStr("vec4");
 static const u32 kIvec2Hash = Utils::HashStr("ivec2");
 static const u32 kIvec3Hash = Utils::HashStr("ivec3");
 static const u32 kIvec4Hash = Utils::HashStr("ivec4");
+static const u32 kDoubleHash = Utils::HashStr("double");
+static const u32 kInt64Hash = Utils::HashStr("int64");
+static const u32 kUint64Hash = Utils::HashStr("uint64");
 static const u32 kFloatHash = Utils::HashStr("float");
 static const u32 kIntHash = Utils::HashStr("int");
 static const u32 kUintHash = Utils::HashStr("uint");
 static const u32 kBoolHash = Utils::HashStr("bool");
 
 static bool IsScalarConstructor(u32 nameHash, LiteralValue::Type* outType = nullptr) {
+    if (nameHash == kDoubleHash || nameHash == kInt64Hash || nameHash == kUint64Hash) {
+        if (outType) *outType = nameHash == kDoubleHash ? LiteralValue::DOUBLE :
+                                nameHash == kInt64Hash ? LiteralValue::INT64 : LiteralValue::UINT64;
+        return true;
+    }
     if (nameHash == kFloatHash) {
         if (outType) *outType = LiteralValue::FLOAT;
         return true;
@@ -217,26 +230,28 @@ void CompileTimeEvaluatorSoA::SetError(EvalStateSoA* state, const char* msg) {
     state->errorMsg[sizeof(state->errorMsg) - 1] = '\0';
 }
 
-bool CompileTimeEvaluatorSoA::PerformIntOp(BinaryOpType op, int left, int right, int* result) {
+template<class T>
+static bool IntegerOp(BinaryOpType op, T left, T right, T* result) {
     // Use unsigned arithmetic for +, -, *, << so signed overflow (which is
     // undefined behaviour in C++) cannot be triggered by hostile or malformed
     // inputs. This matches the modular wrap semantics that SPIR-V, HLSL and
     // GLSL use for integer ops at run time.
-    unsigned uleft  = static_cast<unsigned>(left);
-    unsigned uright = static_cast<unsigned>(right);
+    using U = std::make_unsigned_t<T>;
+    U uleft = static_cast<U>(left);
+    U uright = static_cast<U>(right);
     switch (op) {
-        case BinaryOpType::ADD:      *result = (int)(uleft + uright); return true;
-        case BinaryOpType::SUBTRACT: *result = (int)(uleft - uright); return true;
-        case BinaryOpType::MULTIPLY: *result = (int)(uleft * uright); return true;
+        case BinaryOpType::ADD:      *result = static_cast<T>(uleft + uright); return true;
+        case BinaryOpType::SUBTRACT: *result = static_cast<T>(uleft - uright); return true;
+        case BinaryOpType::MULTIPLY: *result = static_cast<T>(uleft * uright); return true;
         case BinaryOpType::DIVIDE:
-            // INT_MIN / -1 overflows; treat as invalid fold (runtime will wrap).
+            // Signed minimum divided by -1 is not representable.
             if (right == 0) return false;
-            if (left == INT_MIN && right == -1) return false;
+            if (std::is_signed_v<T> && left == std::numeric_limits<T>::min() && right == T(-1)) return false;
             *result = left / right;
             return true;
         case BinaryOpType::MODULO:
             if (right == 0) return false;
-            if (left == INT_MIN && right == -1) { *result = 0; return true; }
+            if (std::is_signed_v<T> && left == std::numeric_limits<T>::min() && right == T(-1)) { *result = 0; return true; }
             *result = left % right;
             return true;
         case BinaryOpType::EQUALS: *result = (left == right) ? 1 : 0; return true;
@@ -252,12 +267,12 @@ bool CompileTimeEvaluatorSoA::PerformIntOp(BinaryOpType op, int left, int right,
             // Refuse to fold when the shift count is out of range. Runtime
             // behaviour in every target backend is "undefined" here, so the
             // safest option is to not constant-fold it.
-            if (right < 0 || right >= 32) return false;
-            *result = (int)(uleft << (unsigned)right);
+            if (uright >= sizeof(T) * CHAR_BIT) return false;
+            *result = static_cast<T>(uleft << (unsigned)right);
             return true;
         }
         case BinaryOpType::RIGHT_SHIFT: {
-            if (right < 0 || right >= 32) return false;
+            if (uright >= sizeof(T) * CHAR_BIT) return false;
             // Arithmetic right shift: SPIR-V OpShiftRightArithmetic, HLSL
             // signed `>>` and GLSL `>>` on signed types all sign-extend.
             // Implementation-defined in C++, but GCC/Clang both sign-extend,
@@ -269,43 +284,8 @@ bool CompileTimeEvaluatorSoA::PerformIntOp(BinaryOpType op, int left, int right,
     }
 }
 
-bool CompileTimeEvaluatorSoA::PerformUintOp(BinaryOpType op, u32 left, u32 right, u32* result) {
-    // Unsigned arithmetic wraps, as it does at run time.
-    switch (op) {
-        case BinaryOpType::ADD: *result = left + right; return true;
-        case BinaryOpType::SUBTRACT: *result = left - right; return true;
-        case BinaryOpType::MULTIPLY: *result = left * right; return true;
-        case BinaryOpType::DIVIDE:
-            if (right == 0) return false;
-            *result = left / right;
-            return true;
-        case BinaryOpType::MODULO:
-            if (right == 0) return false;
-            *result = left % right;
-            return true;
-        case BinaryOpType::EQUALS: *result = (left == right) ? 1 : 0; return true;
-        case BinaryOpType::NOT_EQUALS: *result = (left != right) ? 1 : 0; return true;
-        case BinaryOpType::LESS: *result = (left < right) ? 1 : 0; return true;
-        case BinaryOpType::GREATER: *result = (left > right) ? 1 : 0; return true;
-        case BinaryOpType::LESS_EQUAL: *result = (left <= right) ? 1 : 0; return true;
-        case BinaryOpType::GREATER_EQUAL: *result = (left >= right) ? 1 : 0; return true;
-        case BinaryOpType::BITWISE_AND: *result = left & right; return true;
-        case BinaryOpType::BITWISE_OR: *result = left | right; return true;
-        case BinaryOpType::BITWISE_XOR: *result = left ^ right; return true;
-        case BinaryOpType::LEFT_SHIFT:
-            if (right >= 32) return false;
-            *result = left << right;
-            return true;
-        case BinaryOpType::RIGHT_SHIFT:
-            // Logical shift, like OpShiftRightLogical on unsigned operands.
-            if (right >= 32) return false;
-            *result = left >> right;
-            return true;
-        default: return false;
-    }
-}
-
-bool CompileTimeEvaluatorSoA::PerformFloatOp(BinaryOpType op, float left, float right, float* result) {
+template<class T>
+static bool FloatingOp(BinaryOpType op, T left, T right, T* result) {
     switch (op) {
         case BinaryOpType::ADD: *result = left + right; return true;
         case BinaryOpType::SUBTRACT: *result = left - right; return true;
@@ -323,6 +303,18 @@ bool CompileTimeEvaluatorSoA::PerformFloatOp(BinaryOpType op, float left, float 
             return true;
         default: return false;
     }
+}
+
+bool CompileTimeEvaluatorSoA::PerformIntOp(BinaryOpType op, int left, int right, int* result) {
+    return IntegerOp(op, left, right, result);
+}
+
+bool CompileTimeEvaluatorSoA::PerformUintOp(BinaryOpType op, u32 left, u32 right, u32* result) {
+    return IntegerOp(op, left, right, result);
+}
+
+bool CompileTimeEvaluatorSoA::PerformFloatOp(BinaryOpType op, float left, float right, float* result) {
+    return FloatingOp(op, left, right, result);
 }
 
 bool CompileTimeEvaluatorSoA::PerformBoolOp(BinaryOpType op, bool left, bool right, bool* result) {
@@ -509,13 +501,13 @@ bool CompileTimeEvaluatorSoA::EvaluateBinaryOp(EvalStateSoA* state, NodeRef node
     if (!EvaluateNode(state, binOp.left, &leftVal)) return false;
     if (binOp.op == BinaryOpType::AND || binOp.op == BinaryOpType::OR) {
         bool left, right;
-        if (!EvalScalarCondition(leftVal, &left)) return false;
+        if (!ScalarCondition(leftVal, &left)) return false;
         outValue->type = LiteralValue::BOOL;
         if ((binOp.op == BinaryOpType::AND && !left) || (binOp.op == BinaryOpType::OR && left)) {
             outValue->boolValue = left;
             return true;
         }
-        if (!EvaluateNode(state, binOp.right, &rightVal) || !EvalScalarCondition(rightVal, &right)) return false;
+        if (!EvaluateNode(state, binOp.right, &rightVal) || !ScalarCondition(rightVal, &right)) return false;
         outValue->boolValue = right;
         return true;
     }
@@ -524,9 +516,106 @@ bool CompileTimeEvaluatorSoA::EvaluateBinaryOp(EvalStateSoA* state, NodeRef node
     return EvaluateBinaryValues(state, binOp.op, leftVal, rightVal, outValue);
 }
 
+// Cast directly from the source type. Routing integer conversions through
+// double would discard low bits above 2^53.
+template<class T>
+static bool CastWideScalar(T x, LiteralValue::Type target, LiteralValue* result) {
+    auto integer = [x]<class I>(I* out) {
+        if constexpr (std::is_floating_point_v<T>) {
+            // Reject undefined float-to-integer conversions before the host cast.
+            const T limit = std::ldexp(T(1), std::numeric_limits<I>::digits);
+            if (!std::isfinite(x) || x >= limit || x < (std::is_signed_v<I> ? -limit : T(0))) return false;
+        }
+        *out = static_cast<I>(x);
+        return true;
+    };
+    LiteralValue v{};
+    v.type = target;
+    switch (target) {
+        case LiteralValue::BOOL: v.boolValue = x != 0; break;
+        case LiteralValue::FLOAT: v.floatValue = static_cast<float>(x); break;
+        case LiteralValue::DOUBLE: v.wideBits = std::bit_cast<u64>(static_cast<double>(x)); break;
+        case LiteralValue::INT: if (!integer(&v.intValue)) return false; break;
+        case LiteralValue::UINT: if (!integer(&v.uintValue)) return false; break;
+        case LiteralValue::UINT64: if (!integer(&v.wideBits)) return false; break;
+        case LiteralValue::INT64: {
+            s64 signedValue;
+            if (!integer(&signedValue)) return false;
+            v.wideBits = static_cast<u64>(signedValue);
+            break;
+        }
+        default: return false;
+    }
+    *result = v;
+    return true;
+}
+
+static bool ConvertWideScalar(const LiteralValue& input, LiteralValue::Type type, LiteralValue* out) {
+    switch (input.type) {
+        case LiteralValue::DOUBLE: return CastWideScalar(std::bit_cast<double>(input.wideBits), type, out);
+        case LiteralValue::INT64: return CastWideScalar(static_cast<s64>(input.wideBits), type, out);
+        case LiteralValue::UINT64: return CastWideScalar(input.wideBits, type, out);
+        case LiteralValue::INT: return CastWideScalar(input.intValue, type, out);
+        case LiteralValue::UINT: return CastWideScalar(input.uintValue, type, out);
+        case LiteralValue::FLOAT: return CastWideScalar(input.floatValue, type, out);
+        case LiteralValue::BOOL: return CastWideScalar(input.boolValue, type, out);
+        default: return false;
+    }
+}
+
+bool CompileTimeEvaluatorSoA::CoerceWideLiteral(CoreType type, LiteralValue* value) {
+    if (value->type == LiteralValue::BOOL) return false;
+    switch (type) {
+        case CoreType::INT64: return ConvertWideScalar(*value, LiteralValue::INT64, value);
+        case CoreType::UINT64: return ConvertWideScalar(*value, LiteralValue::UINT64, value);
+        case CoreType::DOUBLE: return ConvertWideScalar(*value, LiteralValue::DOUBLE, value);
+        default: return false;
+    }
+}
+
+template<class T>
+static bool EvaluateWideOp(BinaryOpType op, T a, T b, LiteralValue* out) {
+    out->type = LiteralValue::BOOL;
+    switch (op) {
+        case BinaryOpType::EQUALS: out->boolValue = a == b; return true;
+        case BinaryOpType::NOT_EQUALS: out->boolValue = a != b; return true;
+        case BinaryOpType::LESS: out->boolValue = a < b; return true;
+        case BinaryOpType::GREATER: out->boolValue = a > b; return true;
+        case BinaryOpType::LESS_EQUAL: out->boolValue = a <= b; return true;
+        case BinaryOpType::GREATER_EQUAL: out->boolValue = a >= b; return true;
+        default: break;
+    }
+    T result;
+    if constexpr (std::is_floating_point_v<T>) {
+        if (!FloatingOp(op, a, b, &result)) return false;
+        out->type = LiteralValue::DOUBLE;
+    } else {
+        if (!IntegerOp(op, a, b, &result)) return false;
+        out->type = std::is_signed_v<T> ? LiteralValue::INT64 : LiteralValue::UINT64;
+    }
+    out->wideBits = std::bit_cast<u64>(result);
+    return true;
+}
+
 bool CompileTimeEvaluatorSoA::EvaluateBinaryValues(EvalStateSoA* state, BinaryOpType op,
                                                   LiteralValue leftVal, LiteralValue rightVal,
                                                   LiteralValue* outValue) {
+    if (leftVal.IsWideScalar() || rightVal.IsWideScalar()) {
+        auto type = leftVal.IsWideScalar() ? leftVal.type : rightVal.type;
+        if (leftVal.type == LiteralValue::DOUBLE || rightVal.type == LiteralValue::DOUBLE)
+            type = LiteralValue::DOUBLE;
+        else if (leftVal.type == LiteralValue::FLOAT || rightVal.type == LiteralValue::FLOAT)
+            return false;
+        if (leftVal.type == LiteralValue::BOOL || rightVal.type == LiteralValue::BOOL ||
+            !ConvertWideScalar(leftVal, type, &leftVal) || !ConvertWideScalar(rightVal, type, &rightVal))
+            return false;
+        u64 a = leftVal.wideBits, b = rightVal.wideBits;
+        if (type == LiteralValue::DOUBLE)
+            return EvaluateWideOp(op, std::bit_cast<double>(a), std::bit_cast<double>(b), outValue);
+        if (type == LiteralValue::INT64)
+            return EvaluateWideOp(op, static_cast<s64>(a), static_cast<s64>(b), outValue);
+        return EvaluateWideOp(op, a, b, outValue);
+    }
     // A uint scalar beside a float scalar promotes to float, like an int does
     // below, and takes the scalar float path (comparisons and % included).
     if (leftVal.type == LiteralValue::UINT && rightVal.type == LiteralValue::FLOAT) {
@@ -626,6 +715,26 @@ bool CompileTimeEvaluatorSoA::EvaluateUnaryOp(EvalStateSoA* state, NodeRef node,
     LiteralValue operandVal;
     if (!EvaluateNode(state, unaryOp.operand, &operandVal)) return false;
 
+    if (operandVal.IsWideScalar()) {
+        *outValue = operandVal;
+        if (unaryOp.op == UnaryOpType::NEGATE) {
+            if (operandVal.type == LiteralValue::DOUBLE) outValue->wideBits ^= u64(1) << 63;
+            else outValue->wideBits = 0 - operandVal.wideBits;
+            return true;
+        }
+        if (unaryOp.op == UnaryOpType::BITWISE_NOT && operandVal.type != LiteralValue::DOUBLE) {
+            outValue->wideBits = ~operandVal.wideBits;
+            return true;
+        }
+        if (unaryOp.op == UnaryOpType::NOT) {
+            bool truth;
+            if (!ScalarCondition(operandVal, &truth)) return false;
+            outValue->type = LiteralValue::BOOL;
+            outValue->boolValue = !truth;
+            return true;
+        }
+        return false;
+    }
     if (operandVal.IsVector() || operandVal.type == LiteralValue::UINT) {
         return EvaluateLaneUnaryOp(state, unaryOp.op, operandVal, outValue);
     }
@@ -907,6 +1016,8 @@ bool CompileTimeEvaluatorSoA::EvaluateFunctionCall(EvalStateSoA* state, NodeRef 
         }
 
         outValue->type = scalarType;
+        if (outValue->IsWideScalar() || args[0].IsWideScalar())
+            return ConvertWideScalar(args[0], scalarType, outValue);
         switch (scalarType) {
             case LiteralValue::FLOAT:
                 if (args[0].type == LiteralValue::FLOAT) outValue->floatValue = args[0].floatValue;
@@ -957,6 +1068,10 @@ bool CompileTimeEvaluatorSoA::EvaluateFunctionCall(EvalStateSoA* state, NodeRef 
 
         u32 providedComponents = 0;
         for (u32 i = 0; i < argCount; ++i) {
+            if (args[i].IsWideScalar()) {
+                auto scalar = isFloat ? LiteralValue::FLOAT : isUnsigned ? LiteralValue::UINT : LiteralValue::INT;
+                if (!ConvertWideScalar(args[i], scalar, &args[i])) return false;
+            }
             if (!args[i].IsVector() && args[i].type != LiteralValue::FLOAT &&
                 args[i].type != LiteralValue::INT && args[i].type != LiteralValue::UINT &&
                 args[i].type != LiteralValue::BOOL) {
@@ -1030,6 +1145,49 @@ bool CompileTimeEvaluatorSoA::EvaluateFunctionCall(EvalStateSoA* state, NodeRef 
             }
         }
         return true;
+    }
+
+    // Keep wide arguments out of the 32-bit intrinsic paths below. In
+    // particular, their float promotion helpers assume an int payload.
+    if (func.flags & FunctionCallFlags::IS_INTRINSIC) {
+        bool wide = false;
+        for (u32 i = 0; i < argCount; ++i) wide |= args[i].IsWideScalar();
+        if (wide) {
+            if (!args[0].IsWideScalar()) return false;
+            const auto type = args[0].type;
+            *outValue = args[0];
+            if (argCount == 1) {
+                if (nameHash == Utils::HashStr("abs") && type == LiteralValue::INT64) {
+                    if (static_cast<s64>(outValue->wideBits) < 0) outValue->wideBits = 0 - outValue->wideBits;
+                    return true;
+                }
+                if (type != LiteralValue::DOUBLE) return false;
+                double x = std::bit_cast<double>(args[0].wideBits);
+                if (nameHash == Utils::HashStr("abs")) x = std::fabs(x);
+                else if (nameHash == Utils::HashStr("sqrt")) x = std::sqrt(x);
+                else if (nameHash == Utils::HashStr("floor")) x = std::floor(x);
+                else if (nameHash == Utils::HashStr("ceil")) x = std::ceil(x);
+                else return false;
+                outValue->wideBits = std::bit_cast<u64>(x);
+                return true;
+            }
+            const bool clamp = nameHash == Utils::HashStr("clamp") && argCount == 3;
+            const bool min = nameHash == Utils::HashStr("min");
+            if (!clamp && !min && nameHash != Utils::HashStr("max")) return false;
+            for (u32 i = 1; i < argCount; ++i) {
+                if (args[i].type != type) {
+                    if (args[i].IsWideScalar() || args[i].type == LiteralValue::BOOL ||
+                        (args[i].type == LiteralValue::FLOAT && type != LiteralValue::DOUBLE) ||
+                        !ConvertWideScalar(args[i], type, &args[i])) return false;
+                }
+                // clamp(x, low, high) is min(max(x, low), high).
+                const auto op = min || (clamp && i == 2) ? BinaryOpType::LESS : BinaryOpType::GREATER;
+                LiteralValue replace;
+                if (!EvaluateBinaryValues(state, op, args[i], *outValue, &replace)) return false;
+                if (replace.boolValue) *outValue = args[i];
+            }
+            return true;
+        }
     }
 
     // min(a, b, ...) and max(a, b, ...), folded left to right like the
@@ -1235,7 +1393,7 @@ bool CompileTimeEvaluatorSoA::EvaluateNode(EvalStateSoA* state, NodeRef node, Li
             const TernaryExprData& expr = state->ast->GetTernaryExpression(node);
             LiteralValue value;
             bool condition;
-            if (!EvaluateNode(state, expr.condition, &value) || !EvalScalarCondition(value, &condition)) return false;
+            if (!EvaluateNode(state, expr.condition, &value) || !ScalarCondition(value, &condition)) return false;
             return EvaluateNode(state, condition ? expr.trueExpr : expr.falseExpr, outValue);
         }
 

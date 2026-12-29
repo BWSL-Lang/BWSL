@@ -118,7 +118,7 @@ inline u16 IRLowering::LowerExpression(NodeRef ref, ExpressionUse use) {
     // ternary decomposition below.
     if ((mask(resultType) & TypeMasks::MATRIX_TYPES) != 0) {
       const u32 cols = CoreTypeMatrixDimension(resultType);
-      const CoreType colType = GetVectorType(CoreType::FLOAT, cols);
+      const CoreType colType = MatrixColumnType(resultType);
       if (width != cols) return invalidMask();
       u16 colDests[4] = {0, 0, 0, 0};
       for (u32 c = 0; c < cols; c++) {
@@ -634,8 +634,7 @@ inline u16 IRLowering::SplatScalar(u16 scalar, CoreType vectorType) {
 inline u16 IRLowering::BoolToNumber(u16 dest, u16 value, CoreType numericType) {
   const CoreType component = GetScalarComponentType(numericType);
   u16 zero = EmitZeroConstant(component);
-  u16 one = component == CoreType::FLOAT ? builder.EmitConstant(1.0f)
-          : component == CoreType::INT ? EmitConstantInt(1) : EmitConstantUint(1);
+  u16 one = EmitOneConstant(component);
   if (component != numericType) {
     zero = SplatScalar(zero, numericType);
     one = SplatScalar(one, numericType);
@@ -745,7 +744,7 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
     CoreType type = GetRegisterType(operand);
     CoreType component = GetScalarComponentType(type);
     if ((component != CoreType::FLOAT && component != CoreType::INT &&
-         component != CoreType::UINT) || IsPointerValue(operand)) {
+         component != CoreType::UINT && (!Is64BitType(component) || CoreTypeMatrixDimension(component))) || IsPointerValue(operand)) {
       ReportErrorAt(ref, "Error: increment and decrement require a numeric scalar or vector\n");
       return 0xFFFF;
     }
@@ -758,10 +757,9 @@ inline u16 IRLowering::LowerUnaryOp(NodeRef ref) {
       updated = AllocateRegister();
       SetRegisterType(updated, type);
     }
-    u16 one = component == CoreType::FLOAT ? builder.EmitConstant(1.0f)
-            : component == CoreType::UINT ? EmitConstantUint(1) : EmitConstantInt(1);
+    u16 one = EmitOneConstant(component);
     if (type != component) one = SplatScalar(one, type);
-    op = component == CoreType::FLOAT ? (increment ? OP_FADD : OP_FSUB)
+    op = (mask(component) & TypeMasks::FLOAT_TYPES) ? (increment ? OP_FADD : OP_FSUB)
                                       : (increment ? OP_IADD : OP_ISUB);
     builder.EmitInstruction(op, updated, operand, one);
     StoreLValue(unop.operand, updated);
@@ -936,6 +934,8 @@ inline u16 IRLowering::LowerIdentifier(NodeRef ref) {
       return reg;
     };
     switch (val.type) {
+    case LiteralValue::INT64: case LiteralValue::UINT64: case LiteralValue::DOUBLE:
+      return EmitWideConstant(MakeTypeInfoForConstant(val).coreType, val.wideBits);
     case LiteralValue::FLOAT:
       return builder.EmitConstant(val.floatValue);
     case LiteralValue::INT:
@@ -1056,6 +1056,8 @@ inline u16 IRLowering::LowerIdentifier(NodeRef ref) {
 inline u16 IRLowering::LowerLiteral(NodeRef ref) {
   const LiteralData &lit = ast->GetLiteral(ref);
   switch (lit.value.type) {
+  case LiteralValue::INT64: case LiteralValue::UINT64: case LiteralValue::DOUBLE:
+    return EmitWideConstant(MakeTypeInfoForConstant(lit.value).coreType, lit.value.wideBits);
   case LiteralValue::FLOAT:
     return builder.EmitConstant(lit.value.floatValue);
   case LiteralValue::INT:
@@ -1352,10 +1354,10 @@ inline void IRLowering::ResizeFloatVector(u16 dest, u16 value, CoreType vectorTy
   u16 lanes[4] = {IR::UnusedOperand, IR::UnusedOperand, IR::UnusedOperand, IR::UnusedOperand};
   for (u32 i = 0; i < from; i++) {
     lanes[i] = AllocateRegister();
-    SetRegisterType(lanes[i], CoreType::FLOAT);
+    SetRegisterType(lanes[i], CoreTypeScalarType(vectorType));
     builder.EmitInstruction(OP_VEC_EXTRACT, lanes[i], value, static_cast<u16>(i));
   }
-  for (u32 i = from; i < to; i++) lanes[i] = builder.EmitConstant(0.0f);
+  for (u32 i = from; i < to; i++) lanes[i] = EmitZeroConstant(CoreTypeScalarType(vectorType));
   builder.EmitInstruction(OP_VEC_CONSTRUCT, dest, lanes[0], lanes[1], lanes[2], lanes[3]);
   program.metadata[builder.currentInstruction - 1] = to;
 }
@@ -1373,7 +1375,8 @@ inline u16 IRLowering::LowerMatrixBinaryOp(NodeRef ref, u16 dest, u16 left, u16 
   const u16 matrix = leftMatrix ? left : right;
   const u16 other = leftMatrix ? right : left;
   const u32 width = CoreTypeMatrixDimension(matrixType);
-  const CoreType columnType = GetVectorType(CoreType::FLOAT, width);
+  const CoreType columnType = MatrixColumnType(matrixType);
+  const CoreType component = MatrixComponentType(matrixType);
   const bool twoMatrices = leftMatrix && rightMatrix;
 
   auto invalid = [&](const char *reason) -> u16 {
@@ -1387,13 +1390,13 @@ inline u16 IRLowering::LowerMatrixBinaryOp(NodeRef ref, u16 dest, u16 left, u16 
     return invalid("matrix operands must have the same dimensions");
 
   if (operation == BinaryOpType::MULTIPLY) {
-    if (twoMatrices || otherType == CoreType::FLOAT) {
+    if (twoMatrices || otherType == component) {
       if (twoMatrices) builder.EmitInstruction(OP_MAT_MUL, dest, left, right);
       else builder.EmitInstruction(OP_MAT_SCALE, dest, matrix, other);
       SetRegisterType(dest, matrixType);
       return dest;
     }
-    if (!(mask(otherType) & TypeMasks::FLOAT_VECTORS))
+    if (!(mask(otherType) & TypeMasks::FLOAT_VECTORS) || CoreTypeScalarType(otherType) != component)
       return invalid("matrix multiplication requires a numeric scalar, float vector or matrix");
     const u32 lanes = GetVectorDimension(otherType);
     if (lanes > width) return invalid("vector is wider than the matrix");
@@ -1413,7 +1416,7 @@ inline u16 IRLowering::LowerMatrixBinaryOp(NodeRef ref, u16 dest, u16 left, u16 
     return dest;
   }
 
-  if (!twoMatrices && otherType != CoreType::FLOAT)
+  if (!twoMatrices && otherType != component)
     return invalid("element-wise matrix arithmetic requires a scalar or matching matrix");
   OpCode op;
   switch (operation) {
@@ -1570,7 +1573,31 @@ inline u16 IRLowering::LowerBinaryWithLeft(NodeRef ref, u16 left) {
     }
   };
 
-  if (allowsFloatPromotion(binop.op)) {
+  // Widen a scalar to its wide peer before the usual splat and
+  // signedness rules. Vector width/precision changes need a constructor.
+  if (Is64BitType(leftType) || Is64BitType(rightType)) {
+    const bool leftWide = Is64BitType(leftType);
+    const CoreType wide = leftWide ? leftType : rightType;
+    const CoreType other = leftWide ? rightType : leftType;
+    if (IsFloat64Type(leftType) != IsFloat64Type(rightType) ||
+        Is64BitType(leftType) != Is64BitType(rightType)) {
+      const bool promoteToDouble = IsFloat64Type(leftType) || IsFloat64Type(rightType);
+      const bool convertRight = promoteToDouble ? IsFloat64Type(leftType) : leftWide;
+      const CoreType source = convertRight ? rightType : leftType;
+      if (!(mask(source) & TypeMasks::SCALAR_TYPES) || source == CoreType::BOOL ||
+          (!promoteToDouble && other == CoreType::FLOAT)) {
+        ReportErrorAt(ref, "Error: mixed precision operands require an explicit conversion\n");
+        return IR::UnusedOperand;
+      }
+      const CoreType target = promoteToDouble ? CoreType::DOUBLE : CoreTypeScalarType(wide);
+      u16 &operand = convertRight ? right : left;
+      operand = ConvertRegisterToType(operand, target);
+      leftType = GetRegisterType(left);
+      rightType = GetRegisterType(right);
+      leftMask = mask(leftType);
+      rightMask = mask(rightType);
+    }
+  } else if (allowsFloatPromotion(binop.op)) {
     bool leftFloatLike = (leftMask & (TypeMasks::FLOAT_TYPES |
                                       TypeMasks::MATRIX_TYPES)) != 0;
     bool rightFloatLike = (rightMask & (TypeMasks::FLOAT_TYPES |
@@ -1628,8 +1655,8 @@ inline u16 IRLowering::LowerBinaryWithLeft(NodeRef ref, u16 left) {
     const CoreType component = CoreTypeScalarType(vectorType);
     const CoreType scalarType = leftVector ? rightType : leftType;
     u16& scalar = leftVector ? right : left;
-    if ((scalarType == CoreType::INT || scalarType == CoreType::UINT) &&
-        (component == CoreType::INT || component == CoreType::UINT)) {
+    constexpr TypeMask integers = TypeMasks::INT_TYPES | TypeMasks::UINT_TYPES;
+    if ((mask(scalarType) & integers) && (mask(component) & integers)) {
       scalar = ConvertRegisterToType(scalar, component);
     } else if (component != scalarType || component == CoreType::INVALID) {
       return incompatibleComponents();

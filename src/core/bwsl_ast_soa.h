@@ -1109,6 +1109,15 @@ namespace ASTFactory {
         return MakeIdentifier(ast, ArenaString::MakeHashOnly(name), line, col);
     }
 
+    inline NodeRef MakeLiteral64(AST* ast, LiteralValue::Type type, u64 bits, u32 line, u32 col) {
+        u32 index = ast->literals.count;
+        LiteralData data;
+        data.value.type = type;
+        data.value.wideBits = bits;
+        ast->literals.Push(ast->arena, data);
+        return ast->MakeNodeRef(ASTNodeType::LITERAL, index, line, col);
+    }
+
     inline NodeRef MakeLiteralFloat(AST* ast, float value, u32 line = 0, u32 col = 0) {
         u32 index = ast->literals.count;
         LiteralData data;
@@ -1997,6 +2006,8 @@ namespace ASTClone {
                 u32 col = ctx.ast->GetColumn(node);
                 // Clone based on literal type
                 switch (src.value.type) {
+                    case LiteralValue::INT64: case LiteralValue::UINT64: case LiteralValue::DOUBLE:
+                        return ASTFactory::MakeLiteral64(ctx.ast, src.value.type, src.value.wideBits, line, col);
                     case LiteralValue::FLOAT:
                         return ASTFactory::MakeLiteralFloat(ctx.ast, src.value.floatValue, line, col);
                     case LiteralValue::INT:

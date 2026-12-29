@@ -405,12 +405,10 @@ void AnalyzeIR(IRAnalysis *analysis, const IR::IRProgram *ir) {
     default:
       break;
     }
-
-    // Note: 64-bit types (INT64, UINT64, DOUBLE) are not currently supported
-    // in the type system, so we don't check for them here.
-    // If added in the future, check ir->types[i] against the new CoreType
-    // values.
   }
+  const TypeMask wide = IR::WideTypesUsed(*ir);
+  if (wide & (TypeMasks::INT_TYPES | TypeMasks::UINT_TYPES)) analysis->Set(IRAnalysis::CAP_INT64);
+  if (wide & (TypeMasks::FLOAT_TYPES | TypeMasks::MATRIX_TYPES)) analysis->Set(IRAnalysis::CAP_FLOAT64);
 }
 
 } // namespace BWSL

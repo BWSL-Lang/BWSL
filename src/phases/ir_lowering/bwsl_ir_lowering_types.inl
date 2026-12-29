@@ -80,88 +80,47 @@ inline u16 IRLowering::EmitZeroStruct(u32 structTypeHash) {
   return currentReg;
 }
 
-inline u16 IRLowering::EmitZeroConstant(CoreType type) {
-  auto EmitZeroVector = [&](CoreType vecType, u16 zero,
-                            u32 componentCount) -> u16 {
-    u16 destReg = AllocateRegister();
-    SetRegisterType(destReg, vecType);
-    builder.EmitInstruction(OP_VEC_CONSTRUCT, destReg, zero, zero, zero,
-                            zero);
-    program.metadata[program.instructionCount - 1] = componentCount;
-    return destReg;
-  };
+// A wide literal gets an ordinary SSA result. The 16-bit operand namespace
+// and the constant propagation lattice only encode 32-bit immediates.
+inline u16 IRLowering::EmitWideConstant(CoreType type, u64 bits) {
+  if (program.wideCount == program.wideCapacity) {
+    program.wideCapacity = program.wideCount ? 2 * program.wideCount : 16;
+    GrowTable(program.wideConstants, program.wideCount, program.wideCapacity);
+  }
+  const u16 reg = AllocateRegister();
+  SetRegisterType(reg, type);
+  builder.EmitInstruction(OP_CONSTANT64, reg, IR::UnusedOperand);
+  program.metadata[builder.currentInstruction - 1] = program.wideCount;
+  program.wideConstants[program.wideCount++] = bits;
+  return reg;
+}
 
+inline u16 IRLowering::EmitOneConstant(CoreType type) {
+  if (Is64BitType(type))
+    return EmitWideConstant(type, type == CoreType::DOUBLE ? std::bit_cast<u64>(1.0) : 1);
+  if (type == CoreType::FLOAT) return builder.EmitConstant(1.0f);
+  return type == CoreType::UINT ? EmitConstantUint(1) : EmitConstantInt(1);
+}
+
+inline u16 IRLowering::EmitZeroConstant(CoreType type) {
+  if (const u32 columns = CoreTypeMatrixDimension(type)) {
+    const u16 column = EmitZeroConstant(MatrixColumnType(type));
+    const u16 dest = AllocateRegister();
+    SetRegisterType(dest, type);
+    builder.EmitInstruction(OP_MAT_CONSTRUCT, dest, column, column,
+                            columns > 2 ? column : IR::UnusedOperand,
+                            columns > 3 ? column : IR::UnusedOperand);
+    program.metadata[builder.currentInstruction - 1] = columns;
+    return dest;
+  }
+  if (CoreTypeScalarComponentCount(type) > 1)
+    return SplatScalar(EmitZeroConstant(CoreTypeScalarType(type)), type);
+  if (Is64BitType(type)) return EmitWideConstant(type, 0);
   switch (type) {
-  case CoreType::FLOAT:
-    return builder.EmitConstant(0.0f);
-  case CoreType::BOOL:
-    return builder.EmitConstantBool(false);
-  case CoreType::FLOAT2:
-  case CoreType::FLOAT3:
-  case CoreType::FLOAT4: {
-    u16 zero = builder.EmitConstant(0.0f);
-    u32 componentCount = (type == CoreType::FLOAT2)   ? 2
-                         : (type == CoreType::FLOAT3) ? 3
-                                                      : 4;
-    return EmitZeroVector(type, zero, componentCount);
-  }
-  case CoreType::INT:
-    return EmitConstantInt(0);
-  case CoreType::UINT:
-    return EmitConstantUint(0);
-  case CoreType::INT2:
-  case CoreType::INT3:
-  case CoreType::INT4: {
-    u16 zero = EmitConstantInt(0);
-    u32 componentCount = (type == CoreType::INT2)   ? 2
-                         : (type == CoreType::INT3) ? 3
-                                                    : 4;
-    return EmitZeroVector(type, zero, componentCount);
-  }
-  case CoreType::UINT2:
-  case CoreType::UINT3:
-  case CoreType::UINT4: {
-    u16 zero = EmitConstantUint(0);
-    u32 componentCount = (type == CoreType::UINT2)   ? 2
-                         : (type == CoreType::UINT3) ? 3
-                                                     : 4;
-    return EmitZeroVector(type, zero, componentCount);
-  }
-  case CoreType::BOOL2:
-  case CoreType::BOOL3:
-  case CoreType::BOOL4: {
-    u16 zero = builder.EmitConstantBool(false);
-    u32 componentCount = (type == CoreType::BOOL2)   ? 2
-                         : (type == CoreType::BOOL3) ? 3
-                                                     : 4;
-    return EmitZeroVector(type, zero, componentCount);
-  }
-  case CoreType::MAT2:
-  case CoreType::MAT3:
-  case CoreType::MAT4: {
-    u32 columnCount = (type == CoreType::MAT2)   ? 2
-                      : (type == CoreType::MAT3) ? 3
-                                                 : 4;
-    CoreType columnType = (type == CoreType::MAT2)   ? CoreType::FLOAT2
-                          : (type == CoreType::MAT3) ? CoreType::FLOAT3
-                                                     : CoreType::FLOAT4;
-    u32 componentCount = (columnType == CoreType::FLOAT2)   ? 2
-                         : (columnType == CoreType::FLOAT3) ? 3
-                                                            : 4;
-    u16 zero = builder.EmitConstant(0.0f);
-    u16 columns[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
-    for (u32 i = 0; i < columnCount; i++) {
-      columns[i] = EmitZeroVector(columnType, zero, componentCount);
-    }
-    u16 destReg = AllocateRegister();
-    SetRegisterType(destReg, type);
-    builder.EmitInstruction(OP_MAT_CONSTRUCT, destReg, columns[0], columns[1],
-                            columns[2], columns[3]);
-    program.metadata[program.instructionCount - 1] = columnCount;
-    return destReg;
-  }
-  default:
-    return builder.EmitConstant(0.0f);
+  case CoreType::BOOL: return builder.EmitConstantBool(false);
+  case CoreType::INT: return EmitConstantInt(0);
+  case CoreType::UINT: return EmitConstantUint(0);
+  default: return builder.EmitConstant(0.0f);
   }
 }
 
@@ -462,6 +421,10 @@ inline void IRLowering::AppendEnumPayloadLayout(CoreType type, u32 typeHash,
     return;
   }
 
+  if (Is64BitType(type)) {
+    if (!hadError) ReportError("Error: enum payload slots do not support 64-bit types\n");
+    return;
+  }
   CoreType scalarType = GetScalarComponentType(type);
   u32 componentCount = ScalarComponentCount(type);
   // A matrix takes one float slot per element, column by column.
@@ -494,7 +457,7 @@ inline CoreType IRLowering::EnumPayloadSlotType(u32 enumStructHash, u32 slot) {
   return static_cast<CoreType>(program.structFieldTypes[info.fieldOffset + 1 + slot]);
 }
 
-inline u16 IRLowering::EnumPayloadToSlots(NodeRef node, u16 reg, CoreType type,
+inline u16 IRLowering::EnumPayloadToSlots(NodeRef, u16 reg, CoreType type,
                                           u32 enumStructHash, u32 slot) {
   CoreType component = GetScalarComponentType(type);
   if (type == CoreType::CUSTOM || type == CoreType::ENUM ||
@@ -586,7 +549,7 @@ inline void IRLowering::FieldLayout(CoreType type, u32 typeHash, bool std140,
   if (mask(type) & TypeMasks::MATRIX_TYPES) {
     // Columns are vectors: a mat2 column is 8-byte aligned in std430.
     u32 columns = CoreTypeMatrixDimension(type);
-    u32 stride = std140 || columns > 2 ? 16 : 8;
+    u32 stride = MatrixColumnStride(type, std140);
     *size = columns * stride;
     *align = stride;
     return;
@@ -1397,6 +1360,13 @@ inline u16 IRLowering::ConvertRegisterToType(u16 reg, CoreType targetType, u16 d
     return reg;
   }
 
+  if (Is64BitType(sourceType) || Is64BitType(targetType)) {
+    if (dest == IR::UnusedOperand) dest = AllocateRegister();
+    builder.EmitInstruction(OP_CONVERT64, dest, reg);
+    SetRegisterType(dest, targetType);
+    return dest;
+  }
+
   OpCode convOp = OP_NOP;
   if (targetType == CoreType::FLOAT) {
     if (sourceType == CoreType::INT) {
@@ -1489,6 +1459,14 @@ inline bool IRLowering::CheckStoreShape(NodeRef node, u16 valueReg,
     }
   }
   if (sourceType == targetType) return true;
+  if (Is64BitType(sourceType) && !Is64BitType(targetType) &&
+      (mask(targetType) & TypeMasks::SCALAR_TYPES) && GetVectorDimension(sourceType) == 1 &&
+      !CoreTypeMatrixDimension(sourceType)) {
+    std::string message = "Error: cannot implicitly convert " + SourceTypeName(sourceType) +
+                          " to " + SourceTypeName(targetType) + "; use an explicit constructor\n";
+    ReportErrorAt(node, message.c_str());
+    return false;
+  }
   if ((mask(targetType) & TypeMasks::MATRIX_TYPES) &&
       (mask(sourceType) & (TypeMasks::SCALAR_TYPES | TypeMasks::VECTOR_TYPES |
                            TypeMasks::BOOL_VECTORS))) {
@@ -1504,7 +1482,8 @@ inline bool IRLowering::CheckStoreShape(NodeRef node, u16 valueReg,
     std::string message = "Error: cannot implicitly convert " +
                            SourceTypeName(sourceType) + " to " +
                            SourceTypeName(targetType) +
-                           "; matrix sizes must match\n";
+                           (CoreTypeMatrixDimension(sourceType) == CoreTypeMatrixDimension(targetType)
+                               ? "; use an explicit matrix constructor\n" : "; matrix sizes must match\n");
     ReportErrorAt(node, message.c_str());
     return false;
   }
@@ -1624,26 +1603,8 @@ inline void IRLowering::AddUndefRegister(u16 reg, CoreType type) {
 }
 
 inline CoreType IRLowering::GetScalarComponentType(CoreType type) {
-  switch (type) {
-  case CoreType::FLOAT2:
-  case CoreType::FLOAT3:
-  case CoreType::FLOAT4:
-    return CoreType::FLOAT;
-  case CoreType::INT2:
-  case CoreType::INT3:
-  case CoreType::INT4:
-    return CoreType::INT;
-  case CoreType::UINT2:
-  case CoreType::UINT3:
-  case CoreType::UINT4:
-    return CoreType::UINT;
-  case CoreType::BOOL2:
-  case CoreType::BOOL3:
-  case CoreType::BOOL4:
-    return CoreType::BOOL;
-  default:
-    return type; // Already scalar or not a vector
-  }
+  const CoreType scalar = CoreTypeScalarType(type);
+  return scalar == CoreType::INVALID ? type : scalar;
 }
 
 inline CoreType IRLowering::InferExpressionType(NodeRef ref) {
@@ -1653,19 +1614,7 @@ inline CoreType IRLowering::InferExpressionType(NodeRef ref) {
   switch (ref.Type()) {
   case ASTNodeType::LITERAL: {
     const LiteralData &lit = ast->GetLiteral(ref);
-    // Convert LiteralValue::Type to CoreType
-    switch (lit.value.type) {
-    case LiteralValue::FLOAT:
-      return CoreType::FLOAT;
-    case LiteralValue::INT:
-      return CoreType::INT;
-    case LiteralValue::UINT:
-      return CoreType::UINT;
-    case LiteralValue::BOOL:
-      return CoreType::BOOL;
-    default:
-      return CoreType::INT;
-    }
+    return MakeTypeInfoForConstant(lit.value).coreType;
   }
   case ASTNodeType::IDENTIFIER: {
     const IdentifierData &ident = ast->GetIdentifier(ref);

@@ -1,5 +1,5 @@
-// A rejected overload named double must not fall through to a reserved
-// type constructor, even when SPIR-V validation is disabled.
+// A rejected overload named double must not fall through to the scalar
+// constructor, even when SPIR-V validation is disabled.
 pipeline UserFunctionWrongArgCount {
     attributes {
         position: float3

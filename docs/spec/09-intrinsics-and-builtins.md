@@ -122,6 +122,13 @@ The exact validation boundary for every one of those intrinsics is still partly
 implementation-defined, because some policy lives in lowering rather than in a
 single declarative front-end rule set.
 
+## 64-bit overloads
+
+The [64-bit type reference](03-types-and-declarations.md#64-bit-arithmetic-and-portability)
+lists supported operations and target restrictions. An unsupported overload
+is an error. For example, use `sin(float(x))` to choose single precision
+explicitly when `x` is a `double`.
+
 ## `select`
 
 The current intrinsic form is:

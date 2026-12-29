@@ -678,7 +678,7 @@ void SSAConstructor::RenameBlock(u32 block, RenameState& state) {
             op == IR::OP_MODF_STRUCT || op == IR::OP_FREXP_STRUCT ||
             (op >= IR::OP_DDX && op <= IR::OP_FWIDTH_COARSE) || // Derivatives
             (op >= IR::OP_LERP && op <= IR::OP_RADIANS) ||  // Interpolation
-            (op >= IR::OP_F2I && op <= IR::OP_SIGN) ||      // Type conversions
+            op == IR::OP_CONVERT64 || (op >= IR::OP_F2I && op <= IR::OP_SIGN) ||      // Type conversions
             (op >= IR::OP_ISNAN && op <= IR::OP_ISFINITE) || // Float classification
             op == IR::OP_TEX_SAMPLE || op == IR::OP_TEX_SAMPLE_LOD ||
             op == IR::OP_TEX_SAMPLE_BIAS || op == IR::OP_TEX_SAMPLE_GRAD ||

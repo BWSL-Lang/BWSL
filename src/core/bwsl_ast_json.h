@@ -4,6 +4,7 @@
 #include "bwsl_ast_reference_index.h"
 #include "bwsl_reflection_json.h"
 #include "version.h"
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -318,6 +319,13 @@ inline void AppendLiteralValue(std::ostringstream& json, const LiteralValue& val
     bool first = true;
     json << "{";
     switch (value.type) {
+        case LiteralValue::INT64: case LiteralValue::UINT64: case LiteralValue::DOUBLE:
+            AppendStringField(json, first, "literalType", CoreTypeToString(MakeTypeInfoForConstant(value).coreType));
+            AppendFieldName(json, first, "value");
+            if (value.type == LiteralValue::DOUBLE) AppendDoubleValue(json, std::bit_cast<double>(value.wideBits));
+            else if (value.type == LiteralValue::INT64) json << static_cast<s64>(value.wideBits);
+            else json << value.wideBits;
+            break;
         case LiteralValue::FLOAT:
             AppendStringField(json, first, "literalType", "FLOAT");
             AppendFieldName(json, first, "value");

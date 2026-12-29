@@ -193,13 +193,7 @@ void SPIRVBuilder::EmitPreamble() {
     EmitCapability(spv::CapabilityImageGatherExtended);
   }
 
-  // 64-bit types
-  if (analysis.Has(IRAnalysis::CAP_INT64)) {
-    EmitCapability(spv::CapabilityInt64);
-  }
-  if (analysis.Has(IRAnalysis::CAP_FLOAT64)) {
-    EmitCapability(spv::CapabilityFloat64);
-  }
+  // GetTypeId emits Int64 and Float64 lazily, even for nested resource types.
 
   // Storage buffer capability (for buffer load/store)
   // Note: For SPIR-V 1.2+, storage buffers use StorageBuffer storage class

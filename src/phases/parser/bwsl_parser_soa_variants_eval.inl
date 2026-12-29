@@ -628,25 +628,12 @@ bool Parser::BuildVariantReflection(NodeRef pipeline, const VariantSelectionData
 }
 
 bool Parser::ConvertLiteralToBool(const LiteralValue& value, bool* outBool) const {
-    switch (value.type) {
-        case LiteralValue::BOOL:
-            *outBool = value.boolValue;
-            return true;
-        case LiteralValue::INT:
-            *outBool = value.intValue != 0;
-            return true;
-        case LiteralValue::UINT:
-            *outBool = value.uintValue != 0;
-            return true;
-        case LiteralValue::FLOAT:
-            *outBool = value.floatValue != 0.0f;
-            return true;
-        default:
-            return false;
-    }
+    return CompileTimeEvaluatorSoA::ScalarCondition(value, outBool);
 }
 
 bool Parser::CoerceLiteralToType(const TypeInfo& typeInfo, LiteralValue* value) const {
+    if (Is64BitType(typeInfo.coreType))
+        return CompileTimeEvaluatorSoA::CoerceWideLiteral(typeInfo.coreType, value);
     switch (typeInfo.coreType) {
         case CoreType::FLOAT:
             if (value->type == LiteralValue::INT) {
@@ -704,6 +691,8 @@ bool Parser::CoerceLiteralToType(const TypeInfo& typeInfo, LiteralValue* value) 
 
 NodeRef Parser::MakeLiteralNodeFromValue(const LiteralValue& value, u32 line, u32 col) {
     switch (value.type) {
+        case LiteralValue::INT64: case LiteralValue::UINT64: case LiteralValue::DOUBLE:
+            return ASTFactory::MakeLiteral64(ast, value.type, value.wideBits, line, col);
         case LiteralValue::FLOAT:
             return ASTFactory::MakeLiteralFloat(ast, value.floatValue, line, col);
         case LiteralValue::INT:

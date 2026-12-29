@@ -65,9 +65,10 @@ struct ArenaArray {
 };
 
 struct LiteralValue {
-    enum Type { FLOAT, INT, UINT, BOOL, STRING, FLOAT2, FLOAT3, FLOAT4, INT2, INT3, INT4, UINT2, UINT3, UINT4 };
+    enum Type { FLOAT, INT, UINT, BOOL, STRING, FLOAT2, FLOAT3, FLOAT4, INT2, INT3, INT4, UINT2, UINT3, UINT4, INT64, UINT64, DOUBLE };
     Type type;
     union {
+        u64 wideBits; // Exact representation of INT64, UINT64 or DOUBLE.
         float floatValue;
         int intValue;
         unsigned int uintValue;
@@ -77,6 +78,10 @@ struct LiteralValue {
         int intVec[4];      // For INT2, INT3, INT4
         unsigned int uintVec[4]; // For UINT2, UINT3, UINT4
     };
+
+    bool IsWideScalar() const {
+        return type == INT64 || type == UINT64 || type == DOUBLE;
+    }
 
     // Helper to check if this is a vector type
     bool IsVector() const {
@@ -97,6 +102,9 @@ struct LiteralValue {
 // Use the same argument types for folded constants and overload resolution.
 inline TypeInfo MakeTypeInfoForConstant(const LiteralValue& value) {
     switch (value.type) {
+        case LiteralValue::INT64:  return TYPE_INFO(CoreType::INT64,  1, 0);
+        case LiteralValue::UINT64: return TYPE_INFO(CoreType::UINT64, 1, 0);
+        case LiteralValue::DOUBLE: return TYPE_INFO(CoreType::DOUBLE, 1, 0);
         case LiteralValue::FLOAT:  return TYPE_INFO(CoreType::FLOAT,  1, 0);
         case LiteralValue::INT:    return TYPE_INFO(CoreType::INT,    1, 0);
         case LiteralValue::UINT:   return TYPE_INFO(CoreType::UINT,   1, 0);

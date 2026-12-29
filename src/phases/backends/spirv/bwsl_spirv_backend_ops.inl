@@ -212,6 +212,48 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
   }
 
   switch (op) {
+  case IR::OP_CONSTANT64: {
+    const u64 bits = ir->wideConstants[ir->metadata[ir_idx]];
+    u32 words[] = {GetTypeId(GetOperandType(resultReg)), dest,
+                   static_cast<u32>(bits), static_cast<u32>(bits >> 32)};
+    EmitToSection(&typesConstants, spv::OpConstant, words, 4);
+    break;
+  }
+  case IR::OP_CONVERT64: {
+    const u16 src = ir->GetOperand(ir_idx, 0);
+    const CoreType from = GetOperandType(src);
+    const CoreType to = GetOperandType(resultReg);
+    const u32 value = GetSpirvId(src);
+    const u32 type = GetTypeId(to);
+    const bool srcFloat = mask(from) & TypeMasks::FLOAT_TYPES;
+    const bool dstFloat = mask(to) & TypeMasks::FLOAT_TYPES;
+    const bool srcSigned = mask(from) & TypeMasks::INT_TYPES;
+    const bool dstSigned = mask(to) & TypeMasks::INT_TYPES;
+    if (srcFloat && dstFloat) {
+      Emit(spv::OpFConvert, type, dest, value);
+    } else if (srcFloat) {
+      Emit(dstSigned ? spv::OpConvertFToS : spv::OpConvertFToU, type, dest, value);
+    } else if (dstFloat) {
+      Emit(srcSigned ? spv::OpConvertSToF : spv::OpConvertUToF, type, dest, value);
+    } else if (Is64BitType(from) == Is64BitType(to)) {
+      Emit(spv::OpBitcast, type, dest, value);
+    } else {
+      // Extend using the source signedness, then reinterpret the bits
+      // if the result changes signedness as well as width.
+      const spv::Op resize = srcSigned ? spv::OpSConvert : spv::OpUConvert;
+      if (srcSigned == dstSigned) {
+        Emit(resize, type, dest, value);
+      } else {
+        const CoreType scalar = Is64BitType(to)
+            ? (srcSigned ? CoreType::INT64 : CoreType::UINT64)
+            : (srcSigned ? CoreType::INT : CoreType::UINT);
+        const u32 temp = AllocateId();
+        Emit(resize, GetTypeId(GetVectorType(scalar, CoreTypeScalarComponentCount(to))), temp, value);
+        Emit(spv::OpBitcast, type, dest, temp);
+      }
+    }
+    break;
+  }
   // ========== No-ops and pass-through ==========
   case IR::OP_NOP: {
     // No operation - but if it has a destination register, emit OpUndef
@@ -602,7 +644,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
         if ((mask(regType) & TypeMasks::UINT_TYPES) != 0) {
           if (op == IR::OP_IDIV) spv_op = spv::OpUDiv;
           if (op == IR::OP_IMOD) spv_op = spv::OpUMod;
-        } else if (op == IR::OP_IMOD && (mask(regType) & TypeMasks::INT_TYPES) != 0 &&
+        } else if (op == IR::OP_IMOD && !Is64BitType(regType) && (mask(regType) & TypeMasks::INT_TYPES) != 0 &&
                    (ir->flags[ir_idx] & IR::FLAG_NON_NEGATIVE_OPERANDS)) {
           // Neither operand is negative, so the unsigned remainder is the
           // same. SPIRV-Cross expands OpSRem into a division for GLSL, HLSL
@@ -640,8 +682,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u32 result_type = GetTypeId(CoreType::MAT4); // Default to mat4
     if (ir->registerTypes && dest_reg < ir->registerCount) {
       CoreType regType = static_cast<CoreType>(ir->registerTypes[dest_reg]);
-      if (regType == CoreType::MAT2 || regType == CoreType::MAT3 ||
-          regType == CoreType::MAT4) {
+      if (CoreTypeMatrixDimension(regType)) {
         result_type = GetTypeId(regType);
       }
     }
@@ -665,31 +706,8 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       destType = static_cast<CoreType>(ir->registerTypes[dest_reg]);
     }
 
-    u32 expectedSize = 4;
-    if (destType == CoreType::FLOAT2)
-      expectedSize = 2;
-    else if (destType == CoreType::FLOAT3)
-      expectedSize = 3;
-
-        // Get input vector type - check both constant flags and register types
-        CoreType vecType = CoreType::FLOAT4; // Default assumption
-        if (!IR::IsConstant(op2_reg)) {
-            // Not a constant, check register
-            // type
-            if (ir->registerTypes && op2_reg < ir->registerCount) {
-                CoreType regType = static_cast<CoreType>(ir->registerTypes[op2_reg]);
-                if (regType == CoreType::FLOAT2 || regType == CoreType::FLOAT3 ||
-                        regType == CoreType::FLOAT4) {
-                    vecType = regType;
-                }
-            }
-        }
-
-    u32 vecSize = 4;
-    if (vecType == CoreType::FLOAT2)
-      vecSize = 2;
-    else if (vecType == CoreType::FLOAT3)
-      vecSize = 3;
+    const u32 expectedSize = CoreTypeScalarComponentCount(destType);
+    const u32 vecSize = CoreTypeScalarComponentCount(GetOperandType(op2_reg));
 
     // If result is smaller than vec4, we may need to truncate
     // This handles cases where the IR type info is missing or incorrect
@@ -730,8 +748,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u32 result_type = GetTypeId(CoreType::FLOAT4); // Default to vec4
     if (ir->registerTypes && dest_reg < ir->registerCount) {
       CoreType regType = static_cast<CoreType>(ir->registerTypes[dest_reg]);
-      if (regType == CoreType::FLOAT2 || regType == CoreType::FLOAT3 ||
-          regType == CoreType::FLOAT4) {
+      if (mask(regType) & TypeMasks::FLOAT_VECTORS) {
         result_type = GetTypeId(regType);
       }
     }
@@ -747,8 +764,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u32 result_type = GetTypeId(CoreType::MAT4);     // Default to mat4
     if (ir->registerTypes && dest_reg < ir->registerCount) {
       CoreType regType = static_cast<CoreType>(ir->registerTypes[dest_reg]);
-      if (regType == CoreType::MAT2 || regType == CoreType::MAT3 ||
-          regType == CoreType::MAT4) {
+      if (CoreTypeMatrixDimension(regType)) {
         result_type = GetTypeId(regType);
       }
     }
@@ -762,8 +778,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u32 result_type = GetTypeId(CoreType::MAT4);
     if (ir->registerTypes && dest_reg < ir->registerCount) {
       CoreType regType = static_cast<CoreType>(ir->registerTypes[dest_reg]);
-      if (regType == CoreType::MAT2 || regType == CoreType::MAT3 ||
-          regType == CoreType::MAT4) {
+      if (CoreTypeMatrixDimension(regType)) {
         result_type = GetTypeId(regType);
       }
     }
@@ -777,8 +792,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     u32 result_type = GetTypeId(CoreType::MAT4);
     if (ir->registerTypes && dest_reg < ir->registerCount) {
       CoreType regType = static_cast<CoreType>(ir->registerTypes[dest_reg]);
-      if (regType == CoreType::MAT2 || regType == CoreType::MAT3 ||
-          regType == CoreType::MAT4) {
+      if (CoreTypeMatrixDimension(regType)) {
         result_type = GetTypeId(regType);
       }
     }
@@ -800,7 +814,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     // operand's matrix type as the result type, which failed
     // validation downstream because the consumer expected a float.
     u32 op1 = GetSpirvId(ir->GetOperand(ir_idx, 0));
-    u32 result_type = GetTypeId(CoreType::FLOAT);
+    u32 result_type = GetTypeId(MatrixComponentType(GetOperandType(ir->GetOperand(ir_idx, 0))));
     if (currentFunctionSize + 6 > currentFunctionCapacity) {
       GrowCurrentFunction();
     }
@@ -906,9 +920,13 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     CoreType opType = GetOperandType(op_reg);
     // OpFNegate only works on scalar/vector float. For matrices, multiply
     // by -1.0 via OpMatrixTimesScalar.
-    if (opType == CoreType::MAT2 || opType == CoreType::MAT3 ||
-        opType == CoreType::MAT4) {
+    if (CoreTypeMatrixDimension(opType)) {
       u32 neg_one = GetFloatConstantId(-1.0f);
+      if (IsFloat64Type(opType)) {
+        const u32 converted = AllocateId();
+        Emit(spv::OpFConvert, GetTypeId(CoreType::DOUBLE), converted, neg_one);
+        neg_one = converted;
+      }
       Emit(spv::OpMatrixTimesScalar, result_type, dest, operand, neg_one);
     } else {
       Emit(spv::OpFNegate, result_type, dest, operand);
@@ -1134,23 +1152,8 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
       vectorType = op2_type;
     }
 
-    // Determine number of components based on vector type
-    if (vectorType == CoreType::FLOAT2 || vectorType == CoreType::INT2 ||
-        vectorType == CoreType::UINT2) {
-      numComponents = 2;
-      result_type = GetTypeId(CoreType::BOOL2);
-    } else if (vectorType == CoreType::FLOAT3 || vectorType == CoreType::INT3 ||
-               vectorType == CoreType::UINT3) {
-      numComponents = 3;
-      result_type = GetTypeId(CoreType::BOOL3);
-    } else if (vectorType == CoreType::FLOAT4 || vectorType == CoreType::INT4 ||
-               vectorType == CoreType::UINT4) {
-      numComponents = 4;
-      result_type = GetTypeId(CoreType::BOOL4);
-    } else {
-      // Scalar comparison
-      result_type = GetTypeId(CoreType::BOOL);
-    }
+    numComponents = CoreTypeScalarComponentCount(vectorType);
+    result_type = GetTypeId(GetVectorType(CoreType::BOOL, numComponents));
 
     // If one operand is scalar and other is vector, splat the scalar
     if (numComponents > 1) {
@@ -1247,15 +1250,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
 
     // Pick the boolean result type from whichever operand is a vector.
     CoreType bvecType = CoreType::BOOL;
-    auto vecWidth = [](CoreType t) -> u32 {
-      if (t == CoreType::INT2 || t == CoreType::UINT2 ||
-          t == CoreType::BOOL2) return 2;
-      if (t == CoreType::INT3 || t == CoreType::UINT3 ||
-          t == CoreType::BOOL3) return 3;
-      if (t == CoreType::INT4 || t == CoreType::UINT4 ||
-          t == CoreType::BOOL4) return 4;
-      return 1;
-    };
+    const auto vecWidth = CoreTypeScalarComponentCount;
     u32 resultWidth = vecWidth(op1_type);
     if (resultWidth == 1) resultWidth = vecWidth(op2_type);
     if (resultWidth == 2) { bvecType = CoreType::BOOL2; }
@@ -1335,15 +1330,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
                 op2_reg < ir->registerCount) {
             op2_type = static_cast<CoreType>(ir->registerTypes[op2_reg]);
         }
-        auto vecWidthU = [](CoreType t) -> u32 {
-            if (t == CoreType::UINT2 || t == CoreType::INT2 ||
-                    t == CoreType::BOOL2) return 2;
-            if (t == CoreType::UINT3 || t == CoreType::INT3 ||
-                    t == CoreType::BOOL3) return 3;
-            if (t == CoreType::UINT4 || t == CoreType::INT4 ||
-                    t == CoreType::BOOL4) return 4;
-            return 1;
-        };
+        const auto vecWidthU = CoreTypeScalarComponentCount;
         u32 wu = vecWidthU(op1_type);
         if (wu == 1) wu = vecWidthU(op2_type);
         CoreType bvecTy = CoreType::BOOL;
@@ -1409,30 +1396,8 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     // condition to bool vector
     CoreType destType = valType;
 
-    u32 numComponents = 0;
-    switch (destType) {
-    case CoreType::FLOAT2:
-    case CoreType::INT2:
-    case CoreType::UINT2:
-    case CoreType::BOOL2:
-      numComponents = 2;
-      break;
-    case CoreType::FLOAT3:
-    case CoreType::INT3:
-    case CoreType::UINT3:
-    case CoreType::BOOL3:
-      numComponents = 3;
-      break;
-    case CoreType::FLOAT4:
-    case CoreType::INT4:
-    case CoreType::UINT4:
-    case CoreType::BOOL4:
-      numComponents = 4;
-      break;
-    default:
-      numComponents = 0;
-      break; // Scalar result, no splatting needed
-    }
+    const u32 width = CoreTypeScalarComponentCount(destType);
+    const u32 numComponents = width > 1 ? width : 0;
 
     CoreType condType = GetOperandType(cond_reg);
     u32 condComponents = CoreTypeScalarComponentCount(condType);
@@ -1676,8 +1641,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
     // operand may be a constant (`sign(-3)`), which has no register type.
     if (op == IR::OP_SIGN) {
       CoreType t = GetOperandType(operand_reg);
-      if (t == CoreType::INT || t == CoreType::INT2 ||
-          t == CoreType::INT3 || t == CoreType::INT4) {
+      if (mask(t) & TypeMasks::INT_TYPES) {
         glsl_op = GLSLstd450SSign;
       }
     }
@@ -1805,7 +1769,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
   // arg)
   case IR::OP_LENGTH: {
     u32 result_type =
-        GetTypeId(CoreType::FLOAT); // Length always returns scalar
+        GetTypeId(CoreTypeScalarType(GetOperandType(ir->GetOperand(ir_idx, 0)))); // Length always returns scalar
     u32 operand = GetSpirvId(ir->GetOperand(ir_idx, 0));
     u32 glsl_op = IR_TO_GLSL_STD_450_TABLE[static_cast<u32>(op)];
 
@@ -1823,7 +1787,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
 
   // Dot product - core SPIR-V op, returns scalar float
   case IR::OP_DOT: {
-    u32 result_type = GetTypeId(CoreType::FLOAT); // Dot always returns scalar
+    u32 result_type = GetTypeId(CoreTypeScalarType(GetOperandType(ir->GetOperand(ir_idx, 0)))); // Dot always returns scalar
     u32 op1 = GetSpirvId(ir->GetOperand(ir_idx, 0));
     u32 op2 = GetSpirvId(ir->GetOperand(ir_idx, 1));
 
@@ -1948,7 +1912,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
 
   // Distance returns scalar float
   case IR::OP_DISTANCE: {
-    u32 result_type = GetTypeId(CoreType::FLOAT);
+    u32 result_type = GetTypeId(CoreTypeScalarType(GetOperandType(ir->GetOperand(ir_idx, 0))));
     u32 op1 = GetSpirvId(ir->GetOperand(ir_idx, 0));
     u32 op2 = GetSpirvId(ir->GetOperand(ir_idx, 1));
     u32 glsl_op = IR_TO_GLSL_STD_450_TABLE[static_cast<u32>(op)];
@@ -3734,13 +3698,8 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
         if (dest_reg < idCapacity) {
           spirvTypeOverrides[dest_reg] = array_elem_type_id;
         }
-      } else if (baseType == CoreType::MAT2 || baseType == CoreType::MAT3 ||
-                 baseType == CoreType::MAT4) {
-        // Matrix column extraction using OpCompositeExtract (for constant
-        // index) or OpVectorExtractDynamic (for dynamic index)
-        CoreType columnType = (baseType == CoreType::MAT2)   ? CoreType::FLOAT2
-                              : (baseType == CoreType::MAT3) ? CoreType::FLOAT3
-                                                             : CoreType::FLOAT4;
+      } else if (CoreTypeMatrixDimension(baseType)) {
+        CoreType columnType = MatrixColumnType(baseType);
         u32 column_type_id = GetTypeId(columnType);
 
                 // Check if index is a constant
@@ -3763,9 +3722,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
                     // then chain OpSelect to pick the right one. SPIR-V has no direct
                     // "dynamic matrix column" op, and Function-local variables must be
                     // declared in the entry block, so this inline chain is simplest.
-                    u32 columnCount = (baseType == CoreType::MAT2)   ? 2
-                                                        : (baseType == CoreType::MAT3) ? 3
-                                                                                                                      : 4;
+                    u32 columnCount = CoreTypeMatrixDimension(baseType);
                     u32 col_ids[4];
                     for (u32 c = 0; c < columnCount; ++c) {
                         col_ids[c] = AllocateId();
@@ -3775,9 +3732,7 @@ void SPIRVBuilder::TranslateInstruction(u32 ir_idx) {
                     u32 bool_type = GetTypeId(CoreType::BOOL);
                     // OpSelect with a vector result in SPIR-V <1.4 requires a vector
                     // condition of matching component count; broadcast the scalar bool.
-                    CoreType bvecType = (baseType == CoreType::MAT2)   ? CoreType::BOOL2
-                                                            : (baseType == CoreType::MAT3) ? CoreType::BOOL3
-                                                                                                                          : CoreType::BOOL4;
+                    CoreType bvecType = GetVectorType(CoreType::BOOL, columnCount);
                     u32 bvec_type_id = GetTypeId(bvecType);
                     u32 result = col_ids[columnCount - 1];
                     for (u32 c = columnCount - 1; c > 0; --c) {
