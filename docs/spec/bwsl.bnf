@@ -811,13 +811,14 @@
                    | <binary-integer>
                    | <decimal-number>
 
-<hex-integer> ::= '0x' <hex-digit-list> <unsigned-suffix-opt>
-                | '0X' <hex-digit-list> <unsigned-suffix-opt>
+<hex-integer> ::= '0x' <hex-digit-list> <integer-suffix-opt>
+                | '0X' <hex-digit-list> <integer-suffix-opt>
 
-<binary-integer> ::= '0b' <binary-digit-list> <unsigned-suffix-opt>
-                   | '0B' <binary-digit-list> <unsigned-suffix-opt>
+<binary-integer> ::= '0b' <binary-digit-list> <integer-suffix-opt>
+                   | '0B' <binary-digit-list> <integer-suffix-opt>
 
-<decimal-number> ::= <digit-list> <decimal-fraction-opt> <decimal-exponent-opt> <decimal-suffix-opt>
+<decimal-number> ::= <digit-list> <integer-suffix-opt>
+                   | <digit-list> <decimal-fraction-opt> <decimal-exponent-opt> <float-suffix-opt>
 
 <decimal-fraction-opt> ::= '.' <digit-list-opt>
                          | <empty>
@@ -825,9 +826,11 @@
 <decimal-exponent-opt> ::= <exponent-marker> <sign-opt> <digit-list>
                          | <empty>
 
-<decimal-suffix-opt> ::= 'f'
-                       | 'F'
-                       | <unsigned-suffix-opt>
+<float-suffix-opt> ::= 'f' | 'F' | 'd' | 'D' | <empty>
+
+<integer-suffix-opt> ::= <unsigned-suffix-opt> <long-suffix-opt>
+
+<long-suffix-opt> ::= 'l' | 'L' | <empty>
 
 <unsigned-suffix-opt> ::= 'u'
                         | 'U'

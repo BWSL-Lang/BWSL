@@ -578,13 +578,13 @@ pipeline E {
 }
 """
         for name, body, expected in (
-            ("reserved_arity", "float x = double(1.0, 2.0);", "'double' expects 1 argument, got 2"),
-            ("reserved_type", "float x = double(true);", "expects float for argument 1, got bool"),
+            ("double_arity", "float x = double(1.0, 2.0);", "'double' expects 1 argument, got 2"),
+            ("double_fallback", "float x = double(true);", "cannot implicitly convert double to float"),
             ("placeholder_arity", "float x = T();", "'T' expects 1 argument, got 0"),
             ("multiple_arities", "float x = pick(1.0, 2.0);", "no overload of 'pick' accepts 2 arguments"),
-            ("reserved_scalar", "float x = int64(1);", "64-bit types are reserved"),
-            ("reserved_vector", "float2 x = double2(1.0);", "64-bit types are reserved"),
-            ("reserved_matrix", "mat2 x = dmat2(1.0);", "64-bit types are reserved"),
+            ("wide_scalar_narrowing", "float x = int64(1);", "cannot implicitly convert int64 to float"),
+            ("wide_vector_narrowing", "float2 x = double2(1.0);", "cannot implicitly convert double2 to float2"),
+            ("wide_matrix_narrowing", "mat2 x = dmat2(1.0);", "cannot implicitly convert dmat2 to mat2"),
         ):
             check_lowering_error(name, overload_shader, body, expected)
 

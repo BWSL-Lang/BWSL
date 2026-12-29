@@ -102,27 +102,9 @@ CoreType SPIRVBuilder::GetBitwiseLegacyType(u16 reg) {
 }
 
 CoreType GetScalarComponentType(CoreType vecType) {
+  const CoreType scalar = CoreTypeScalarType(vecType);
+  if (scalar != CoreType::INVALID) return scalar;
   switch (vecType) {
-  case CoreType::FLOAT:
-  case CoreType::FLOAT2:
-  case CoreType::FLOAT3:
-  case CoreType::FLOAT4:
-    return CoreType::FLOAT;
-  case CoreType::INT:
-  case CoreType::INT2:
-  case CoreType::INT3:
-  case CoreType::INT4:
-    return CoreType::INT;
-  case CoreType::UINT:
-  case CoreType::UINT2:
-  case CoreType::UINT3:
-  case CoreType::UINT4:
-    return CoreType::UINT;
-  case CoreType::BOOL:
-  case CoreType::BOOL2:
-  case CoreType::BOOL3:
-  case CoreType::BOOL4:
-    return CoreType::BOOL;
   case CoreType::CUSTOM:
   case CoreType::ENUM:
     // Struct types don't have scalar components - return FLOAT as a reasonable

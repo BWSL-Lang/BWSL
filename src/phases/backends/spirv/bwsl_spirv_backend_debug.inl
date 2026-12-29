@@ -284,9 +284,9 @@ u32 SPIRVBuilder::DebugTypeOf(CoreType type) {
   if (index >= debugTypeIds.size()) return 0;
   if (debugTypeIds[index] != 0) return debugTypeIds[index];
   u32 id = 0;
-  if (type == CoreType::MAT2 || type == CoreType::MAT3 || type == CoreType::MAT4) {
-    CoreType column = type == CoreType::MAT2 ? CoreType::FLOAT2 : type == CoreType::MAT3 ? CoreType::FLOAT3 : CoreType::FLOAT4;
-    u32 columns = type == CoreType::MAT2 ? 2 : type == CoreType::MAT3 ? 3 : 4;
+  if (CoreTypeMatrixDimension(type)) {
+    CoreType column = MatrixColumnType(type);
+    u32 columns = CoreTypeMatrixDimension(type);
     u32 ops[] = {DebugTypeOf(column), DebugConstant(columns), GetBoolConstantId(true)};
     id = DebugGlobal(NonSemanticShaderDebugInfo100DebugTypeMatrix, ops, 3);
   } else {
@@ -296,13 +296,14 @@ u32 SPIRVBuilder::DebugTypeOf(CoreType type) {
       u32 ops[] = {DebugTypeOf(scalar), DebugConstant(CoreTypeScalarComponentCount(type))};
       id = DebugGlobal(NonSemanticShaderDebugInfo100DebugTypeVector, ops, 2);
     } else {
-      const char* name = scalar == CoreType::FLOAT ? "float" : scalar == CoreType::INT ? "int"
-                       : scalar == CoreType::UINT ? "uint" : "bool";
-      u32 encoding = scalar == CoreType::FLOAT ? NonSemanticShaderDebugInfo100Float
-                   : scalar == CoreType::INT ? NonSemanticShaderDebugInfo100Signed
-                   : scalar == CoreType::UINT ? NonSemanticShaderDebugInfo100Unsigned
-                                              : NonSemanticShaderDebugInfo100Boolean;
-      u32 ops[] = {DebugString(name, static_cast<u32>(strlen(name))), DebugConstant(32), DebugConstant(encoding),
+      const char* name = scalar == CoreType::DOUBLE ? "double" : scalar == CoreType::INT64 ? "int64"
+                       : scalar == CoreType::UINT64 ? "uint64" : scalar == CoreType::FLOAT ? "float"
+                       : scalar == CoreType::INT ? "int" : scalar == CoreType::UINT ? "uint" : "bool";
+      u32 encoding = (mask(scalar) & TypeMasks::FLOAT_TYPES) ? NonSemanticShaderDebugInfo100Float
+                   : (mask(scalar) & TypeMasks::INT_TYPES) ? NonSemanticShaderDebugInfo100Signed
+                   : (mask(scalar) & TypeMasks::UINT_TYPES) ? NonSemanticShaderDebugInfo100Unsigned
+                                                            : NonSemanticShaderDebugInfo100Boolean;
+      u32 ops[] = {DebugString(name, static_cast<u32>(strlen(name))), DebugConstant(Is64BitType(type) ? 64 : 32), DebugConstant(encoding),
                    DebugConstant(NonSemanticShaderDebugInfo100None)};
       id = DebugGlobal(NonSemanticShaderDebugInfo100DebugTypeBasic, ops, 4);
     }
@@ -326,10 +327,8 @@ u32 SPIRVBuilder::DebugBitsOf(CoreType type, u32 structHash) const {
     }
     return 0;
   }
-  if (type == CoreType::MAT2) return 4 * 32;
-  if (type == CoreType::MAT3) return 9 * 32;
-  if (type == CoreType::MAT4) return 16 * 32;
-  return CoreTypeScalarComponentCount(type) * 32;
+  const u32 columns = CoreTypeMatrixDimension(type);
+  return (columns ? columns * columns : CoreTypeScalarComponentCount(type)) * (Is64BitType(type) ? 64 : 32);
 }
 
 // A struct's DebugTypeComposite with a DebugTypeMember per field, at the

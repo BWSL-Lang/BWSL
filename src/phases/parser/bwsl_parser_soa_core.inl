@@ -191,8 +191,9 @@ static TypeInfo MakeTypeInfoForResource(SymbolTableData* table, const ResourceDa
 }
 
 // Consume the entire token and report failure separately from the valid zero
-// value. Integers have a 32-bit payload; leading zeroes remain decimal.
-inline bool TryParseU32(std::string_view text, u32* outValue) {
+// value. Use the requested payload width. Leading zeroes remain decimal.
+template <typename UInt>
+inline bool TryParseUnsigned(std::string_view text, UInt* outValue) {
     if (!text.empty() && (text.back() == 'u' || text.back() == 'U'))
         text.remove_suffix(1);
     u32 base = 10;
@@ -206,16 +207,20 @@ inline bool TryParseU32(std::string_view text, u32* outValue) {
         }
     }
     if (text.empty()) return false;
-    u32 value = 0;
+    UInt value = 0;
     for (char c : text) {
         u32 digit = c >= '0' && c <= '9' ? static_cast<u32>(c - '0') :
                     c >= 'a' && c <= 'f' ? static_cast<u32>(c - 'a' + 10) :
                     c >= 'A' && c <= 'F' ? static_cast<u32>(c - 'A' + 10) : 16u;
-        if (digit >= base || value > (UINT32_MAX - digit) / base) return false;
+        if (digit >= base || value > (std::numeric_limits<UInt>::max() - digit) / base) return false;
         value = value * base + digit;
     }
     *outValue = value;
     return true;
+}
+
+inline bool TryParseU32(std::string_view text, u32* outValue) {
+    return TryParseUnsigned(text, outValue);
 }
 
 inline bool TryParseFloat(std::string_view text, float* outValue) {

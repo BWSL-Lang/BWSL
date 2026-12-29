@@ -146,8 +146,8 @@ Functions can currently appear in:
 Overloads are selected by argument count and parameter types. When a function
 shares a name with a built-in value constructor, a matching function takes
 precedence. Otherwise the ordinary constructor rules apply. For example,
-`double :: (int x) -> int` can be called as `double(3)`. The reserved 64-bit
-type name `double` provides no fallback constructor for `double(3, 4)`.
+`double :: (int x) -> int` can be called as `double(3)`. The expression `double(3.0)`
+uses the built-in scalar constructor. Neither accepts `double(3, 4)`.
 
 The same precedence applies to calls inside constant expressions and
 subscripts. For example, given `int :: (uint x) -> int { return 1; }`,

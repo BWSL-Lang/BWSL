@@ -415,7 +415,18 @@ struct VulkanContext {
   uint32_t queue_family = UINT32_MAX;
 };
 
-VulkanContext make_context(bool need_graphics) {
+// Combine the capabilities of all stages before selecting the device.
+// Vulkan requires optional shader types to be enabled at device creation.
+void collect_numeric_features(const std::vector<char>& bytes, VkPhysicalDeviceFeatures& required) {
+  auto word = [&](size_t i) { uint32_t v; std::memcpy(&v, bytes.data() + 4 * i, 4); return v; };
+  // OpCapability instructions precede every other instruction.
+  for (size_t i = 5; i + 1 < bytes.size() / 4 && word(i) == ((2u << 16) | 17u); i += 2) {
+    if (word(i + 1) == 10) required.shaderFloat64 = VK_TRUE;
+    if (word(i + 1) == 11) required.shaderInt64 = VK_TRUE;
+  }
+}
+
+VulkanContext make_context(bool need_graphics, const VkPhysicalDeviceFeatures& required) {
   VulkanContext c{};
 
   VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
@@ -446,6 +457,10 @@ VulkanContext make_context(bool need_graphics) {
   if (need_graphics) needed_flags |= VK_QUEUE_GRAPHICS_BIT;
 
   for (auto d : phys_devs) {
+    VkPhysicalDeviceFeatures available{};
+    vkGetPhysicalDeviceFeatures(d, &available);
+    if ((required.shaderInt64 && !available.shaderInt64) ||
+        (required.shaderFloat64 && !available.shaderFloat64)) continue;
     uint32_t qf_count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(d, &qf_count, nullptr);
     std::vector<VkQueueFamilyProperties> qfs(qf_count);
@@ -459,7 +474,12 @@ VulkanContext make_context(bool need_graphics) {
     }
     if (c.phys) break;
   }
-  if (!c.phys) die("no suitable device");
+  if (!c.phys) {
+    if (required.shaderFloat64 && required.shaderInt64) die("no suitable device with shaderFloat64 and shaderInt64");
+    if (required.shaderFloat64) die("no suitable device with shaderFloat64");
+    if (required.shaderInt64) die("no suitable device with shaderInt64");
+    die("no suitable device");
+  }
 
   float prio = 1.0f;
   VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -473,6 +493,7 @@ VulkanContext make_context(bool need_graphics) {
 #endif
 
   VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  dci.pEnabledFeatures = &required;
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
   dci.enabledExtensionCount = (uint32_t)dev_exts.size();
@@ -492,7 +513,10 @@ int run_raster(const Args &args) {
   auto frag_data = read_file(args.frag_spirv_path);
   if (frag_data.size() % 4 != 0) die("frag SPIR-V size not a multiple of 4");
 
-  VulkanContext ctx = make_context(/*need_graphics=*/true);
+  VkPhysicalDeviceFeatures required{};
+  collect_numeric_features(vert_data, required);
+  collect_numeric_features(frag_data, required);
+  VulkanContext ctx = make_context(/*need_graphics=*/true, required);
 
   const VkFormat color_fmt = VK_FORMAT_R32G32B32A32_SFLOAT;
   const VkFormat depth_fmt = VK_FORMAT_D32_SFLOAT;
@@ -1300,74 +1324,9 @@ int main(int argc, char **argv) {
     input_bytes = read_file(args.input_path);
   }
 
-  // ===== Instance =====
-  VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-  ai.pApplicationName = "bwsl_equiv_runner";
-  ai.apiVersion = VK_API_VERSION_1_2;
-
-  std::vector<const char *> inst_exts;
-#ifdef __APPLE__
-  inst_exts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
-#endif
-
-  VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-  ici.pApplicationInfo = &ai;
-  ici.enabledExtensionCount = (uint32_t)inst_exts.size();
-  ici.ppEnabledExtensionNames = inst_exts.data();
-#ifdef __APPLE__
-  ici.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-#endif
-
-  VkInstance instance;
-  VK_CHECK(vkCreateInstance(&ici, nullptr, &instance));
-
-  // ===== Physical device with compute queue =====
-  uint32_t phys_count = 0;
-  vkEnumeratePhysicalDevices(instance, &phys_count, nullptr);
-  if (phys_count == 0) die("no Vulkan devices");
-  std::vector<VkPhysicalDevice> phys_devs(phys_count);
-  vkEnumeratePhysicalDevices(instance, &phys_count, phys_devs.data());
-
-  VkPhysicalDevice phys = VK_NULL_HANDLE;
-  uint32_t queue_family = UINT32_MAX;
-  for (auto d : phys_devs) {
-    uint32_t qf_count = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(d, &qf_count, nullptr);
-    std::vector<VkQueueFamilyProperties> qfs(qf_count);
-    vkGetPhysicalDeviceQueueFamilyProperties(d, &qf_count, qfs.data());
-    for (uint32_t i = 0; i < qf_count; ++i) {
-      if (qfs[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
-        phys = d;
-        queue_family = i;
-        break;
-      }
-    }
-    if (phys) break;
-  }
-  if (!phys) die("no compute-capable device");
-
-  // ===== Logical device =====
-  float prio = 1.0f;
-  VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-  qci.queueFamilyIndex = queue_family;
-  qci.queueCount = 1;
-  qci.pQueuePriorities = &prio;
-
-  std::vector<const char *> dev_exts;
-#ifdef __APPLE__
-  dev_exts.push_back("VK_KHR_portability_subset");
-#endif
-
-  VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-  dci.queueCreateInfoCount = 1;
-  dci.pQueueCreateInfos = &qci;
-  dci.enabledExtensionCount = (uint32_t)dev_exts.size();
-  dci.ppEnabledExtensionNames = dev_exts.data();
-
-  VkDevice dev;
-  VK_CHECK(vkCreateDevice(phys, &dci, nullptr, &dev));
-  VkQueue queue;
-  vkGetDeviceQueue(dev, queue_family, 0, &queue);
+  VkPhysicalDeviceFeatures required{};
+  for (const auto& bytes : pass_spirvs) collect_numeric_features(bytes, required);
+  auto [instance, phys, dev, queue, queue_family] = make_context(/*need_graphics=*/false, required);
 
   // ===== Buffers =====
   Buffer out_buf = make_host_buffer(

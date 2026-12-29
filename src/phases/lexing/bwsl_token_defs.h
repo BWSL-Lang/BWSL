@@ -174,7 +174,7 @@ enum TokenType : uint8_t {
     EOF_TOKEN,
     DEFAULT,
 
-    // Reserved 64-bit scalar/vector/matrix type names. These are appended
+    // 64-bit scalar/vector/matrix type names. These are appended
     // after the first 64 token slots so existing operator bitmasks keep their
     // layout.
     DOUBLE,

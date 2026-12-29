@@ -1713,6 +1713,9 @@ private:
                 }
                 const LiteralValue& value = ast_.GetLiteral(ref).value;
                 switch (value.type) {
+                    case LiteralValue::INT64: return {"int64", {}};
+                    case LiteralValue::UINT64: return {"uint64", {}};
+                    case LiteralValue::DOUBLE: return {"double", {}};
                     case LiteralValue::FLOAT: return {"float", {}};
                     case LiteralValue::INT: return {"int", {}};
                     case LiteralValue::UINT: return {"uint", {}};

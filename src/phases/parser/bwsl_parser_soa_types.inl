@@ -493,18 +493,9 @@ TypeInfo Parser::GetExpressionType(NodeRef expr) {
 
         case ASTNodeType::LITERAL: {
             const LiteralData& lit = ast->GetLiteral(expr);
-            switch (lit.value.type) {
-                case LiteralValue::FLOAT:
-                    return TypeInfo{CoreType::FLOAT, 1, 0, 0, 0, 0, 0};
-                case LiteralValue::INT:
-                    return TypeInfo{CoreType::INT, 1, 0, 0, 0, 0, 0};
-                case LiteralValue::BOOL:
-                    return TypeInfo{CoreType::BOOL, 1, 0, 0, 0, 0, 0};
-                case LiteralValue::STRING:
-                    return TypeInfo{CoreType::STRING, 0, 0, 0, 0, 0, 0};
-                default:
-                    return TypeInfo{CoreType::INVALID, 0, 0, 0, 0, 0, 0};
-            }
+            if (lit.value.type == LiteralValue::STRING)
+                return TypeInfo{CoreType::STRING, 0, 0, 0, 0, 0, 0};
+            return MakeTypeInfoForConstant(lit.value);
         }
 
         case ASTNodeType::BINARY_OP: {
@@ -882,6 +873,7 @@ NodeRef Parser::ParseEnumVariant() {
                 // Try built-in types first (CORE_TYPES excludes IDENTIFIER)
                 if (MatchMask(TokenMasks::CORE_TYPES)) {
                     CoreType type = TokenTypeToReturnType(PreviousTokenType());
+                    if (Is64BitType(type)) ErrorAtPrevious("Enum payload slots do not support 64-bit types");
                     ast->GetEnumDecl(variant).currentVariant.associatedTypes.Push(arena, type);
                     ast->GetEnumDecl(variant).currentVariant.associatedTypeHashes.Push(arena, 0);
                     // Consume optional parameter name (e.g., "float radius" -> consume "radius")
@@ -904,6 +896,7 @@ NodeRef Parser::ParseEnumVariant() {
                         type = CoreType::CUSTOM;
                         customHash = typeHash;
                     }
+                    if (Is64BitType(type)) ErrorAtPrevious("Enum payload slots do not support 64-bit types");
                     ast->GetEnumDecl(variant).currentVariant.associatedTypes.Push(arena, type);
                     ast->GetEnumDecl(variant).currentVariant.associatedTypeHashes.Push(arena, customHash);
                     // Consume optional parameter name

@@ -7,6 +7,8 @@
 #include <cstring>
 #include <algorithm>
 #include <cctype>
+#include <bit>
+#include <limits>
 #include <climits>
 #include <cmath>
 #include <cstdlib>

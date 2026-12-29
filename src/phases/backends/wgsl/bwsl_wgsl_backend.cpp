@@ -3086,6 +3086,7 @@ bool WGSLBuilder::Emit() {
     if (errorMessage[0] != '\0' || arena == nullptr || ir == nullptr) {
         return Fail("WGSL backend is not initialized");
     }
+    if (IR::WideTypesUsed(*ir)) return Fail("WGSL does not support 64-bit numeric types");
     if (!Prepare()) {
         stats.arenaBytes = arena->allocated - arenaStart;
         return false;

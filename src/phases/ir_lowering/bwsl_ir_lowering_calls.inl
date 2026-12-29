@@ -616,10 +616,9 @@ inline IRLowering::MethodReceiver IRLowering::PrepareMethodReceiver(NodeRef obje
   return {value, isConst};
 }
 
-// TypeHashes also includes placeholders (T, U, V), internal types and
-// reserved 64-bit spellings. None provide a built-in value constructor.
+// TypeHashes also includes placeholders and internal types.
 inline bool HasBuiltinConstructor(CoreType type) {
-  return type >= CoreType::BOOL && type <= CoreType::MAT4;
+  return (type >= CoreType::BOOL && type <= CoreType::MAT4) || Is64BitType(type);
 }
 
 inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
@@ -897,6 +896,60 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
       SetRegisterType(dest, CoreType::INVALID);
       return dest;
     }
+    // The 32-bit overload sets include operations that have no matching
+    // Float64/Int64 SPIR-V instruction (e.g. sin and 32-bit bitcasts).
+    // Only admit verified shapes, including for pointer and atomic calls.
+    bool wide = false;
+    for (u32 i = 0; i < argCount; ++i) wide |= Is64BitType(GetRegisterType(args[i]));
+    if (wide) {
+      using Intrinsic = StdLib::Intrinsic;
+      const CoreType first = GetRegisterType(args[0]);
+      const CoreType scalar = CoreTypeScalarType(first);
+      const bool fp = scalar == CoreType::DOUBLE;
+      const bool numeric = fp || scalar == CoreType::INT64 || scalar == CoreType::UINT64;
+      const bool vector = GetVectorDimension(first) > 1;
+      bool valid = true;
+      bool splat = false;
+      const Intrinsic fn = static_cast<Intrinsic>(builtin->enumIndex);
+      switch (fn) {
+      case Intrinsic::SELECT: break; // Checked below.
+      case Intrinsic::MIN: case Intrinsic::MAX: case Intrinsic::CLAMP:
+        valid = numeric;
+        splat = true;
+        break;
+      case Intrinsic::ABS: case Intrinsic::SIGN:
+        valid = fp || scalar == CoreType::INT64;
+        break;
+      case Intrinsic::FLOOR: case Intrinsic::CEIL: case Intrinsic::ROUND:
+      case Intrinsic::TRUNC: case Intrinsic::FRACT: case Intrinsic::SQRT:
+      case Intrinsic::RSQRT: case Intrinsic::FMA: case Intrinsic::IS_NAN:
+      case Intrinsic::IS_INF: case Intrinsic::IS_FINITE:
+        valid = fp;
+        break;
+      case Intrinsic::DOT: case Intrinsic::LENGTH: case Intrinsic::DISTANCE:
+      case Intrinsic::NORMALIZE: case Intrinsic::REFLECT: case Intrinsic::FACEFORWARD:
+        valid = fp && vector;
+        break;
+      case Intrinsic::CROSS: valid = first == CoreType::DOUBLE3; break;
+      case Intrinsic::TRANSPOSE: case Intrinsic::INVERSE: case Intrinsic::DETERMINANT:
+        valid = IsFloat64Type(first) && CoreTypeMatrixDimension(first);
+        break;
+      default: valid = false; break;
+      }
+      for (u32 i = 1; valid && fn != Intrinsic::SELECT && i < argCount; ++i) {
+        const CoreType type = GetRegisterType(args[i]);
+        if (type == first) continue;
+        if (splat && (mask(type) & TypeMasks::SCALAR_TYPES) && type != CoreType::BOOL &&
+            (type == scalar || (!Is64BitType(type) && (fp || type != CoreType::FLOAT)))) {
+          args[i] = ConvertRegisterToType(args[i], scalar);
+          if (vector) args[i] = SplatScalar(args[i], first);
+        } else valid = false;
+      }
+      if (!valid) {
+        ReportErrorAt(ref, "Error: no matching 64-bit overload for this intrinsic\n");
+        return InvalidValue();
+      }
+    }
     if (textureOp && !imageStore) {
       EmitTextureCall(dest, call, args, hasExplicitSampler, selection);
       return dest;
@@ -1144,7 +1197,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
       case Intrinsic::DISTANCE:
       case Intrinsic::DOT:
       case Intrinsic::DETERMINANT:
-        resultType = CoreType::FLOAT;
+        resultType = IsFloat64Type(GetRegisterType(args[0])) ? CoreType::DOUBLE : CoreType::FLOAT;
         break;
       case Intrinsic::ANY:
       case Intrinsic::ALL:
@@ -1196,12 +1249,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
       case Intrinsic::IS_NORMAL: {
         // isnan/isinf return a bool (or bvec matching input width).
         CoreType argType = argCount > 0 ? GetRegisterType(args[0]) : CoreType::FLOAT;
-        switch (argType) {
-          case CoreType::FLOAT2: resultType = CoreType::BOOL2; break;
-          case CoreType::FLOAT3: resultType = CoreType::BOOL3; break;
-          case CoreType::FLOAT4: resultType = CoreType::BOOL4; break;
-          default:               resultType = CoreType::BOOL;  break;
-        }
+        resultType = GetVectorType(CoreType::BOOL, GetVectorDimension(argType));
         break;
       }
       default:
@@ -1217,7 +1265,8 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
     // User overloads take priority, including functions named double or T.
     u16 inlinedResult = TryInlineFunction(ref, call, args, argCount);
     if (inlinedResult != IR::UnusedOperand) return copyResult(inlinedResult);
-    const CoreType constructedType = LookupCoreType(call.name.nameHash);
+    const CoreType constructedType = LookupCoreType(SymbolTable::ResolveTypeAliasHashInScope(
+        symbols, call.name.nameHash, AliasOwnerKind(), AliasOwnerModuleIndex()));
     if ((mask(constructedType) & TypeMasks::TEXTURE_TYPES) || constructedType == CoreType::SAMPLER) {
       ReportErrorAt(ref, "Error: texture and sampler handles must come from resource bindings\n");
       SetRegisterType(dest, CoreType::INVALID);
@@ -1244,8 +1293,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
         }
       }
 
-      if (constructedType == CoreType::FLOAT || constructedType == CoreType::INT ||
-          constructedType == CoreType::UINT || constructedType == CoreType::BOOL) {
+      if (mask(constructedType) & TypeMasks::SCALAR_TYPES) {
         if (argCount != 1) {
           ReportErrorAt(ref, "Error: a scalar constructor requires exactly one argument\n");
           SetRegisterType(dest, CoreType::INVALID);
@@ -1270,30 +1318,20 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
           return EnsureBoolCondition(value, call.arguments[0], dest);
 
         return BoolToNumber(dest, value, constructedType);
-      } else if (constructedType == CoreType::MAT2 ||
-                 constructedType == CoreType::MAT3 ||
-                 constructedType == CoreType::MAT4) {
-        // Matrix type constructor
-        // mat2 = 2 columns of vec2 (4 floats or 2 vec2s)
-        // mat3 = 3 columns of vec3 (9 floats or 3 vec3s)
-        // mat4 = 4 columns of vec4 (16 floats or 4 vec4s)
-        u32 numColumns = (constructedType == CoreType::MAT2)   ? 2
-                         : (constructedType == CoreType::MAT3) ? 3
-                                                               : 4;
-        u32 numRows = numColumns;
-        CoreType columnType = (numColumns == 2)   ? CoreType::FLOAT2
-                              : (numColumns == 3) ? CoreType::FLOAT3
-                                                  : CoreType::FLOAT4;
+      } else if (CoreTypeMatrixDimension(constructedType)) {
+        const u32 numColumns = CoreTypeMatrixDimension(constructedType);
+        const u32 numRows = numColumns;
+        const CoreType columnType = MatrixColumnType(constructedType);
+        const CoreType scalarType = MatrixComponentType(constructedType);
 
         // Matrix-from-matrix conversion (GLSL semantics): a smaller target
         // truncates to the upper-left block, a larger target keeps the
         // source block and fills the rest from the identity matrix.
         if (argCount == 1) {
           CoreType srcMatType = GetRegisterType(args[0]);
-          if (srcMatType == CoreType::MAT2 || srcMatType == CoreType::MAT3 ||
-              srcMatType == CoreType::MAT4) {
+          if (CoreTypeMatrixDimension(srcMatType)) {
             const u32 srcColumns = CoreTypeMatrixDimension(srcMatType);
-            const CoreType srcColumnType = GetVectorType(CoreType::FLOAT, srcColumns);
+            const CoreType srcColumnType = MatrixColumnType(srcMatType);
             u16 columnRegs[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
             for (u32 col = 0; col < numColumns; col++) {
               if (col < srcColumns) {
@@ -1301,6 +1339,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
                 SetRegisterType(srcCol, srcColumnType);
                 builder.EmitInstruction(OP_ARRAY_LOAD, srcCol, args[0],
                                         EmitConstantInt(col));
+                srcCol = ConvertRegisterToType(srcCol, GetVectorType(scalarType, srcColumns));
                 if (numRows == srcColumns) {
                   columnRegs[col] = srcCol;
                 } else {
@@ -1312,7 +1351,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
                 // Identity column beyond the source matrix
                 u16 lanes[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
                 for (u32 row = 0; row < numRows; row++) {
-                  lanes[row] = builder.EmitConstant(col == row ? 1.0f : 0.0f);
+                  lanes[row] = col == row ? EmitOneConstant(scalarType) : EmitZeroConstant(scalarType);
                 }
                 u16 ident = AllocateRegister();
                 SetRegisterType(ident, columnType);
@@ -1335,19 +1374,9 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
         // mat4(1.0) is the identity matrix (GLSL semantics).
         if (argCount == 1) {
           CoreType srcScalarType = GetRegisterType(args[0]);
-          if (srcScalarType == CoreType::FLOAT ||
-              srcScalarType == CoreType::INT ||
-              srcScalarType == CoreType::UINT) {
-            u16 diag = args[0];
-            if (srcScalarType != CoreType::FLOAT) {
-              u16 conv = AllocateRegister();
-              SetRegisterType(conv, CoreType::FLOAT);
-              builder.EmitInstruction(
-                  srcScalarType == CoreType::UINT ? OP_U2F : OP_I2F, conv,
-                  diag);
-              diag = conv;
-            }
-            u16 zero = builder.EmitConstant(0.0f);
+          if ((mask(srcScalarType) & TypeMasks::SCALAR_TYPES) && srcScalarType != CoreType::BOOL) {
+            u16 diag = ConvertRegisterToType(args[0], scalarType);
+            u16 zero = EmitZeroConstant(scalarType);
             u16 columnRegs[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
             for (u32 col = 0; col < numColumns; col++) {
               u16 lanes[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
@@ -1387,7 +1416,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
         if (exactScalars) {
           for (u32 i = 0; i < argCount; ++i) {
             CoreType type = GetRegisterType(args[i]);
-            if (type != CoreType::FLOAT && type != CoreType::INT && type != CoreType::UINT)
+            if (!(mask(type) & TypeMasks::SCALAR_TYPES) || type == CoreType::BOOL)
               exactScalars = false;
           }
         }
@@ -1398,7 +1427,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
         }
         if (exactScalars) {
           for (u32 i = 0; i < argCount; ++i)
-            args[i] = ConvertRegisterToType(args[i], CoreType::FLOAT);
+            args[i] = ConvertRegisterToType(args[i], scalarType);
         }
         u16 columnRegs[4];
         if (argsAreColumnVectors) {
@@ -1480,7 +1509,12 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
         for (u32 i = 0; i < argCount; ++i) {
           const CoreType type = GetRegisterType(args[i]);
           const bool toBool = component == CoreType::BOOL;
-          if (toBool == (GetScalarComponentType(type) == CoreType::BOOL)) continue;
+          if (toBool == (GetScalarComponentType(type) == CoreType::BOOL)) {
+            if (Is64BitType(type) || Is64BitType(component)) {
+              args[i] = ConvertRegisterToType(args[i], GetVectorType(component, GetVectorDimension(type)));
+            }
+            continue;
+          }
           const u32 count = GetVectorDimension(type);
           if (count == 1) {
             const u16 constant = TryConvertScalarConstant(args[i], component);
@@ -1507,11 +1541,7 @@ inline u16 IRLowering::LowerFunctionCall(NodeRef ref, bool &integerCast) {
         ReportError("Error: Matrix aliases float2x2/float3x3/float4x4 are not supported; use mat2, mat3, or mat4\n");
       }
 
-      if (constructedType >= CoreType::INT64 && constructedType <= CoreType::DMAT4) {
-        ReportErrorAt(ref, "Error: 64-bit types are reserved and cannot be constructed\n");
-        SetRegisterType(dest, CoreType::INVALID);
-        return dest;
-      } else {
+      {
         // Check for a user-struct positional constructor: `V(a, b, c)`
         // where V is a declared struct type. Previously fell through to
         // OP_CALL which emits OpUndef. For structs with up to 4 fields
@@ -2062,9 +2092,10 @@ inline u16 IRLowering::TryInlineFunction(NodeRef ref, const FunctionCallData &ca
   if (funcRef.IsNull() && (rejectedCandidate.IsValid() || firstArity != UINT32_MAX)) {
     // A real constructor can still accept this argument list, even if a
     // same-named user overload did not match.
+    const CoreType builtin = LookupCoreType(call.name.nameHash);
+    const bool validArity = !(mask(builtin) & TypeMasks::SCALAR_TYPES) || argCount == 1;
     if (call.moduleObject.IsNull() &&
-        (HasBuiltinConstructor(LookupCoreType(call.name.nameHash)) ||
-         LookupStructDataByHash(call.name.nameHash)))
+        ((HasBuiltinConstructor(builtin) && validArity) || LookupStructDataByHash(call.name.nameHash)))
       return IR::UnusedOperand;
     if (rejectedCandidate.IsValid()) {
       ReportArgumentMismatch(call, ast->GetFunction(rejectedCandidate), argMasks, argCount);

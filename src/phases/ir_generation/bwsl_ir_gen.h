@@ -148,7 +148,7 @@ struct IRProgram {
     alignas(64) float* floatConstants;
     alignas(64) u32* intConstants;
     alignas(64) u32* uintConstants;     // Unsigned int constants (separate for type safety)
-    alignas(64) u64* int64Constants;
+    alignas(64) u64* wideConstants = nullptr; // Raw bits, including doubles. Indexed by OP_CONSTANT64 metadata.
     alignas(64) u8* boolConstants;      // Bool constants (0=false, 1=true)
     u32 floatCount;
     u32 floatCapacity;
@@ -156,7 +156,8 @@ struct IRProgram {
     u32 uintCapacity;
     u32 intCount;
     u32 uintCount;
-    u32 int64Count;
+    u32 wideCount = 0;
+    u32 wideCapacity = 0;
     u32 boolCount;
     
     // Variant branches. Nothing records any yet, but
@@ -555,6 +556,8 @@ enum OpCode : u16 {
     OP_U2I           = 0x65,  // Uint to int
     OP_F2F16         = 0x66,  // Float to half
     OP_F162F         = 0x67,  // Half to float
+    OP_CONSTANT64    = 0x9A,  // Typed scalar in the wide constant pool
+    OP_CONVERT64     = 0x9B,  // Scalar/vector numeric conversion involving 64-bit components
     OP_BITCAST       = 0x68,  // Reinterpret bits
     OP_SIGN          = 0x69, 
     OP_PACK_UNORM2X16   = 0x6A,
@@ -752,6 +755,29 @@ enum OpCode : u16 {
     
     OP_INVALID         = 0xFF
 };
+
+// Inspect live definitions, including fields that a whole-struct load can
+// carry without ever extracting them into a scalar register.
+inline TypeMask WideTypesUsed(const IRProgram& ir) {
+    TypeMask types = 0;
+    auto record = [&](u16 t) {
+        const CoreType type = static_cast<CoreType>(t);
+        if (Is64BitType(type)) types |= mask(type);
+    };
+    for (u32 i = 0; i < ir.instructionCount; ++i) {
+        if (ir.opcodes[i] == OP_NOP || ir.opcodes[i] == OP_RET ||
+            ir.opcodes[i] == OP_JUMP || ir.opcodes[i] == OP_BRANCH) continue;
+        const u16 reg = ir.destinations[i];
+        if (ir.registerTypes && reg < ir.registerCount) record(ir.registerTypes[reg]);
+    }
+    for (u32 i = 0; i < ir.structTypeCount; ++i) {
+        const auto& info = ir.structTypes[i];
+        for (u32 j = 0; j < info.fieldCount; ++j) record(ir.structFieldTypes[info.fieldOffset + j]);
+    }
+    for (u32 i = 0; i < ir.sharedVarCount; ++i) record(ir.sharedTypes[i]);
+    for (u32 i = 0; i < ir.localArrayCount; ++i) record(ir.localArrayTypes[i]);
+    return types;
+}
 
 // Helper to categorize opcodes
 inline bool IsMemoryOp(OpCode op) {

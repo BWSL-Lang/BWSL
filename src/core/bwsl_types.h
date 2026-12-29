@@ -2,6 +2,7 @@
 
 #include "bwsl_defs.h"
 #include "bwsl_arena.h"
+#include <array>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -145,7 +146,7 @@ enum class CoreType : u8 {
     COMPUTE_FUNCTION,
     PASS_BLOCK,
 
-    // Reserved 64-bit types
+    // 64-bit types
     INT64,
     UINT64,
     DOUBLE,
@@ -265,21 +266,38 @@ inline bool IsArray(const TypeInfo& info) {
     return info.arrayDimensions > 0;
 }
 
+inline constexpr bool Is64BitType(CoreType type) {
+    return type >= CoreType::INT64 && type <= CoreType::DMAT4;
+}
+
+inline constexpr bool IsFloat64Type(CoreType type) {
+    return type == CoreType::DOUBLE || (type >= CoreType::DOUBLE2 && type <= CoreType::DMAT4);
+}
+
 inline u32 CoreTypeScalarComponentCount(CoreType type) {
     switch (type) {
         case CoreType::FLOAT2:
         case CoreType::INT2:
         case CoreType::UINT2:
+        case CoreType::DOUBLE2:
+        case CoreType::INT64X2:
+        case CoreType::UINT64X2:
         case CoreType::BOOL2:
             return 2;
         case CoreType::FLOAT3:
         case CoreType::INT3:
         case CoreType::UINT3:
+        case CoreType::DOUBLE3:
+        case CoreType::INT64X3:
+        case CoreType::UINT64X3:
         case CoreType::BOOL3:
             return 3;
         case CoreType::FLOAT4:
         case CoreType::INT4:
         case CoreType::UINT4:
+        case CoreType::DOUBLE4:
+        case CoreType::INT64X4:
+        case CoreType::UINT64X4:
         case CoreType::BOOL4:
             return 4;
         default:
@@ -287,7 +305,7 @@ inline u32 CoreTypeScalarComponentCount(CoreType type) {
     }
 }
 
-// The component type of a float, int, uint or bool scalar or vector;
+// The component type of a numeric or bool scalar or vector;
 // INVALID for every other type.
 inline CoreType CoreTypeScalarType(CoreType type) {
     switch (type) {
@@ -297,6 +315,12 @@ inline CoreType CoreTypeScalarType(CoreType type) {
             return CoreType::INT;
         case CoreType::UINT: case CoreType::UINT2: case CoreType::UINT3: case CoreType::UINT4:
             return CoreType::UINT;
+        case CoreType::INT64: case CoreType::INT64X2: case CoreType::INT64X3: case CoreType::INT64X4:
+            return CoreType::INT64;
+        case CoreType::UINT64: case CoreType::UINT64X2: case CoreType::UINT64X3: case CoreType::UINT64X4:
+            return CoreType::UINT64;
+        case CoreType::DOUBLE: case CoreType::DOUBLE2: case CoreType::DOUBLE3: case CoreType::DOUBLE4:
+            return CoreType::DOUBLE;
         case CoreType::BOOL: case CoreType::BOOL2: case CoreType::BOOL3: case CoreType::BOOL4:
             return CoreType::BOOL;
         default:
@@ -314,6 +338,9 @@ inline CoreType GetVectorType(CoreType scalar, u32 width) {
         case CoreType::INT:   pair = CoreType::INT2; break;
         case CoreType::UINT:  pair = CoreType::UINT2; break;
         case CoreType::FLOAT: pair = CoreType::FLOAT2; break;
+        case CoreType::INT64: pair = CoreType::INT64X2; break;
+        case CoreType::UINT64: pair = CoreType::UINT64X2; break;
+        case CoreType::DOUBLE: pair = CoreType::DOUBLE2; break;
         default: return scalar;
     }
     return static_cast<CoreType>(static_cast<u32>(pair) + width - 2);
@@ -334,6 +361,20 @@ inline u32 CoreTypeMatrixDimension(CoreType type) {
         case CoreType::MAT4: case CoreType::DMAT4: return 4;
         default: return 0;
     }
+}
+
+inline CoreType MatrixComponentType(CoreType type) {
+    return IsFloat64Type(type) ? CoreType::DOUBLE : CoreType::FLOAT;
+}
+
+inline CoreType MatrixColumnType(CoreType type) {
+    return GetVectorType(MatrixComponentType(type), CoreTypeMatrixDimension(type));
+}
+
+inline u32 MatrixColumnStride(CoreType type, bool std140) {
+    const u32 lanes = CoreTypeMatrixDimension(type) == 2 ? 2 : 4;
+    const u32 stride = lanes * (IsFloat64Type(type) ? 8 : 4);
+    return std140 && stride < 16 ? 16 : stride;
 }
 
 inline u8 CoreTypeComponentCount(CoreType type) {
@@ -382,6 +423,10 @@ inline u8 CoreTypeComponentCount(CoreType type) {
 }
 
 inline u32 CoreTypeStorageSize(CoreType type) {
+    if (Is64BitType(type)) {
+        const u32 columns = CoreTypeMatrixDimension(type);
+        return columns ? columns * MatrixColumnStride(type, true) : 8 * CoreTypeScalarComponentCount(type);
+    }
     switch (type) {
         case CoreType::FLOAT:
         case CoreType::INT:
@@ -412,6 +457,11 @@ inline u32 CoreTypeStorageSize(CoreType type) {
 }
 
 inline u32 CoreTypeStd140Alignment(CoreType type) {
+    if (Is64BitType(type)) {
+        if (CoreTypeMatrixDimension(type)) return MatrixColumnStride(type, true);
+        const u32 width = CoreTypeScalarComponentCount(type);
+        return width == 1 ? 8 : width == 2 ? 16 : 32;
+    }
     switch (type) {
         case CoreType::FLOAT:
         case CoreType::INT:
@@ -438,6 +488,7 @@ inline u32 CoreTypeStd140Alignment(CoreType type) {
 }
 
 inline u32 CoreTypeStd140Size(CoreType type) {
+    if (Is64BitType(type) && CoreTypeScalarComponentCount(type) == 3) return 32;
     switch (type) {
         case CoreType::FLOAT3:
         case CoreType::INT3:
@@ -455,7 +506,7 @@ inline u32 CoreTypeStd140Size(CoreType type) {
         "TypeMask must be wide enough to represent every CoreType");
 
      static constexpr TokenMask mask(TokenType type) {
-        return 1ULL << static_cast<size_t>(type);
+        return static_cast<size_t>(type) < 64 ? 1ULL << static_cast<size_t>(type) : 0;
     }
 
     static constexpr TypeMask mask(CoreType type) {
@@ -478,172 +529,65 @@ inline u32 CoreTypeStd140Size(CoreType type) {
     };
 
 
-    constexpr TypeInfo TOKEN_TO_TYPE_INFO[static_cast<size_t>(TokenType::TOKEN_COUNT)] = {
-        // --- Core types (0–16) ---
-        TYPE_INFO(CoreType::FLOAT,  1,  false),  // FLOAT
-        TYPE_INFO(CoreType::FLOAT2, 2,  true ),  // FLOAT2
-        TYPE_INFO(CoreType::FLOAT3, 3,  true ),  // FLOAT3
-        TYPE_INFO(CoreType::FLOAT4, 4,  true ),  // FLOAT4
-        TYPE_INFO(CoreType::INT,    1,  false),  // INT
-        TYPE_INFO(CoreType::INT2,   2,  true ),  // INT2
-        TYPE_INFO(CoreType::INT3,   3,  true ),  // INT3
-        TYPE_INFO(CoreType::INT4,   4,  true ),  // INT4
-        TYPE_INFO(CoreType::UINT,   1,  false),  // UINT
-        TYPE_INFO(CoreType::UINT2,  2,  true ),  // UINT2
-        TYPE_INFO(CoreType::UINT3,  3,  true ),  // UINT3
-        TYPE_INFO(CoreType::UINT4,  4,  true ),  // UINT4
-        TYPE_INFO(CoreType::MAT2,   4,  true ),  // MAT2
-        TYPE_INFO(CoreType::MAT3,   9,  true ),  // MAT3
-        TYPE_INFO(CoreType::MAT4,   16, true ),  // MAT4
-        TYPE_INFO(CoreType::BOOL,   1,  false),  // BOOL
-        TYPE_INFO(CoreType::VOID,   0,  false),  // VOID
-
-        // --- Generic Types & Constraints (17-21) ---
-        TYPE_INFO(CoreType::GENERIC_T, 1,  true),  // T
-        TYPE_INFO(CoreType::GENERIC_U, 1,  true),  // U
-        TYPE_INFO(CoreType::GENERIC_V, 1,  true),  // V
-        TYPE_INFO(CoreType::ENUM,   4,  false),    // ENUM
-        TYPE_INFO(CoreType::CONSTRAINT, 0, false), // CONSTRAINT
-
-        // --- Variable length tokens (22–25) (not types) ---
-        TYPE_INFO(CoreType::INVALID, 0, false),  // IDENTIFIER
-        TYPE_INFO(CoreType::INVALID, 0, false),  // NUMBER
-        TYPE_INFO(CoreType::INVALID, 0, false),  // STRING (literal)
-        TYPE_INFO(CoreType::INVALID, 0, false),  // AT
-
-        // --- Operators (26+) (not types) ---
-        TYPE_INFO(CoreType::INVALID, 0, false),  // PLUS
-        TYPE_INFO(CoreType::INVALID, 0, false),  // MINUS
-        TYPE_INFO(CoreType::INVALID, 0, false),  // MULTIPLY
-        TYPE_INFO(CoreType::INVALID, 0, false),  // DIVIDE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // MODULO
-        TYPE_INFO(CoreType::INVALID, 0, false),  // ASSIGN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // NOT
-        TYPE_INFO(CoreType::INVALID, 0, false),  // LESS
-        TYPE_INFO(CoreType::INVALID, 0, false),  // GREATER
-        TYPE_INFO(CoreType::INVALID, 0, false),  // EQUALS
-        TYPE_INFO(CoreType::INVALID, 0, false),  // NOT_EQUALS
-        TYPE_INFO(CoreType::INVALID, 0, false),  // LESS_EQUAL
-        TYPE_INFO(CoreType::INVALID, 0, false),  // GREATER_EQUAL
-        TYPE_INFO(CoreType::INVALID, 0, false),  // AND
-        TYPE_INFO(CoreType::INVALID, 0, false),  // OR
-        TYPE_INFO(CoreType::INVALID, 0, false),  // PLUS_ASSIGN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // MINUS_ASSIGN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // MULTIPLY_ASSIGN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // DIVIDE_ASSIGN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // DOUBLE_COLON
-        TYPE_INFO(CoreType::INVALID, 0, false),  // ARROW
-        TYPE_INFO(CoreType::INVALID, 0, false),  // AS
-        TYPE_INFO(CoreType::INVALID, 0, false),  // DOT_DOT
-        TYPE_INFO(CoreType::INVALID, 0, false),  // DOT_DOT_EQUAL
-
-        // --- Delimiters (50+) (not types) ---
-        TYPE_INFO(CoreType::INVALID, 0, false),  // LEFT_BRACE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // RIGHT_BRACE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // LEFT_PAREN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // RIGHT_PAREN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // LEFT_BRACKET
-        TYPE_INFO(CoreType::INVALID, 0, false),  // RIGHT_BRACKET
-        TYPE_INFO(CoreType::INVALID, 0, false),  // SEMICOLON
-        TYPE_INFO(CoreType::INVALID, 0, false),  // COMMA
-        TYPE_INFO(CoreType::INVALID, 0, false),  // DOT
-        TYPE_INFO(CoreType::INVALID, 0, false),  // QUESTION
-        TYPE_INFO(CoreType::INVALID, 0, false),  // COLON
-
-        // --- Keywords (61+) ---
-        TYPE_INFO(CoreType::INVALID, 0, false),  // IF
-        TYPE_INFO(CoreType::INVALID, 0, false),  // IS
-        TYPE_INFO(CoreType::INVALID, 0, false),  // IN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // WHERE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // SELF
-        TYPE_INFO(CoreType::INVALID, 0, false),  // FOR
-        TYPE_INFO(CoreType::INVALID, 0, false),  // FOREACH
-        TYPE_INFO(CoreType::INVALID, 0, false),  // USE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // MIX
-        TYPE_INFO(CoreType::INVALID, 0, false),  // OUT
-        TYPE_INFO(CoreType::INVALID, 0, false),  // PASS
-        TYPE_INFO(CoreType::INVALID, 0, false),  // TRUE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // FALSE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // NULL_TOKEN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // SLOT
-        TYPE_INFO(CoreType::INVALID, 0, false),  // ELSE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // CONST
-        TYPE_INFO(CoreType::INVALID, 0, false),  // SHARED
-        TYPE_INFO(CoreType::INVALID, 0, false),  // EXTEND
-        TYPE_INFO(CoreType::INVALID, 0, false),  // EXTENDS
-        TYPE_INFO(CoreType::INVALID, 0, false),  // RETURN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // IMPORT
-        TYPE_INFO(CoreType::INVALID, 0, false),  // MODULE
-        TYPE_INFO(CoreType::CUSTOM,  0, false),  // STRUCT (custom/user-defined type)
-        TYPE_INFO(CoreType::INVALID, 0, false),  // VERTEX
-        TYPE_INFO(CoreType::INVALID, 0, false),  // FRAGMENT
-        TYPE_INFO(CoreType::INVALID, 0, false),  // COMPUTE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // SHADER
-        TYPE_INFO(CoreType::INVALID, 0, false),  // PIPELINE
-        TYPE_INFO(CoreType::BUFFER,       0, false),  // BUFFER
-        TYPE_INFO(CoreType::CBUFFER,      0, false),  // CBUFFER
-        TYPE_INFO(CoreType::SAMPLER,      0, false),  // SAMPLER
-        TYPE_INFO(CoreType::TEXTURE2D,    0, false),  // TEXTURE2D
-        TYPE_INFO(CoreType::TEXTURE3D,    0, false),  // TEXTURE3D
-        TYPE_INFO(CoreType::TEXTURECUBE,  0, false),  // TEXTURECUBE
-        TYPE_INFO(CoreType::TEXTURE2DARRAY, 0, false),// TEXTURE2DARRAY
-        TYPE_INFO(CoreType::INVALID, 0, false),  // RESOURCES
-        TYPE_INFO(CoreType::INVALID, 0, false),  // ATTRIBUTES
-        TYPE_INFO(CoreType::PASS_BLOCK,        0, false),  // PASS_BLOCK
-        TYPE_INFO(CoreType::VERTEX_FUNCTION,   0, false),  // VERTEX_FUNCTION
-        TYPE_INFO(CoreType::COMPUTE_FUNCTION,  0, false),  // COMPUTE_FUNCTION
-        TYPE_INFO(CoreType::FRAGMENT_FUNCTION, 0, false),  // FRAGMENT_FUNCTION
-        TYPE_INFO(CoreType::INVALID, 0, false),  // LOOP
-        TYPE_INFO(CoreType::INVALID, 0, false),  // WHILE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // UNTIL
-        TYPE_INFO(CoreType::INVALID, 0, false),  // STEP
-        TYPE_INFO(CoreType::INVALID, 0, false),  // SKIP
-        TYPE_INFO(CoreType::INVALID, 0, false),  // RANGE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // IT
-        TYPE_INFO(CoreType::INVALID, 0, false),  // EVAL
-        TYPE_INFO(CoreType::INVALID, 0, false),  // UNDERSCORE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // SWITCH
-        TYPE_INFO(CoreType::INVALID, 0, false),  // CASE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // BREAK
-        TYPE_INFO(CoreType::INVALID, 0, false),  // DISCARD
-        TYPE_INFO(CoreType::INVALID, 0, false),  // VARIANTS
-        TYPE_INFO(CoreType::INVALID, 0, false),  // RULES
-        TYPE_INFO(CoreType::INVALID, 0, false),  // REQUIRE
-        TYPE_INFO(CoreType::INVALID, 0, false),  // CONFLICT
-        
-        // Special
-        TYPE_INFO(CoreType::INVALID, 0, false),  // ERROR_TOKEN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // EOF_TOKEN
-        TYPE_INFO(CoreType::INVALID, 0, false),  // DEFAULT
-
-        // --- Reserved 64-bit types ---
-        TYPE_INFO(CoreType::DOUBLE,   1,  false),  // DOUBLE
-        TYPE_INFO(CoreType::DOUBLE2,  2,  true ),  // DOUBLE2
-        TYPE_INFO(CoreType::DOUBLE3,  3,  true ),  // DOUBLE3
-        TYPE_INFO(CoreType::DOUBLE4,  4,  true ),  // DOUBLE4
-        TYPE_INFO(CoreType::INT64,    1,  false),  // INT64
-        TYPE_INFO(CoreType::UINT64,   1,  false),  // UINT64
-        TYPE_INFO(CoreType::INT64X2,  2,  true ),  // INT64X2
-        TYPE_INFO(CoreType::INT64X3,  3,  true ),  // INT64X3
-        TYPE_INFO(CoreType::INT64X4,  4,  true ),  // INT64X4
-        TYPE_INFO(CoreType::UINT64X2, 2,  true ),  // UINT64X2
-        TYPE_INFO(CoreType::UINT64X3, 3,  true ),  // UINT64X3
-        TYPE_INFO(CoreType::UINT64X4, 4,  true ),  // UINT64X4
-        TYPE_INFO(CoreType::DMAT2,    4,  true ),  // DMAT2
-        TYPE_INFO(CoreType::DMAT3,    9,  true ),  // DMAT3
-        TYPE_INFO(CoreType::DMAT4,    16, true ),  // DMAT4
-        TYPE_INFO(CoreType::INVALID, 0, false),    // USING
-    };
-
-    static_assert(
-        sizeof(TOKEN_TO_TYPE_INFO) / sizeof(TOKEN_TO_TYPE_INFO[0]) ==
-        static_cast<size_t>(TokenType::TOKEN_COUNT),
-        "TOKEN_TO_TYPE_INFO must map every TokenType in order."
-    );
+    // Index by token name. New operators and keywords can move later
+    // tokens without changing the types of struct fields and parameters.
+    constexpr auto TOKEN_TO_TYPE_INFO = [] {
+        std::array<TypeInfo, static_cast<size_t>(TokenType::TOKEN_COUNT)> table{};
+        table[TokenType::FLOAT] = TYPE_INFO(CoreType::FLOAT, 1, false);
+        table[TokenType::FLOAT2] = TYPE_INFO(CoreType::FLOAT2, 2, true);
+        table[TokenType::FLOAT3] = TYPE_INFO(CoreType::FLOAT3, 3, true);
+        table[TokenType::FLOAT4] = TYPE_INFO(CoreType::FLOAT4, 4, true);
+        table[TokenType::INT] = TYPE_INFO(CoreType::INT, 1, false);
+        table[TokenType::INT2] = TYPE_INFO(CoreType::INT2, 2, true);
+        table[TokenType::INT3] = TYPE_INFO(CoreType::INT3, 3, true);
+        table[TokenType::INT4] = TYPE_INFO(CoreType::INT4, 4, true);
+        table[TokenType::UINT] = TYPE_INFO(CoreType::UINT, 1, false);
+        table[TokenType::UINT2] = TYPE_INFO(CoreType::UINT2, 2, true);
+        table[TokenType::UINT3] = TYPE_INFO(CoreType::UINT3, 3, true);
+        table[TokenType::UINT4] = TYPE_INFO(CoreType::UINT4, 4, true);
+        table[TokenType::MAT2] = TYPE_INFO(CoreType::MAT2, 4, true);
+        table[TokenType::MAT3] = TYPE_INFO(CoreType::MAT3, 9, true);
+        table[TokenType::MAT4] = TYPE_INFO(CoreType::MAT4, 16, true);
+        table[TokenType::BOOL] = TYPE_INFO(CoreType::BOOL, 1, false);
+        table[TokenType::VOID] = TYPE_INFO(CoreType::VOID, 0, false);
+        table[TokenType::T] = TYPE_INFO(CoreType::GENERIC_T, 1, true);
+        table[TokenType::U] = TYPE_INFO(CoreType::GENERIC_U, 1, true);
+        table[TokenType::V] = TYPE_INFO(CoreType::GENERIC_V, 1, true);
+        table[TokenType::ENUM] = TYPE_INFO(CoreType::ENUM, 4, false);
+        table[TokenType::CONSTRAINT] = TYPE_INFO(CoreType::CONSTRAINT, 0, false);
+        table[TokenType::STRUCT] = TYPE_INFO(CoreType::CUSTOM, 0, false);
+        table[TokenType::BUFFER] = TYPE_INFO(CoreType::BUFFER, 0, false);
+        table[TokenType::CBUFFER] = TYPE_INFO(CoreType::CBUFFER, 0, false);
+        table[TokenType::SAMPLER] = TYPE_INFO(CoreType::SAMPLER, 0, false);
+        table[TokenType::TEXTURE2D] = TYPE_INFO(CoreType::TEXTURE2D, 0, false);
+        table[TokenType::TEXTURE3D] = TYPE_INFO(CoreType::TEXTURE3D, 0, false);
+        table[TokenType::TEXTURECUBE] = TYPE_INFO(CoreType::TEXTURECUBE, 0, false);
+        table[TokenType::TEXTURE2DARRAY] = TYPE_INFO(CoreType::TEXTURE2DARRAY, 0, false);
+        table[TokenType::PASS_BLOCK] = TYPE_INFO(CoreType::PASS_BLOCK, 0, false);
+        table[TokenType::VERTEX_FUNCTION] = TYPE_INFO(CoreType::VERTEX_FUNCTION, 0, false);
+        table[TokenType::COMPUTE_FUNCTION] = TYPE_INFO(CoreType::COMPUTE_FUNCTION, 0, false);
+        table[TokenType::FRAGMENT_FUNCTION] = TYPE_INFO(CoreType::FRAGMENT_FUNCTION, 0, false);
+        table[TokenType::DOUBLE] = TYPE_INFO(CoreType::DOUBLE, 1, false);
+        table[TokenType::DOUBLE2] = TYPE_INFO(CoreType::DOUBLE2, 2, true);
+        table[TokenType::DOUBLE3] = TYPE_INFO(CoreType::DOUBLE3, 3, true);
+        table[TokenType::DOUBLE4] = TYPE_INFO(CoreType::DOUBLE4, 4, true);
+        table[TokenType::INT64] = TYPE_INFO(CoreType::INT64, 1, false);
+        table[TokenType::UINT64] = TYPE_INFO(CoreType::UINT64, 1, false);
+        table[TokenType::INT64X2] = TYPE_INFO(CoreType::INT64X2, 2, true);
+        table[TokenType::INT64X3] = TYPE_INFO(CoreType::INT64X3, 3, true);
+        table[TokenType::INT64X4] = TYPE_INFO(CoreType::INT64X4, 4, true);
+        table[TokenType::UINT64X2] = TYPE_INFO(CoreType::UINT64X2, 2, true);
+        table[TokenType::UINT64X3] = TYPE_INFO(CoreType::UINT64X3, 3, true);
+        table[TokenType::UINT64X4] = TYPE_INFO(CoreType::UINT64X4, 4, true);
+        table[TokenType::DMAT2] = TYPE_INFO(CoreType::DMAT2, 4, true);
+        table[TokenType::DMAT3] = TYPE_INFO(CoreType::DMAT3, 9, true);
+        table[TokenType::DMAT4] = TYPE_INFO(CoreType::DMAT4, 16, true);
+        return table;
+    }();
 
     inline TypeInfo GetTypeInfoFromToken(TokenType token) {
         auto idx = static_cast<size_t>(token);
-        if (idx < sizeof(TOKEN_TO_TYPE_INFO)/sizeof(TypeInfo)) {
+        if (idx < TOKEN_TO_TYPE_INFO.size()) {
             return TOKEN_TO_TYPE_INFO[idx];
         }
         return TYPE_INFO(CoreType::INVALID, 0, false);
@@ -786,13 +730,13 @@ namespace TokenMasks {
         return idx < 64 && (mask & (1ULL << idx)) != 0;
     }
 
-    static constexpr bool isReservedScalar64Type(TokenType type) {
+    static constexpr bool isScalar64Type(TokenType type) {
         return type == TokenType::DOUBLE ||
                type == TokenType::INT64 ||
                type == TokenType::UINT64;
     }
 
-    static constexpr bool isReservedVector64Type(TokenType type) {
+    static constexpr bool isVector64Type(TokenType type) {
         return type == TokenType::DOUBLE2 ||
                type == TokenType::DOUBLE3 ||
                type == TokenType::DOUBLE4 ||
@@ -804,27 +748,27 @@ namespace TokenMasks {
                type == TokenType::UINT64X4;
     }
 
-    static constexpr bool isReservedMatrix64Type(TokenType type) {
+    static constexpr bool isMatrix64Type(TokenType type) {
         return type == TokenType::DMAT2 ||
                type == TokenType::DMAT3 ||
                type == TokenType::DMAT4;
     }
 
-    static constexpr bool isReservedInt64Type(TokenType type) {
+    static constexpr bool isInt64Type(TokenType type) {
         return type == TokenType::INT64 ||
                type == TokenType::INT64X2 ||
                type == TokenType::INT64X3 ||
                type == TokenType::INT64X4;
     }
 
-    static constexpr bool isReservedUint64Type(TokenType type) {
+    static constexpr bool isUint64Type(TokenType type) {
         return type == TokenType::UINT64 ||
                type == TokenType::UINT64X2 ||
                type == TokenType::UINT64X3 ||
                type == TokenType::UINT64X4;
     }
 
-    static constexpr bool isReservedFloat64Type(TokenType type) {
+    static constexpr bool isFloat64Type(TokenType type) {
         return type == TokenType::DOUBLE ||
                type == TokenType::DOUBLE2 ||
                type == TokenType::DOUBLE3 ||
@@ -834,23 +778,23 @@ namespace TokenMasks {
                type == TokenType::DMAT4;
     }
 
-    static constexpr bool isReserved64Type(TokenType type) {
-        return isReservedScalar64Type(type) ||
-               isReservedVector64Type(type) ||
-               isReservedMatrix64Type(type);
+    static constexpr bool is64Type(TokenType type) {
+        return isScalar64Type(type) ||
+               isVector64Type(type) ||
+               isMatrix64Type(type);
     }
 
     static constexpr bool matches(TokenMask tokenMask, TokenType type) {
         if (hasToken(tokenMask, type)) return true;
-        if ((tokenMask & CORE_TYPES) == CORE_TYPES && isReserved64Type(type)) return true;
-        if ((tokenMask & SCALAR_TYPES) == SCALAR_TYPES && isReservedScalar64Type(type)) return true;
-        if ((tokenMask & VECTOR_TYPES) == VECTOR_TYPES && isReservedVector64Type(type)) return true;
-        if ((tokenMask & MATRIX_TYPES) == MATRIX_TYPES && isReservedMatrix64Type(type)) return true;
-        if ((tokenMask & INT_TYPES) == INT_TYPES && isReservedInt64Type(type)) return true;
-        if ((tokenMask & UINT_TYPES) == UINT_TYPES && isReservedUint64Type(type)) return true;
-        if ((tokenMask & BUFFER_TYPES) == BUFFER_TYPES && isReservedFloat64Type(type)) return true;
+        if ((tokenMask & CORE_TYPES) == CORE_TYPES && is64Type(type)) return true;
+        if ((tokenMask & SCALAR_TYPES) == SCALAR_TYPES && isScalar64Type(type)) return true;
+        if ((tokenMask & VECTOR_TYPES) == VECTOR_TYPES && isVector64Type(type)) return true;
+        if ((tokenMask & MATRIX_TYPES) == MATRIX_TYPES && isMatrix64Type(type)) return true;
+        if ((tokenMask & INT_TYPES) == INT_TYPES && isInt64Type(type)) return true;
+        if ((tokenMask & UINT_TYPES) == UINT_TYPES && isUint64Type(type)) return true;
+        if ((tokenMask & BUFFER_TYPES) == BUFFER_TYPES && isFloat64Type(type)) return true;
         if ((tokenMask & INDEXABLE_TYPES) == INDEXABLE_TYPES &&
-            (isReservedVector64Type(type) || isReservedMatrix64Type(type))) {
+            (isVector64Type(type) || isMatrix64Type(type))) {
             return true;
         }
         return false;
@@ -949,8 +893,7 @@ namespace TokenMasks {
     
         static constexpr TypeMask FLOAT_TYPES = 
         mask(CoreType::FLOAT) | mask(CoreType::FLOAT2) | mask(CoreType::FLOAT3) | mask(CoreType::FLOAT4) |
-        mask(CoreType::DOUBLE) | mask(CoreType::DOUBLE2) | mask(CoreType::DOUBLE3) | mask(CoreType::DOUBLE4) |
-        mask(CoreType::DMAT2) | mask(CoreType::DMAT3) | mask(CoreType::DMAT4);
+        mask(CoreType::DOUBLE) | mask(CoreType::DOUBLE2) | mask(CoreType::DOUBLE3) | mask(CoreType::DOUBLE4);
 
         static constexpr TypeMask INT_TYPES = 
         mask(CoreType::INT) | mask(CoreType::INT2) | mask(CoreType::INT3) | mask(CoreType::INT4) |

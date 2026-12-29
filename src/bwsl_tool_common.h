@@ -198,6 +198,8 @@ inline const char* OpCodeToString(IR::OpCode op) {
         case IR::OP_UGT:           return "UGT";
         case IR::OP_UGE:           return "UGE";
 
+        case IR::OP_CONSTANT64:    return "CONSTANT64";
+        case IR::OP_CONVERT64:     return "CONVERT64";
         case IR::OP_F2I:           return "F2I";
         case IR::OP_I2F:           return "I2F";
         case IR::OP_F2U:           return "F2U";
@@ -259,6 +261,9 @@ inline const char* OpCodeToString(IR::OpCode op) {
         case IR::OP_REFRACT:       return "REFRACT";
         case IR::OP_FACEFORWARD:   return "FACEFORWARD";
 
+        case IR::OP_MAT_VEC_MUL:   return "MAT_VEC_MUL";
+        case IR::OP_VEC_MAT_MUL:   return "VEC_MAT_MUL";
+        case IR::OP_MAT_SCALE:     return "MAT_SCALE";
         case IR::OP_MAT_MUL:       return "MAT_MUL";
         case IR::OP_MAT_TRANSPOSE: return "MAT_TRANSPOSE";
         case IR::OP_MAT_INVERSE:   return "MAT_INVERSE";

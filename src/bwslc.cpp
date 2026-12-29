@@ -1223,6 +1223,9 @@ void DumpIR(const IRProgram& prog) {
                 printf(" %s ? -> %u : %u", FormatOperand(prog, op0).c_str(),
                        prog.GetBranchTrueTarget(i), prog.GetBranchFalseTarget(i));
                 break;
+            case IR::OP_CONSTANT64:
+                printf(" 0x%016llx", static_cast<unsigned long long>(prog.wideConstants[prog.metadata[i]]));
+                break;
             case IR::OP_LOAD_CONST:
                 printf(" %s", FormatOperand(prog, op0).c_str());
                 break;
@@ -2699,6 +2702,9 @@ static bool IsDocumentedTargetCapabilityExclusion(const std::string& source) {
     // Builtins, storage buffers and images, compute shaders, shared memory
     // and atomics, from SPIRV-Cross or the direct GLES emitter.
     return source.find("This subgroup operation is only supported in Vulkan semantics") != std::string::npos ||
+           source.find("GLSL ES does not support 64-bit numeric types") != std::string::npos ||
+           source.find("HLSL cannot preserve ") != std::string::npos ||
+           source.find("Metal does not support 64-bit floating-point types") != std::string::npos ||
            source.find("GLSL ES does not support subgroup operations") != std::string::npos ||
            (source.find("GLSL ES 300 does not support ") != std::string::npos &&
             source.find("(requires ES 310+)") != std::string::npos);
@@ -3016,11 +3022,13 @@ static StageOutputResult WriteStageOutputs(const CompilerConfig& config,
     targetsSucceeded &= WriteCrossCompileOutput(config.outputMetal, crossResult.metalMs,
                             shaderTime.metalCrossMs, crossResult.metal,
                             stageOutputPath + ".metal", "Metal", quiet,
-                            diagnostics, config.inputFile, passName, stageName);
+                            diagnostics, config.inputFile, passName, stageName,
+                            config.allowTargetCapabilityExclusions);
     targetsSucceeded &= WriteCrossCompileOutput(config.outputHlsl, crossResult.hlslMs,
                             shaderTime.hlslCrossMs, crossResult.hlsl,
                             stageOutputPath + ".hlsl", "HLSL", quiet,
-                            diagnostics, config.inputFile, passName, stageName);
+                            diagnostics, config.inputFile, passName, stageName,
+                            config.allowTargetCapabilityExclusions);
     targetsSucceeded &= WriteCrossCompileOutput(config.outputGlsl, crossResult.glslMs,
                             shaderTime.glslCrossMs, crossResult.glsl,
                             BuildGlslOutputPath(outputStemPath, stageName, "glsl", disambiguateGlslOutputs),

@@ -1162,7 +1162,7 @@ inline u16 IRLowering::NumberToBool(u16 dest, u16 value) {
   const u32 width = GetVectorDimension(source);
   if (dest == IR::UnusedOperand) dest = AllocateRegister();
   SetRegisterType(dest, GetVectorType(CoreType::BOOL, width));
-  const OpCode op = GetScalarComponentType(source) == CoreType::FLOAT ? OP_FNE : OP_INE;
+  const OpCode op = (mask(source) & TypeMasks::FLOAT_TYPES) ? OP_FNE : OP_INE;
   const u16 zero = EmitZeroConstant(source);
   builder.EmitInstruction(op, dest, value, zero);
   return dest;

@@ -303,6 +303,8 @@ static TypeInfo TypeInfoFromTypeName(ArenaString typeName) {
 }
 
 static bool CoerceLiteralToType(const TypeInfo& typeInfo, LiteralValue* value) {
+    if (Is64BitType(typeInfo.coreType))
+        return CompileTimeEvaluatorSoA::CoerceWideLiteral(typeInfo.coreType, value);
     switch (typeInfo.coreType) {
         case CoreType::FLOAT:
             if (value->type == LiteralValue::INT) {
@@ -344,17 +346,13 @@ static bool CoerceLiteralToType(const TypeInfo& typeInfo, LiteralValue* value) {
 }
 
 static bool LiteralToBool(const LiteralValue& value, bool* outBool) {
-    switch (value.type) {
-        case LiteralValue::BOOL: *outBool = value.boolValue; return true;
-        case LiteralValue::INT: *outBool = value.intValue != 0; return true;
-        case LiteralValue::UINT: *outBool = value.uintValue != 0; return true;
-        case LiteralValue::FLOAT: *outBool = value.floatValue != 0.0f; return true;
-        default: return false;
-    }
+    return CompileTimeEvaluatorSoA::ScalarCondition(value, outBool);
 }
 
 static NodeRef MakeLiteralNode(AST* ast, const LiteralValue& value, u32 line, u32 col) {
     switch (value.type) {
+        case LiteralValue::INT64: case LiteralValue::UINT64: case LiteralValue::DOUBLE:
+            return ASTFactory::MakeLiteral64(ast, value.type, value.wideBits, line, col);
         case LiteralValue::FLOAT:
             return ASTFactory::MakeLiteralFloat(ast, value.floatValue, line, col);
         case LiteralValue::INT:

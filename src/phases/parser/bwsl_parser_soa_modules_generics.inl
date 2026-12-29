@@ -289,6 +289,7 @@ void Parser::ParseModuleBody(NodeRef module, const ArenaString& moduleNameArena,
             TypeInfo constTypeInfo = GetTypeInfoFromToken(constType);
             bool foldableType = false;
             switch (constTypeInfo.coreType) {
+                case CoreType::INT64: case CoreType::UINT64: case CoreType::DOUBLE:
                 case CoreType::FLOAT: case CoreType::INT: case CoreType::UINT: case CoreType::BOOL:
                 case CoreType::FLOAT2: case CoreType::FLOAT3: case CoreType::FLOAT4:
                 case CoreType::INT2: case CoreType::INT3: case CoreType::INT4:
