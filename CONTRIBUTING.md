@@ -124,6 +124,7 @@ Generated artifacts that should not be committed include:
 - `*.hlsl`
 - `*.glsl`
 - `*.gles`
+- Generated `*.vert.wgsl`, `*.frag.wgsl`, `*.comp.wgsl` and `*.wgsl.bindings.json`
 - `*_pass*.json`
 - `*.internals.json`
 

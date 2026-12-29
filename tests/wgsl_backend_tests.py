@@ -329,8 +329,8 @@ def run_suite(args: argparse.Namespace) -> tuple[int, int, int]:
             errors.append("Check-only compilation wrote an artifact")
         record(f"{name}/check_only", [check], errors)
 
-    # Both targets consume the SSA program. Alias-marker cleanup must leave
-    # valid SPIR-V definitions while WGSL-only builds avoid generating SPIR-V.
+    # Mixed builds use the SPIR-V preparation path. WGSL-only builds
+    # normalize straight-line assignments without generating SPIR-V.
     for mixed in (False, True):
         mode = "mixed_targets" if mixed else "wgsl_only_internals"
         directory = args.output / mode

@@ -18,6 +18,7 @@ pipeline ModuleCompressionIntrinsics {
             float4 color = Compression::decompressColor8888(seed);
 
             float sink = position.x + normal.y + uv.x + color.w;
+            output.position = float4(position, sink);
         }
     }
 }

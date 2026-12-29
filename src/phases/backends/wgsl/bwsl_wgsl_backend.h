@@ -216,8 +216,9 @@ struct WGSLBuilder {
     ControlTable control;
     BackendStats stats;
 
-    // Input must already be normalized to SSA. All inputs and the output view
-    // remain owned by the caller; the arena must outlive Source() and tables.
+    // Multi-block input must be in SSA. Registers with multiple definitions
+    // become WGSL variables. The caller owns the inputs and the arena must
+    // outlive Source() and the tables.
     bool Initialize(BWSL_Arena* arena, const IR::IRProgram* ir,
                     const CFG* cfg, const SymbolTableData* symbols,
                     ShaderStage stage);
@@ -227,6 +228,7 @@ struct WGSLBuilder {
     std::string_view Source() const;
     const char* Error() const;
     u32 ErrorInstruction() const;
+    bool IsCapabilityError() const { return capabilityError; }
     bool UsesSubgroups() const; // The module enables the subgroups extension
 
 private:
@@ -263,6 +265,7 @@ private:
     char* source = nullptr;
     size_t sourceLength = 0;
     char errorMessage[256] = {};
+    bool capabilityError = false;
     u32 errorInstruction = InvalidId;
     u32 currentInstruction = InvalidId;
     u32 helperFunctions = 0; // Bit set of WGSL helpers the module must define
@@ -271,6 +274,7 @@ private:
     bool writingSource = false;
 
     bool Fail(const char* message);
+    bool UnsupportedFeature(const char* message);
     bool FailOpcode(u16 opcode);
     void* Allocate(size_t count, size_t elementSize);
     bool Prepare();

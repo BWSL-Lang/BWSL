@@ -307,9 +307,18 @@ pipeline E {
         for flag in ("-spv", "-all", "-gles-direct", "-wgsl"):
             paired = root / f"both{flag}"
             selected = root / f"selected{flag}"
-            args = [compiler, source, flag, "-bindings", "-o"]
-            both = _run([*args, paired], root)
-            single = _run([*args, selected, "-stage", "fragment"], root)
+            args = [compiler, source, flag]
+            if flag != "-all":
+                args.append("-bindings")
+            both = _run([*args, "-o", paired], root)
+            single = _run([*args, "-o", selected, "-stage", "fragment"], root)
+            if flag == "-all":
+                for stem, stage in (("Draw.vert", "vertex"), ("Draw.frag", "fragment"), ("Other.comp", "compute")):
+                    shader = paired / f"select_{stem}.wgsl"
+                    bindings = paired / f"select_{stem}.wgsl.bindings.json"
+                    metadata = json.loads(bindings.read_text()) if bindings.is_file() else {}
+                    check(f"all_wgsl_{stage}", shader.is_file() and f"@{stage}" in shader.read_text()
+                          and metadata.get("target") == "wgsl" and metadata.get("stage") == stage, both.stdout)
             expected = {p.name: p.read_bytes() for p in paired.glob("*.frag*")}
             actual = {p.name: p.read_bytes() for p in selected.glob("*.frag*")}
             extras = [p.name for p in selected.glob("*") if
@@ -317,6 +326,18 @@ pipeline E {
             check(f"fragment_filter{flag}", both.returncode == single.returncode == 0 and
                   bool(expected) and expected == actual and not extras,
                   f"{both.stdout}{single.stdout} unexpected files {extras}")
+
+        # WGSL-only SSA cleanup used to fold the loop into an unconditional
+        # discard, making DXC reject the HLSL when WGSL was requested too.
+        loop = Path(__file__).resolve().parent / "unsorted" / "loop_switch_case_return.bwsl"
+        hlsl = root / "hlsl"
+        mixed = root / "mixed"
+        first = _run([compiler, loop, "-hlsl", "-o", hlsl], root)
+        second = _run([compiler, loop, "-hlsl", "-wgsl", "-o", mixed], root)
+        artifact = f"{loop.stem}.frag.hlsl"
+        check("mixed_wgsl_preserves_hlsl", first.returncode == second.returncode == 0 and
+              (mixed / f"{loop.stem}.frag.wgsl").is_file() and
+              (hlsl / artifact).read_bytes() == (mixed / artifact).read_bytes(), first.stdout + second.stdout)
 
         for label, args in (("missing", []), ("unknown", ["geometry"])):
             result = _run([compiler, source, "-errors-json", "-stage", *args], root)

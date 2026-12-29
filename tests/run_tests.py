@@ -957,20 +957,16 @@ TOP_LEVEL_EXPECTED_ERROR_TESTS = {
     "resources_undeclared_error": "Resource not declared in pipeline resources block",
 }
 
-TEXT_GOLDEN_SUFFIXES = {".metal", ".hlsl", ".glsl", ".gles", ".vert", ".frag", ".comp"}
+TEXT_GOLDEN_SUFFIXES = {".metal", ".hlsl", ".glsl", ".gles", ".wgsl", ".vert", ".frag", ".comp"}
 
 EQUIV_BACKENDS = ("spirv", "hlsl", "glsl")
 STAGE_SUFFIXES = ("vert", "frag", "comp")
 KNOWN_TEST_STEMS: set[str] = set()
 
-# Extra backends for translation expectations: "gles_*" keys then check the
-# direct GLES backend, and "wgsl_*" keys the native WGSL backend.
+# Translation expectations already use -all. Use -gles-direct to check the
+# direct GLES backend in place of SPIRV-Cross.
 TRANSLATION_EXTRA_ARGS = {
-    "interpolation_centroid": ("-gles-direct", "-wgsl"),
-    "wgsl_derivative_uniformity": ("-wgsl",),
-    "wgsl_derivative_uniform_flow": ("-wgsl",),
-    "wgsl_reserved_field_names": ("-wgsl",),
-    "wgsl_array_fills": ("-wgsl",),
+    "interpolation_centroid": ("-gles-direct",),
     "phi_variables": ("--optimizations", "phi-variables"),
     "phi_variables_output_store": ("--optimizations", "phi-variables"),
     "branch_hints_unenforced": ("--optimizations", "no-enforce-branch-hints"),

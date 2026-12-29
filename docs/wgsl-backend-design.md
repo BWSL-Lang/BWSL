@@ -1,24 +1,27 @@
 # Native WGSL backend design
 
-Status: native compute, vertex and fragment implementation with structured
-control flow, std140 uniforms and sampled textures; architecture
-for [issue #113](https://github.com/BWSL-Lang/BWSL/issues/113).
-Investigated on 2026-10-15 against the current working tree, based on commit
-`7f8a2fe`, including the existing uncommitted compiler changes. The CLI now has
-an experimental direct WGSL target for all three stages. Later sections describe the intended
-full backend; the implemented boundary is listed below.
+WGSL is a fully supported WebGPU target for compute, vertex and fragment
+shaders. This document covers the native backend, its validation and
+benchmarks, and the original design for
+[issue #113](https://github.com/BWSL-Lang/BWSL/issues/113).
 
 ## Implemented backend
 
 `bwslc shader.bwsl -wgsl` lowers and normalizes BWSL IR to SSA, including
 straight-line variable reassignment, then emits WGSL without generating SPIR-V.
-`-wgsl -spv` requests both targets. `-all` retains its established targets;
-WGSL is opt-in while its capability coverage is limited. `-wgsl -check` runs
-target preparation without writing artifacts. External Naga/Tint validation is
-provided by the development tests, not the production compiler's SPIR-V
-`-validation` option.
+`-wgsl -spv` requests both targets. When compiling WGSL alongside SPIR-V
+or a cross-compiled target, the backends share the usual SPIR-V preparation
+steps. WGSL uses `var` for registers that still have multiple definitions.
 
-The implemented slice supports shaders with `bool`, `i32`,
+`-all` includes WGSL and its per-stage WebGPU binding metadata.
+For 64-bit numeric types or vertex-stage writes
+to storage buffers or textures, `-all` warns and omits the affected WGSL
+stage. Explicit `-wgsl` reports these limitations as errors even with `-all`.
+`-wgsl -check` runs the backend without writing artifacts. Development tests
+validate WGSL using Naga and Tint. The CLI's `-validation` option applies
+only to SPIR-V.
+
+The backend supports shaders with `bool`, `i32`,
 `u32`, `f32`, their vectors, arithmetic and supported math builtins, conversions,
 constructors, swizzles, compute input builtins, vertex attributes and builtins,
 stage varyings, fragment coordinates/depth, multiple color outputs, fragment
@@ -623,10 +626,9 @@ signed-vector SPIR-V roundtrip limitation.
 
 ## Original full-backend architecture investigation
 
-The following design records the original investigation; the implementation
-above covers only its stated subset. Graphics IO was delivered ahead of the
-original sequence. The current subset now includes std140 uniforms, sampled
-textures and structured control flow; the remaining restrictions are listed above.
+The following design records the original investigation from 2026-10-15,
+based on commit `7f8a2fe` and local compiler changes. See the
+[implemented backend](#implemented-backend) for current behavior.
 
 Build a native C++ backend that consumes BWSL's lowered IR and structured control
 flow, performs WGSL-specific legalization in arena-backed SoA tables, and emits
@@ -1026,8 +1028,7 @@ The integration work will cover:
   the same preparation API. One core backend enum already names WGSL; CLI and
   runtime configuration are not fully connected to it.
 - Target-aware cache identity including feature profile, binding/interface plan,
-  vertex-input mode, and backend version. Wire `-all` only when the advertised
-  support profile is ready, rather than introducing broad failures prematurely.
+  vertex-input mode, and backend version.
 
 IR currently lacks per-instruction source spans. Add a cold origin-ID array with
 AST node and owning-source context where inlining needs it. Preserve/remap origin

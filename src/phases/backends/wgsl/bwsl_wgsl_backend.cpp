@@ -590,6 +590,13 @@ bool WGSLBuilder::Fail(const char* message) {
     return false;
 }
 
+// Only known target limitations may be omitted by -all. Preserve the
+// classification of the first failure, just as Fail preserves its message.
+bool WGSLBuilder::UnsupportedFeature(const char* message) {
+    if (errorMessage[0] == '\0') capabilityError = true;
+    return Fail(message);
+}
+
 bool WGSLBuilder::FailOpcode(u16 opcode) {
     char message[192];
     std::snprintf(message, sizeof(message),
@@ -1136,7 +1143,7 @@ bool WGSLBuilder::Prepare() {
     if (stage == ShaderStage::Vertex) {
         for (u32 resource = 0; resource < resources.count; ++resource) {
             if ((resources.access[resource] & AccessWrite) != 0) {
-                return Fail("WGSL vertex entry points cannot write storage buffers");
+                return UnsupportedFeature("WGSL vertex entry points cannot write storage buffers");
             }
         }
     }
@@ -1248,6 +1255,13 @@ void WGSLBuilder::CountUse(u16 operand, u32 count) {
 // expose all-constant operands even when constant propagation is disabled.
 bool WGSLBuilder::NeedsRuntimeIntegerOperand(u32 instruction) const {
     const u16 opcode = ir->opcodes[instruction];
+    if (opcode == IR::OP_BITCAST) {
+        // Integer bits in an enum payload can encode NaN or infinity.
+        // WGSL forbids those results in constant expressions.
+        const u32 value = registerToValue[ir->destinations[instruction]];
+        return Scalar(static_cast<CoreType>(values.types[value])) == CoreType::FLOAT &&
+               IsConstantExpression(ir->GetOperand(instruction, 0), true);
+    }
     if (opcode != IR::OP_IADD && opcode != IR::OP_ISUB && opcode != IR::OP_IMUL &&
         opcode != IR::OP_INEG && opcode != IR::OP_SHL) {
         return false;
@@ -1566,7 +1580,7 @@ bool WGSLBuilder::PrepareInstruction(u32 instruction) {
         if ((coordinates != CoreType::INT2 && coordinates != CoreType::UINT2) || texel != CoreType::FLOAT4) {
             return Fail("WGSL image stores require int2 coordinates and a float4 texel");
         }
-        return stage != ShaderStage::Vertex || Fail("WGSL vertex entry points cannot write storage textures");
+        return stage != ShaderStage::Vertex || UnsupportedFeature("WGSL vertex entry points cannot write storage textures");
     }
     if (IsCopy(opcode)) {
         CoreType sourceType = CoreType::INVALID;
@@ -2402,7 +2416,10 @@ bool WGSLBuilder::WriteExpression(TextWriter& writer, u32 instruction, u32 value
             writer.Text("bitcast<");
             WriteType(writer, type);
             writer.Text(">(");
-            if (!WriteOperand(writer, first)) {
+            if (runtimeLeft) {
+                writer.Text("bwsl_lhs_");
+                writer.Number(valueId);
+            } else if (!WriteOperand(writer, first)) {
                 return false;
             }
             writer.Text(")");
@@ -2719,7 +2736,9 @@ bool WGSLBuilder::WriteInstruction(TextWriter& writer, u32 instruction) {
         writer.Text("let bwsl_lhs_");
         writer.Number(valueId);
         writer.Text(" = ");
-        if (!WriteConvertedOperand(writer, first, static_cast<CoreType>(values.types[valueId]))) {
+        if (opcode == IR::OP_BITCAST) {
+            if (!WriteOperand(writer, first)) return false;
+        } else if (!WriteConvertedOperand(writer, first, static_cast<CoreType>(values.types[valueId]))) {
             return false;
         }
         writer.Text(";\n");
@@ -3086,7 +3105,7 @@ bool WGSLBuilder::Emit() {
     if (errorMessage[0] != '\0' || arena == nullptr || ir == nullptr) {
         return Fail("WGSL backend is not initialized");
     }
-    if (IR::WideTypesUsed(*ir)) return Fail("WGSL does not support 64-bit numeric types");
+    if (IR::WideTypesUsed(*ir)) return UnsupportedFeature("WGSL does not support 64-bit numeric types");
     if (!Prepare()) {
         stats.arenaBytes = arena->allocated - arenaStart;
         return false;

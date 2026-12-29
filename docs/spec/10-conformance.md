@@ -78,8 +78,9 @@ exposing both `shaderInt64` and `shaderFloat64` for full execution coverage.
 
 ### Backend Expectations
 
-The suite also checks selected IR/SPIR-V/HLSL/GLSL/Metal output properties for
-specific tests.
+The suite also checks selected IR, SPIR-V, WGSL, HLSL, GLSL, GLSL ES and
+Metal output properties. See the [WGSL backend checks](../wgsl-backend-design.md#implemented-backend)
+for independent validation with Naga and Tint and WebGPU execution tests.
 
 ## Editing Rule
 
